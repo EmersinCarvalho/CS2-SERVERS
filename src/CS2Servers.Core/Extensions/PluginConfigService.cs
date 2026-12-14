@@ -14,6 +14,7 @@ public sealed class PluginConfigService
 
         var roots = new List<string>
         {
+            Path.Combine(addonsRoot, "metamod"),
             Path.Combine(addonsRoot, "counterstrikesharp", "configs"),
             Path.Combine(addonsRoot, "cs2fixes", "cfg"),
             Path.Combine(addonsRoot, "cs2fixes", "configs")

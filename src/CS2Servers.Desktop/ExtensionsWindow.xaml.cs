@@ -29,6 +29,7 @@ public partial class ExtensionsWindow : Window
     private Dictionary<FrameworkKind, FrameworkReleaseInfo> latestReleases = new();
     private IReadOnlyList<FrameworkStatus> frameworkStatuses = [];
     private IReadOnlyList<InstalledPluginInfo> allPlugins = [];
+    private IReadOnlyList<string>? lastMetaVersionLines;
     private IReadOnlyList<string>? lastMetaListLines;
     private IReadOnlyList<string>? lastCssPluginsLines;
     private CancellationTokenSource? activeCts;
@@ -85,6 +86,7 @@ public partial class ExtensionsWindow : Window
             latestReleases.Clear();
             frameworkStatuses = [];
             allPlugins = [];
+            lastMetaVersionLines = null;
             lastMetaListLines = null;
             lastCssPluginsLines = null;
         };
@@ -93,7 +95,10 @@ public partial class ExtensionsWindow : Window
     private async Task RefreshAllAsync()
     {
         var installation = resolveInstallation();
-        frameworkStatuses = await frameworkService.InspectAsync(installation, latestReleases);
+        var serverStates = (lastMetaVersionLines is null && lastMetaListLines is null && lastCssPluginsLines is null)
+            ? null
+            : PluginManagerService.ParseServerLoadStates(lastMetaVersionLines, lastMetaListLines, lastCssPluginsLines);
+        frameworkStatuses = await frameworkService.InspectAsync(installation, latestReleases, serverStates);
         FrameworksList.ItemsSource = frameworkStatuses.Select(s => new FrameworkCardItem(s)).ToArray();
 
         allPlugins = await pluginService.ScanPluginsAsync(installation, frameworkStatuses, lastMetaListLines, lastCssPluginsLines);
@@ -357,7 +362,8 @@ public partial class ExtensionsWindow : Window
 
         try
         {
-            OperationStatusText.Text = $"A consultar plugins carregados em '{selectedInstance.Data.Name}' via RCON…";
+            OperationStatusText.Text = $"A consultar frameworks e plugins carregados em '{selectedInstance.Data.Name}' via RCON…";
+            lastMetaVersionLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta version");
             lastMetaListLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta list");
             try
             {

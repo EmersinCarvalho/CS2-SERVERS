@@ -14,7 +14,7 @@ public sealed partial class PluginManagerService
     [GeneratedRegex(@"^[a-zA-Z0-9_.-]{1,100}$")]
     private static partial Regex SafePluginNameRegex();
 
-    [GeneratedRegex(@"\[\s*#?\d+\s*(?:\]|:)\s*""?([^""(\r\n]+)""?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[\s*#?\d+\s*(?::\s*(?<status>[a-zA-Z]+)\s*\]:|\s*(?:\]|:))\s*""?(?<name>[^""(\r\n]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex LoadedPluginBracketRegex();
 
     private sealed record StoredPluginMetadata(
@@ -415,14 +415,58 @@ public sealed partial class PluginManagerService
 
     public static Dictionary<string, (PluginServerLoadState State, string Detail)> ParseServerLoadStates(
         IReadOnlyList<string>? metaListLines,
+        IReadOnlyList<string>? cssPluginsLines) =>
+        ParseServerLoadStates(null, metaListLines, cssPluginsLines);
+
+    public static Dictionary<string, (PluginServerLoadState State, string Detail)> ParseServerLoadStates(
+        IReadOnlyList<string>? metaVersionLines,
+        IReadOnlyList<string>? metaListLines,
         IReadOnlyList<string>? cssPluginsLines)
     {
         var map = new Dictionary<string, (PluginServerLoadState, string)>(StringComparer.OrdinalIgnoreCase);
+
+        if (metaVersionLines is not null)
+        {
+            foreach (string line in metaVersionLines)
+            {
+                if (line.Contains("Metamod:Source", StringComparison.OrdinalIgnoreCase))
+                {
+                    map["metamod:source"] = (PluginServerLoadState.ConfirmedLoaded, line.Trim());
+                    break;
+                }
+                if (line.Contains("Unknown command", StringComparison.OrdinalIgnoreCase))
+                {
+                    map["metamod:source"] = (PluginServerLoadState.FailedToLoad, line.Trim());
+                }
+            }
+        }
 
         if (metaListLines is not null)
         {
             foreach (string line in metaListLines)
             {
+                if (!map.ContainsKey("metamod:source"))
+                {
+                    if (line.Contains("Unknown command", StringComparison.OrdinalIgnoreCase))
+                    {
+                        map["metamod:source"] = (PluginServerLoadState.FailedToLoad, line.Trim());
+                    }
+                    else if (line.Contains("Listing", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("No plugins loaded", StringComparison.OrdinalIgnoreCase)
+                        || LoadedPluginBracketRegex().IsMatch(line))
+                    {
+                        map["metamod:source"] = (PluginServerLoadState.ConfirmedLoaded, "Metamod:Source ativo (respondeu a meta list).");
+                    }
+                }
+
+                if (line.Contains("CounterStrikeSharp", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool failed = line.Contains("FAILED", StringComparison.OrdinalIgnoreCase) || line.Contains("Error", StringComparison.OrdinalIgnoreCase);
+                    map["counterstrikesharp"] = failed
+                        ? (PluginServerLoadState.FailedToLoad, line.Trim())
+                        : (PluginServerLoadState.ConfirmedLoaded, line.Trim());
+                }
+
                 if (line.Contains("CS2Fixes", StringComparison.OrdinalIgnoreCase))
                 {
                     bool failed = line.Contains("FAILED", StringComparison.OrdinalIgnoreCase) || line.Contains("Error", StringComparison.OrdinalIgnoreCase);
@@ -437,14 +481,29 @@ public sealed partial class PluginManagerService
         {
             foreach (string line in cssPluginsLines)
             {
+                if (!map.ContainsKey("counterstrikesharp") &&
+                    (line.Contains("Listing", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("No plugins", StringComparison.OrdinalIgnoreCase)
+                    || LoadedPluginBracketRegex().IsMatch(line)))
+                {
+                    map["counterstrikesharp"] = (PluginServerLoadState.ConfirmedLoaded, "CounterStrikeSharp ativo (respondeu a css_plugins list).");
+                }
+
                 var m = LoadedPluginBracketRegex().Match(line);
                 if (m.Success)
                 {
-                    string name = m.Groups[1].Value.Trim();
-                    bool failed = line.Contains("FAILED", StringComparison.OrdinalIgnoreCase) || line.Contains("Error", StringComparison.OrdinalIgnoreCase);
+                    string name = m.Groups["name"].Value.Trim();
+                    string bracketStatus = m.Groups["status"].Value.Trim();
+                    bool failed = bracketStatus.Equals("FAILED", StringComparison.OrdinalIgnoreCase)
+                        || bracketStatus.Equals("ERROR", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("FAILED", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("Error", StringComparison.OrdinalIgnoreCase);
+                    bool unloaded = bracketStatus.Equals("UNLOADED", StringComparison.OrdinalIgnoreCase);
                     map[name] = failed
                         ? (PluginServerLoadState.FailedToLoad, line.Trim())
-                        : (PluginServerLoadState.ConfirmedLoaded, line.Trim());
+                        : unloaded
+                            ? (PluginServerLoadState.ConfirmedNotLoaded, line.Trim())
+                            : (PluginServerLoadState.ConfirmedLoaded, line.Trim());
                 }
             }
         }
@@ -478,9 +537,9 @@ public sealed partial class PluginManagerService
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
                 var r = doc.RootElement;
-                if (r.TryGetProperty("version", out var v) && !string.IsNullOrWhiteSpace(v.GetString())) version = v.GetString()!.Trim();
-                if (r.TryGetProperty("author", out var a) && !string.IsNullOrWhiteSpace(a.GetString())) author = a.GetString()!.Trim();
-                if (r.TryGetProperty("description", out var d) && !string.IsNullOrWhiteSpace(d.GetString())) desc = d.GetString()!.Trim();
+                if (TryGetStringCaseInsensitive(r, "version", out var v)) version = v;
+                if (TryGetStringCaseInsensitive(r, "author", out var a)) author = a;
+                if (TryGetStringCaseInsensitive(r, "description", out var d)) desc = d;
             }
             catch { }
         }
@@ -499,6 +558,25 @@ public sealed partial class PluginManagerService
         }
 
         return (version, author, desc, deps);
+    }
+
+    private static bool TryGetStringCaseInsensitive(JsonElement obj, string propertyName, out string value)
+    {
+        value = "";
+        if (obj.ValueKind != JsonValueKind.Object) return false;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (prop.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+            {
+                string? s = prop.Value.GetString();
+                if (!string.IsNullOrWhiteSpace(s))
+                {
+                    value = s.Trim();
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static string GetCssPluginsDirectory(string baseDirectory) =>

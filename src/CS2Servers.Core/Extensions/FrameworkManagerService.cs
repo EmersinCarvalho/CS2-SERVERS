@@ -38,9 +38,16 @@ public sealed partial class FrameworkManagerService
         return client;
     }
 
-    public async Task<IReadOnlyList<FrameworkStatus>> InspectAsync(
+    public Task<IReadOnlyList<FrameworkStatus>> InspectAsync(
         Installation? installation,
         IReadOnlyDictionary<FrameworkKind, FrameworkReleaseInfo>? available = null,
+        CancellationToken token = default) =>
+        InspectAsync(installation, available, null, token);
+
+    public async Task<IReadOnlyList<FrameworkStatus>> InspectAsync(
+        Installation? installation,
+        IReadOnlyDictionary<FrameworkKind, FrameworkReleaseInfo>? available,
+        IReadOnlyDictionary<string, (PluginServerLoadState State, string Detail)>? serverStates,
         CancellationToken token = default)
     {
         var state = installation is not null
@@ -101,10 +108,16 @@ public sealed partial class FrameworkManagerService
 
         bool fixesWarn = fixesInstalled && !mmInstalled;
         string fixesMsg = !fixesInstalled
-            ? (mmInstalled ? "Extensão opcional pronta para instalar." : "Requer Metamod:Source instalado.")
+            ? (mmInstalled ? "Extensão opcional — compatibilidade com a build CS2 atual desconhecida até validação em servidor ativo." : "Requer Metamod:Source instalado.")
             : !mmInstalled
                 ? "Metamod:Source ausente; CS2Fixes não carregará."
-                : "Instalado na base partilhada (configuração em addons/cs2fixes/cfg).";
+                : "Instalado na base partilhada (compatibilidade confirmada apenas após carga no servidor; cfg em addons/cs2fixes/cfg).";
+
+        bool hasReport = serverStates is { Count: > 0 };
+        var (mmLoadState, mmLoadDetail) = ResolveFrameworkServerState("metamod:source", mmInstalled, true, serverStates, hasReport);
+        bool mmLoadedOrUnknown = mmLoadState != PluginServerLoadState.FailedToLoad && mmLoadState != PluginServerLoadState.ConfirmedNotLoaded;
+        var (cssLoadState, cssLoadDetail) = ResolveFrameworkServerState("counterstrikesharp", cssInstalled, mmLoadedOrUnknown, serverStates, hasReport);
+        var (fixesLoadState, fixesLoadDetail) = ResolveFrameworkServerState("cs2fixes", fixesInstalled, mmLoadedOrUnknown, serverStates, hasReport);
 
         return
         [
@@ -112,18 +125,48 @@ public sealed partial class FrameworkManagerService
                 FrameworkKind.MetamodSource, "Metamod:Source",
                 $"https://github.com/{MetamodRepo}", MetamodRepo,
                 mmInstalled, mmVer, mmAvail?.Version, mmRec?.PluginApiVersion, mmAvail?.PluginApiVersion,
-                ["CS2 Base (game/csgo)"], gameInfoConfigured, mmInstalled && !gameInfoConfigured, mmMsg, mmDir),
+                ["CS2 Base (game/csgo)"], gameInfoConfigured, mmInstalled && !gameInfoConfigured, mmMsg, mmDir,
+                mmLoadState, mmLoadDetail),
             new FrameworkStatus(
                 FrameworkKind.CounterStrikeSharp, "CounterStrikeSharp",
                 $"https://github.com/{CssRepo}", CssRepo,
                 cssInstalled, cssVer, cssAvail?.Version, cssRec?.PluginApiVersion, cssAvail?.PluginApiVersion,
-                ["Metamod:Source 2.x", "Visual C++ Redistributable x64"], gameInfoConfigured, cssWarn, cssMsg, cssDir),
+                ["Metamod:Source 2.x", "Visual C++ Redistributable x64"], gameInfoConfigured, cssWarn, cssMsg, cssDir,
+                cssLoadState, cssLoadDetail),
             new FrameworkStatus(
                 FrameworkKind.Cs2Fixes, "CS2Fixes (Opcional)",
                 $"https://github.com/{Cs2FixesRepo}", Cs2FixesRepo,
                 fixesInstalled, fixesVer, fixesAvail?.Version, null, null,
-                ["Metamod:Source 2.x"], gameInfoConfigured, fixesWarn, fixesMsg, fixesDir)
+                ["Metamod:Source 2.x"], gameInfoConfigured, fixesWarn, fixesMsg, fixesDir,
+                fixesLoadState, fixesLoadDetail)
         ];
+    }
+
+    private static (PluginServerLoadState State, string Detail) ResolveFrameworkServerState(
+        string key,
+        bool isInstalled,
+        bool mmLoadedOrUnknown,
+        IReadOnlyDictionary<string, (PluginServerLoadState State, string Detail)>? serverStates,
+        bool hasReport)
+    {
+        if (hasReport && serverStates is not null && serverStates.TryGetValue(key, out var reported))
+        {
+            if (!isInstalled && reported.State == PluginServerLoadState.FailedToLoad)
+                return (PluginServerLoadState.ConfirmedNotLoaded, "Não instalado no disco nem carregado.");
+            return reported;
+        }
+
+        if (!isInstalled)
+            return (PluginServerLoadState.Unknown, "Não instalado no disco.");
+
+        if (hasReport)
+        {
+            return mmLoadedOrUnknown
+                ? (PluginServerLoadState.ConfirmedNotLoaded, "Presente no disco, mas não listado na resposta atual do servidor.")
+                : (PluginServerLoadState.ConfirmedNotLoaded, "Não carregado no servidor (Metamod:Source ausente ou falhou ao carregar).");
+        }
+
+        return (PluginServerLoadState.Unknown, "Presença no disco não comprova carregamento; consulte um servidor em execução via RCON.");
     }
 
     public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(CancellationToken token = default)

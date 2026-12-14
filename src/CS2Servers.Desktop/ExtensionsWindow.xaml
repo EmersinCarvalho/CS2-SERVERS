@@ -35,6 +35,8 @@
                     <WrapPanel Margin="0,0,0,10">
                         <Button x:Name="CheckReleasesBtn" Content="Consultar versões oficiais (GitHub)" Click="CheckReleasesClick"
                                 Padding="11,6" Margin="0,2,8,2" AutomationProperties.AutomationId="CheckFrameworkReleasesBtn"/>
+                        <Button x:Name="CheckFrameworksRconBtn" Content="Verificar no servidor (RCON)" Click="CheckServerPluginsClick"
+                                Padding="11,6" Margin="0,2,8,2" AutomationProperties.AutomationId="CheckFrameworksRconBtn"/>
                         <Button x:Name="CancelExtOpBtn" Content="Cancelar operação" Click="CancelOpClick"
                                 IsEnabled="False" Padding="11,6" Margin="0,2,0,2" AutomationProperties.AutomationId="CancelExtOpBtn"/>
                     </WrapPanel>
@@ -70,6 +72,26 @@
                                             <TextBlock FontSize="12" Foreground="#DCE6F2" Margin="0,3,0,2">
                                                 <Run Text="Instalado: "/><Run Text="{Binding Status.InstalledLabel, Mode=OneWay}" FontWeight="SemiBold"/>
                                                 <Run Text=" · Disponível: "/><Run Text="{Binding Status.AvailableLabel, Mode=OneWay}" FontWeight="SemiBold"/>
+                                            </TextBlock>
+                                            <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,0,0,2">
+                                                <Run Text="Estado: " Foreground="#9FB7D0"/><Run Text="{Binding Status.ServerLoadLabel, Mode=OneWay}" FontWeight="SemiBold">
+                                                    <Run.Style>
+                                                        <Style TargetType="Run">
+                                                            <Setter Property="Foreground" Value="#A8C3DC"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="ConfirmedLoaded">
+                                                                    <Setter Property="Foreground" Value="#64E5B2"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="FailedToLoad">
+                                                                    <Setter Property="Foreground" Value="#FF8D8D"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="ConfirmedNotLoaded">
+                                                                    <Setter Property="Foreground" Value="#FFCF8E"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Run.Style>
+                                                </Run><Run Text=" · " Foreground="#9FB7D0"/><Run Text="{Binding Status.ServerLoadDetail, Mode=OneWay}" Foreground="#BFD2E6"/>
                                             </TextBlock>
                                             <TextBlock Text="{Binding DependenciesText}" FontSize="12" Foreground="{StaticResource Muted}"/>
                                             <TextBlock Text="{Binding Status.StatusMessage}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0">

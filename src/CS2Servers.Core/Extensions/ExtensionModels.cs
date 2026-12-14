@@ -30,13 +30,25 @@ public sealed record FrameworkStatus(
     bool GameInfoConfigured,
     bool HasCompatibilityWarning,
     string StatusMessage,
-    string InstallPath)
+    string InstallPath,
+    PluginServerLoadState ServerLoadState = PluginServerLoadState.Unknown,
+    string ServerLoadDetail = "Estado no servidor não consultado (use Verificar no servidor).")
 {
     public string InstalledLabel => IsInstalled
         ? (string.IsNullOrWhiteSpace(InstalledVersion) ? "Instalado (versão desconhecida)" : InstalledVersion)
         : "Não instalado";
 
     public string AvailableLabel => string.IsNullOrWhiteSpace(AvailableVersion) ? "Não consultado" : AvailableVersion;
+
+    public string ServerLoadLabel => ServerLoadState switch
+    {
+        PluginServerLoadState.ConfirmedLoaded => "Carregado no servidor",
+        PluginServerLoadState.FailedToLoad => "Falha de carregamento",
+        PluginServerLoadState.ConfirmedNotLoaded => IsInstalled ? "Não carregado no servidor" : "Não instalado",
+        _ when !IsInstalled => "Não instalado",
+        _ when HasCompatibilityWarning || (InstalledPluginApi is null && AvailablePluginApi is null) => "Instalado · Compatibilidade desconhecida",
+        _ => "Instalado (não confirmado no servidor)"
+    };
 }
 
 public enum PluginSourceKind

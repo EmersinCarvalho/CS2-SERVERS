@@ -258,6 +258,84 @@ public sealed class ExtensionsTests : IDisposable
             svc.ReadAsync(install, Path.Combine(install.BaseDirectory, "game", "csgo", "gameinfo.gi")));
     }
 
+    [Fact]
+    public async Task FrameworkInspectAndConfigDiscovery_DifferentiatesFiveStatesAndFindsMetamodIni()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "cs2-ext-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var install = new Installation(root, freeSpaceProvider: _ => Installation.FreshInstallRequiredBytes);
+            string baseDir = install.BaseDirectory;
+            Directory.CreateDirectory(Path.Combine(baseDir, "game", "csgo", "addons", "metamod", "bin", "win64"));
+            Directory.CreateDirectory(Path.Combine(baseDir, "game", "csgo", "addons", "counterstrikesharp", "bin", "win64"));
+            Directory.CreateDirectory(Path.Combine(baseDir, "game", "csgo", "addons", "cs2fixes", "bin", "win64"));
+
+            File.WriteAllText(Path.Combine(baseDir, "game", "csgo", "gameinfo.gi"), "\"GameInfo\" { SearchPaths { Game_LowViolence csgo_lv\n Game csgo/addons/metamod\n Game csgo } }");
+            File.WriteAllText(Path.Combine(baseDir, "game", "csgo", "addons", "metamod", "bin", "win64", "server.dll"), "mm");
+            File.WriteAllText(Path.Combine(baseDir, "game", "csgo", "addons", "metamod", "metaplugins.ini"), "; Metamod plugins\n");
+            File.WriteAllText(Path.Combine(baseDir, "game", "csgo", "addons", "counterstrikesharp", "bin", "win64", "counterstrikesharp.dll"), "css");
+            File.WriteAllText(Path.Combine(baseDir, "game", "csgo", "addons", "cs2fixes", "bin", "win64", "cs2fixes.dll"), "fx");
+
+            var cfgSvc = new PluginConfigService();
+            var discovered = cfgSvc.DiscoverConfigs(install);
+            Assert.Contains(discovered, d => d.RelativePath.Replace('\\', '/').EndsWith("metamod/metaplugins.ini"));
+
+            var fw = new FrameworkManagerService(new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound))));
+
+            // Without server report: CS2Fixes shows unknown compatibility until server check; MM/CSS show disk state
+            var unverified = await fw.InspectAsync(install);
+            var fxDisk = unverified.First(f => f.Kind == FrameworkKind.Cs2Fixes);
+            Assert.Contains("Compatibilidade desconhecida", fxDisk.ServerLoadLabel);
+
+            // With RCON report: MM loaded, CSS failed, CS2Fixes loaded
+            var states = PluginManagerService.ParseServerLoadStates(
+                ["Metamod:Source version 2.0.0-dev+1494"],
+                ["Listing 2 plugins:", "[01] CS2Fixes (2.2.1)", "[02] <FAILED> CounterStrikeSharp (error loading)"],
+                []);
+            var inspected = await fw.InspectAsync(install, null, states);
+            Assert.Equal("Carregado no servidor", inspected.First(f => f.Kind == FrameworkKind.MetamodSource).ServerLoadLabel);
+            Assert.Equal("Falha de carregamento", inspected.First(f => f.Kind == FrameworkKind.CounterStrikeSharp).ServerLoadLabel);
+            Assert.Equal("Carregado no servidor", inspected.First(f => f.Kind == FrameworkKind.Cs2Fixes).ServerLoadLabel);
+
+            // Unknown command "meta" means MM failed to load
+            var mmFailStates = PluginManagerService.ParseServerLoadStates(
+                ["Unknown command \"meta\""],
+                ["Unknown command \"meta\""],
+                []);
+            var failedInspect = await fw.InspectAsync(install, null, mmFailStates);
+            Assert.Equal("Falha de carregamento", failedInspect.First(f => f.Kind == FrameworkKind.MetamodSource).ServerLoadLabel);
+            Assert.Equal("Não carregado no servidor", failedInspect.First(f => f.Kind == FrameworkKind.CounterStrikeSharp).ServerLoadLabel);
+
+            // Real CounterStrikeSharp [#N:STATUS]: "PluginName" (v) bracket syntax & case-insensitive plugin.json metadata
+            string labPluginDir = Path.Combine(baseDir, "game", "csgo", "addons", "counterstrikesharp", "plugins", "LabStatusPlugin");
+            Directory.CreateDirectory(labPluginDir);
+            File.WriteAllText(Path.Combine(labPluginDir, "LabStatusPlugin.dll"), "labdll");
+            File.WriteAllText(Path.Combine(labPluginDir, "plugin.json"), """{"Name":"LabStatusPlugin","Version":"1.1.0","Author":"CS2Servers Lab","Description":"Desc"}""");
+
+            var realCssStates = PluginManagerService.ParseServerLoadStates(
+                ["Metamod:Source version 2.0.0-dev+1494"],
+                ["Listing 1 plugin:", "  [01] CounterStrikeSharp (v1.0.381 @ 832d389) by Roflmuffin"],
+                ["  List of all plugins currently loaded by CounterStrikeSharp: 2 plugins loaded.",
+                 "  [#1:LOADED]: \"LabStatusPlugin\" (1.1.0) by CS2Servers Lab",
+                 "  [#2:FAILED]: \"BrokenPlugin\" (0.1.0)"]);
+
+            Assert.Equal(PluginServerLoadState.ConfirmedLoaded, realCssStates["LabStatusPlugin"].State);
+            Assert.Equal(PluginServerLoadState.FailedToLoad, realCssStates["BrokenPlugin"].State);
+
+            var pluginSvc = new PluginManagerService(new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound))));
+            var scanned = await pluginSvc.ScanPluginsAsync(install, inspected, ["  [01] CounterStrikeSharp (v1.0.381 @ 832d389)"],
+                ["  [#1:LOADED]: \"LabStatusPlugin\" (1.1.0) by CS2Servers Lab"]);
+            var labPl = Assert.Single(scanned, p => p.Name == "LabStatusPlugin");
+            Assert.Equal("CS2Servers Lab", labPl.Author);
+            Assert.Equal("1.1.0", labPl.Version);
+            Assert.Equal(PluginServerLoadState.ConfirmedLoaded, labPl.ServerLoadState);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
