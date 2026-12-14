@@ -1,0 +1,28 @@
+<Viewbox x:Class="CS2Servers.Desktop.Skyline"
+         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Stretch="Uniform"
+         VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False">
+    <Canvas Width="410" Height="174" ClipToBounds="True">
+        <Ellipse Canvas.Left="212" Canvas.Top="23" Width="105" Height="105" Fill="#F6BD81"/>
+        <Path Fill="#536470" Data="M0 148L58 125 92 134 165 82 182 91 199 72 222 96 254 87 287 105 359 64 410 80V174H0Z"/>
+        <Path Fill="#394B5E" Data="M0 165L105 117 155 139 209 104 255 121 336 87 410 106V174H0Z"/>
+        <Path Stroke="#EED4B4" StrokeThickness="1.4" Data="M119 60Q125 58 128 63Q130 59 136 59 M148 47Q152 46 154 50Q156 46 161 46 M177 55Q180 54 183 57Q185 54 188 54"/>
+        <Path Fill="#B0795E" Data="M85 170V129H136V105H183V117H228V134H279V73H318V112H367V86H410V174Z"/>
+        <Path Fill="#754F49" Data="M155 105H183V174H155Z M292 73H318V152H292Z M231 118H255V162H231Z"/>
+        <Path Fill="#D6A073" Data="M277 69H320V76H277Z M282 69V51H315V69Z M288 48Q289 38 298 34Q308 38 309 48Z M207 118V110A22 22 0 0 1 251 110V118Z"/>
+        <Path Fill="#6B4945" Data="M280 48H317V52H280Z M298 25L300 36H297Z M286 57H290V67H286Z M295 57H299V67H295Z M305 57H309V67H305Z M284 84H288V97H284Z M226 80H228V91H226Z"/>
+        <Path Stroke="#483E46" StrokeThickness="2" Data="M173 94V130 M348 56V125 M173 96Q228 140 348 59 M173 96Q254 132 348 63"/>
+        <Path Fill="#273444" Data="M0 174V142H113V131H157V144H197V117H261V127H310V102H344V83H390V105H410V174Z"/>
+        <Path Fill="#172638" Data="M137 174V152H213V146A15 15 0 0 1 243 146V174Z M250 174V151H276V133H329V116H383V64H410V174Z"/>
+        <Path Fill="#E8A76B" Data="M319 110H325V120H319Z M354 96H360V105H354Z M367 96H373V105H367Z M205 123H212V129H205Z M141 113H147V122H141Z"/>
+        <Path Fill="#132233" Data="M379 145Q373 88 360 52L364 50Q382 85 390 146Z M362 53Q335 37 317 54Q335 31 361 45Q344 24 322 27Q347 16 364 42Q365 18 387 9Q373 23 369 42Q388 21 410 36Q390 33 368 49Q397 42 407 66Q391 53 368 54Q379 70 375 82Q370 64 362 56Q343 56 334 73Q338 55 362 53Z"/>
+        <Rectangle Width="410" Height="174">
+            <Rectangle.Fill>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                    <GradientStop Color="#1C3042" Offset="0"/>
+                    <GradientStop Color="#001C3042" Offset="0.52"/>
+                </LinearGradientBrush>
+            </Rectangle.Fill>
+        </Rectangle>
+    </Canvas>
+</Viewbox>

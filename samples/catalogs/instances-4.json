@@ -1,0 +1,42 @@
+[
+  {
+    "id": "demo-01",
+    "name": "Sala Alfa",
+    "config": {
+      "hostname": "Demonstração Alfa",
+      "map": "de_dust2",
+      "gameMode": "competitive",
+      "port": 27101
+    }
+  },
+  {
+    "id": "demo-02",
+    "name": "Sala Bravo",
+    "config": {
+      "hostname": "Demonstração Bravo",
+      "map": "de_mirage",
+      "gameMode": "casual",
+      "port": 27102
+    }
+  },
+  {
+    "id": "demo-03",
+    "name": "Sala Charlie",
+    "config": {
+      "hostname": "Demonstração Charlie",
+      "map": "de_inferno",
+      "gameMode": "wingman",
+      "port": 27103
+    }
+  },
+  {
+    "id": "demo-04",
+    "name": "Sala Delta",
+    "config": {
+      "hostname": "Demonstração Delta",
+      "map": "de_nuke",
+      "gameMode": "deathmatch",
+      "port": 27104
+    }
+  }
+]

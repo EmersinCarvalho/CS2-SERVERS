@@ -1,0 +1,6 @@
+[
+  { "id": "sala-A", "name": "Treino", "config": { "map": "de_nuke", "port": 27100 } },
+  { "id": "sala-A", "name": "Cópia" },
+  { "id": "sala-B", "config": { "port": 0 } },
+  { "id": "sala-C", "name": "Torneio", "config": { "workshopAddonIds": "101, 202,101" } }
+]

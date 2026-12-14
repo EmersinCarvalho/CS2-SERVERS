@@ -1,0 +1,17 @@
+# .NET
+[Bb]in/
+[Oo]bj/
+artifacts/
+TestResults/
+*.binlog
+
+# SDK e ferramentas locais
+/.dotnet/
+/.local/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+*.sln.docstates

@@ -1,0 +1,610 @@
+<Window x:Class="CS2Servers.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:CS2Servers.Desktop"
+        Title="CS2 Server Manager V2" Width="1120" Height="700" MinWidth="490" MinHeight="390"
+        WindowStartupLocation="CenterScreen" Background="#0E1622" Foreground="#F3F7FC"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" PreviewKeyDown="OnKeyDown">
+    <Grid x:Name="Shell" Margin="28,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Click="OpenCatalog" Background="{StaticResource Accent}"
+                    Foreground="#072928" BorderBrush="{StaticResource Accent}" AutomationProperties.Name="Abrir catálogo"
+                    AutomationProperties.AutomationId="OpenCatalog" ToolTip="Abrir catálogo (Ctrl+O)">
+                <StackPanel Orientation="Horizontal">
+                    <Path Stroke="#072928" StrokeThickness="1.5" StrokeLineJoin="Round" Margin="0,0,9,0"
+                          VerticalAlignment="Center" Data="M1 14V1H7L9 3H16V6 M1 14L4 6H19L16 14Z"/>
+                    <TextBlock Text="Abrir catálogo"/>
+                </StackPanel>
+            </Button>
+            <Button DockPanel.Dock="Right" Margin="0,0,10,0" Click="UseDemo"
+                    AutomationProperties.Name="Usar demonstração" AutomationProperties.AutomationId="UseDemo">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource Icon}" Text="&#xE72C;" Margin="0,0,9,0"/>
+                    <TextBlock Text="Usar demonstração"/>
+                </StackPanel>
+            </Button>
+            <DockPanel VerticalAlignment="Center">
+                <Path Fill="{StaticResource Accent}" Margin="0,0,12,0" VerticalAlignment="Center"
+                      Data="M0 26L9 0H17L8 26Z M12 26L21 0H29L20 26Z M24 26L28 14H36L32 26Z"/>
+                <TextBlock x:Name="Brand" Text="CS2 Server Manager" FontWeight="SemiBold" FontSize="22" VerticalAlignment="Center"/>
+            </DockPanel>
+        </DockPanel>
+        <Border Grid.Row="1" x:Name="SourceBar" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"
+                Padding="0,20,0,18" Margin="0,0,0,22">
+            <StackPanel>
+            <WrapPanel x:Name="Actions" Margin="0,0,0,8">
+                <Button Content="Base CS2" Click="OpenInstallation" Padding="9,5" Margin="0,0,5,0"/>
+                <Button Content="Mapas e Workshop" Click="OpenMapsWorkshop" Padding="9,5" Margin="0,0,5,0"
+                        AutomationProperties.AutomationId="OpenMapsBtn"/>
+                <Button Content="Plugins e Extensões" Click="OpenExtensions" Padding="9,5" Margin="0,0,5,0"
+                        AutomationProperties.AutomationId="OpenExtensionsBtn"/>
+                <Button Content="Automatizações" Click="OpenAutomations" Padding="9,5" Margin="0,0,5,0"
+                        AutomationProperties.AutomationId="OpenAutomationsBtn"/>
+                <Button Content="Backups e Recuperação" Click="OpenBackups" Padding="9,5" Margin="0,0,5,0"
+                        AutomationProperties.AutomationId="OpenBackupsBtn"/>
+                <Button Content="Perfil V2" Click="OpenProfile" Padding="9,5"/>
+                <Button Content="Importar cópia" Click="ImportProfile" Padding="9,5" Margin="5,0"/>
+                <Button Content="Criar" Click="CreateInstance" Padding="9,5"/>
+                <Button Content="Editar" Click="EditInstance" Padding="9,5" Margin="5,0"/>
+                <Button Content="Arquivar" Click="ArchiveInstance" Padding="9,5"/>
+                <Button Content="Restaurar" Click="RestoreInstance" Padding="9,5" Margin="5,0"/>
+                <Button Content="Recuperar backup" Click="RecoverProfile" Padding="9,5"/>
+            </WrapPanel>
+            <DockPanel TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="13">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0">
+                    <TextBlock Style="{StaticResource Icon}" Text="&#xE72E;" FontSize="13" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="AccessLabel" Text="Só de leitura"/>
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding ManagerMetricsText}" Foreground="#9FB7D0"
+                           AutomationProperties.AutomationId="ManagerMetrics" Margin="0,0,14,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ManagerMetricsText}" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <Path Stroke="{StaticResource Muted}" StrokeThickness="1.3" VerticalAlignment="Center" Margin="0,0,8,0"
+                      Data="M1 3A7 2.5 0 1 1 15 3A7 2.5 0 1 1 1 3V13A7 2.5 0 0 0 15 13V3 M1 8A7 2.5 0 0 0 15 8"/>
+                <TextBlock DockPanel.Dock="Right" Text="Estados simulados" Foreground="#FFCF8E"
+                           AutomationProperties.AutomationId="Simulation" Margin="0,0,14,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsDemo}" Value="False">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="{Binding Source}" ToolTip="{Binding Source}" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="Origin"/>
+            </DockPanel>
+            </StackPanel>
+        </Border>
+        <Border Grid.Row="2" Background="#392E22" CornerRadius="7" Padding="10,5" Margin="0,0,0,9">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Notice}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Ver diagnósticos" Padding="10,5" Click="ShowDiagnostics"
+                        AutomationProperties.AutomationId="Diagnostics"/>
+                <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Foreground="#FFCF8E"
+                           VerticalAlignment="Center" AutomationProperties.AutomationId="Notice"/>
+            </DockPanel>
+        </Border>
+        <Grid x:Name="Layout" Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ListWidth" Width="0.62*" MaxWidth="440"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="ListHeight" Height="*"/>
+                <RowDefinition x:Name="DetailsHeight" Height="0"/>
+            </Grid.RowDefinitions>
+            <Grid x:Name="Sidebar" Margin="0,0,22,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <TextBlock Text="Instâncias" FontSize="20" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding Count}" Margin="10,0,0,0" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Center" FontWeight="SemiBold" AutomationProperties.AutomationId="Count"/>
+                </StackPanel>
+                <Border Grid.Row="1" x:Name="SearchBox" Background="#111C2A" BorderThickness="1" CornerRadius="7"
+                        Padding="12,0" Height="40" Margin="0,16,4,16">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="#35465D"/>
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <DockPanel>
+                        <TextBlock Text="&#xE721;" Style="{StaticResource Icon}" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/>
+                        <Grid>
+                            <TextBlock Foreground="{StaticResource Muted}" Text="Pesquisar nome, ID ou mapa"
+                                       VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Query}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBox x:Name="Search" Background="Transparent" BorderThickness="0" Padding="0"
+                                     VerticalContentAlignment="Center" Foreground="White" CaretBrush="White"
+                                     Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                                     AutomationProperties.Name="Pesquisar nome, ID ou mapa" ToolTip="Pesquisar (Ctrl+F)"/>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+                <ListBox Grid.Row="2" x:Name="Instances" AutomationProperties.Name="Instâncias"
+                         Background="Transparent" BorderThickness="0" Padding="0" ItemContainerStyle="{StaticResource InstanceItem}"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ItemsSource="{Binding VisibleInstances}" SelectedItem="{Binding Selected, Mode=TwoWay}"/>
+            </Grid>
+            <Border x:Name="Details" Grid.Column="1" CornerRadius="12" Background="{StaticResource Surface}"
+                    BorderThickness="1" BorderBrush="{StaticResource Line}">
+                <Grid>
+                    <TextBlock Text="{Binding Placeholder}" TextWrapping="Wrap" TextAlignment="Center" Margin="12"
+                               VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="16"
+                               AutomationProperties.AutomationId="Placeholder">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Selected}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Grid DataContext="{Binding Selected}" Background="{StaticResource Surface}" Margin="4">
+                        <Grid.Style>
+                            <Style TargetType="Grid">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Grid.Style>
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="BannerHeight" Height="Auto" MinHeight="120"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border CornerRadius="9" Background="#1C3042" ClipToBounds="True" Padding="0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*"/>
+                                    <ColumnDefinition Width="3*"/>
+                                </Grid.ColumnDefinitions>
+                                <local:Skyline Grid.Column="1"/>
+                                <DockPanel Grid.ColumnSpan="2" Margin="22,0" VerticalAlignment="Center">
+                                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0">
+                                        <WrapPanel.Style>
+                                            <Style TargetType="WrapPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsProfileMode}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </WrapPanel.Style>
+                                        <Button Content="Iniciar" Click="StartSelectedInstance" IsEnabled="{Binding CanStart}"
+                                                Padding="10,6" Margin="0,2,6,2" Background="#14433B" BorderBrush="#399E8D"
+                                                AutomationProperties.AutomationId="StartInstanceBtn"/>
+                                        <Button Content="Parar" Click="StopSelectedInstance" IsEnabled="{Binding CanStop}"
+                                                Padding="10,6" Margin="0,2,6,2" Background="#46252B" BorderBrush="#A65460"
+                                                AutomationProperties.AutomationId="StopInstanceBtn"/>
+                                        <Button Content="Reiniciar" Click="RestartSelectedInstance" IsEnabled="{Binding CanRestart}"
+                                                Padding="10,6" Margin="0,2,0,2"
+                                                AutomationProperties.AutomationId="RestartInstanceBtn"/>
+                                    </WrapPanel>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource StatusLabel}" Focusable="False"/>
+                                        <TextBlock Text="{Binding Data.Name}" x:Name="InstanceName" FontSize="30" FontWeight="SemiBold" HorizontalAlignment="Left"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Data.Name}" Margin="0,4"/>
+                                        <TextBlock Text="{Binding Data.Id}" FontFamily="Consolas" Foreground="#C3D0DF"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Data.Id}" x:Name="InstanceId"/>
+                                        <TextBlock Text="{Binding StateMessage}" x:Name="InstanceStateMessage" Foreground="#D4E2F1" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding StateMessage}" Margin="0,4,0,0"
+                                                   AutomationProperties.AutomationId="InstanceStateMessage">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StateMessage}" Value="">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Grid>
+                        </Border>
+                        <TabControl x:Name="InstanceTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,6,0,0"
+                                    ItemContainerStyle="{StaticResource InstanceTabItem}"
+                                    SelectionChanged="OnInstanceTabChanged">
+                            <TabItem Header="Visão geral" AutomationProperties.AutomationId="TabOverview">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel x:Name="Info" Margin="20,12">
+                                        <DockPanel x:Name="ConfigHeading" Margin="0,0,0,10">
+                                            <TextBlock Text="Configuração" FontSize="16" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding Data.Hostname}" Foreground="{StaticResource Muted}"
+                                                       VerticalAlignment="Center" TextAlignment="Right" Margin="15,0,0,0"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Data.Hostname}" x:Name="Hostname"/>
+                                        </DockPanel>
+                                        <UniformGrid x:Name="Fields" Columns="4" Margin="0,0,0,10">
+                                            <StackPanel Margin="0,0,10,4">
+                                                <TextBlock Text="Mapa" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock x:Name="Map" Text="{Binding Data.Map}" Style="{StaticResource FieldValue}" FontSize="15"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,10,4">
+                                                <TextBlock Text="Modo" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock x:Name="Mode" Text="{Binding Mode}" Style="{StaticResource FieldValue}" FontSize="15"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,10,4">
+                                                <TextBlock Text="Porta" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock x:Name="Port" Text="{Binding Data.Port}" Style="{StaticResource FieldValue}" FontSize="15"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,0,4">
+                                                <TextBlock Text="Lotação" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock x:Name="Capacity" Text="{Binding Data.MaxPlayers, StringFormat={}{0} vagas}" Style="{StaticResource FieldValue}" FontSize="15"/>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <Border x:Name="Divider" Height="1" Background="{StaticResource Line}" Margin="0,2,0,10"/>
+
+                                        <StackPanel>
+                                            <StackPanel.Style>
+                                                <Style TargetType="StackPanel">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsProfileMode}" Value="False">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </StackPanel.Style>
+                                            <TextBlock Text="Observação e métricas" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                            <UniformGrid Columns="3" Margin="0,0,0,10">
+                                                <StackPanel Margin="0,0,10,6">
+                                                    <TextBlock Text="Tempo ativo" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock Text="{Binding UptimeText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding UptimeText}" AutomationProperties.AutomationId="ObsUptime"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,10,6">
+                                                    <TextBlock Text="CPU" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock Text="{Binding CpuText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding CpuText}" AutomationProperties.AutomationId="ObsCpu"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,0,6">
+                                                    <TextBlock Text="RAM" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock Text="{Binding MemoryText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding MemoryText}" AutomationProperties.AutomationId="ObsMemory"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,10,4">
+                                                    <TextBlock Text="PID do processo" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock Text="{Binding PidText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding PidText}" AutomationProperties.AutomationId="ObsPid"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,10,4">
+                                                    <TextBlock Text="Mapa atual" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock Text="{Binding CurrentMapText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding CurrentMapText}" AutomationProperties.AutomationId="ObsCurrentMap"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="Jogadores · RCON" Style="{StaticResource FieldLabel}"/>
+                                                    <TextBlock FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                               AutomationProperties.AutomationId="ObsPlayers">
+                                                        <Run Text="{Binding PlayersText, Mode=OneWay}"/>
+                                                        <Run Text=" · "/>
+                                                        <Run Text="{Binding RconStatusText, Mode=OneWay}"/>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </UniformGrid>
+
+                                            <Border Height="1" Background="{StaticResource Line}" Margin="0,2,0,10"/>
+                                            <TextBlock Text="Ligação" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                            <DockPanel Margin="0,0,0,6">
+                                                <Button DockPanel.Dock="Right" Content="Copiar ligação local" Click="CopyLocalConnection"
+                                                        Padding="10,4" Margin="8,0,0,0" AutomationProperties.AutomationId="CopyLocalConnectBtn"/>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding LocalConnectCommand}" FontFamily="Consolas" FontSize="13"
+                                                               Foreground="#64E5B2" AutomationProperties.AutomationId="LocalConnectText"/>
+                                                    <TextBlock Text="{Binding DataContext.ClipboardNotice, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                               FontSize="11" Foreground="#9FB7D0" AutomationProperties.AutomationId="ClipboardNotice"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,0,0,10">
+                                                <Button DockPanel.Dock="Right" Content="Verificar ligação externa" Click="CheckExternalConnection"
+                                                        Padding="10,4" Margin="8,0,0,0" AutomationProperties.AutomationId="CheckExternalBtn"/>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock FontSize="12" Foreground="#FFCF8E" TextTrimming="CharacterEllipsis"
+                                                               AutomationProperties.AutomationId="ExternalDiagSummary">
+                                                        <Run Text="Diagnóstico externo: "/><Run Text="{Binding ExternalDiagnosticSummary, Mode=OneWay}"/>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding ExternalDiagnosticDetail}" FontSize="11" Foreground="{StaticResource Muted}"
+                                                               TextWrapping="Wrap" AutomationProperties.AutomationId="ExternalDiagDetail"/>
+                                                </StackPanel>
+                                            </DockPanel>
+
+                                            <Border Height="1" Background="{StaticResource Line}" Margin="0,2,0,10"/>
+                                            <DockPanel Margin="0,0,0,6">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                    <Button Content="{Binding DataContext.PauseLogsLabel, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            Click="TogglePauseLogs" Padding="9,4" Margin="6,0,0,0" AutomationProperties.AutomationId="PauseLogsBtn"/>
+                                                    <Button Content="Copiar" Click="CopyInstanceLogs" Padding="9,4" Margin="6,0,0,0"
+                                                            AutomationProperties.AutomationId="CopyLogsBtn"/>
+                                                    <Button Content="Limpar" Click="ClearInstanceLogs" Padding="9,4" Margin="6,0,0,0"
+                                                            AutomationProperties.AutomationId="ClearLogsBtn"/>
+                                                </StackPanel>
+                                                <TextBlock Text="Registos" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <TextBox Text="{Binding DataContext.LogQuery, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"
+                                                         Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                                         Padding="6,3" VerticalContentAlignment="Center"
+                                                         ToolTip="Pesquisar nos registos da instância" AutomationProperties.AutomationId="LogSearchBox"/>
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding DataContext.LogStatusText, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                       FontSize="11" Foreground="{StaticResource Muted}" Margin="0,0,0,4"
+                                                       AutomationProperties.AutomationId="LogStatusText"/>
+                                            <ListBox ItemsSource="{Binding DataContext.VisibleLogs, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                     Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                                     Foreground="#DCE6F2" FontFamily="Consolas" FontSize="12" Height="135"
+                                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                                     ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                                     AutomationProperties.AutomationId="InstanceLogsList"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+
+                            <TabItem Header="Consola" AutomationProperties.AutomationId="TabConsole">
+                                <TabItem.Style>
+                                    <Style TargetType="TabItem" BasedOn="{StaticResource InstanceTabItem}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsProfileMode}" Value="False">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TabItem.Style>
+                                <Grid Margin="20,10">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <!-- Acoes rapidas -->
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <ComboBox Width="135" IsEditable="True" Margin="0,2,6,2"
+                                                  ItemsSource="{Binding DataContext.QuickMaps, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                  Text="{Binding DataContext.SelectedQuickMap, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEnabled="{Binding IsRconAvailable}" AutomationProperties.AutomationId="QuickMapBox"/>
+                                        <Button Content="Mudar mapa" Click="QuickChangeMap" IsEnabled="{Binding IsRconAvailable}"
+                                                Padding="9,4" Margin="0,2,8,2" AutomationProperties.AutomationId="QuickChangeMapBtn"/>
+                                        <Button Content="Reiniciar partida" Click="QuickRestartMatch" IsEnabled="{Binding IsRconAvailable}"
+                                                Padding="9,4" Margin="0,2,8,2" AutomationProperties.AutomationId="QuickRestartMatchBtn"/>
+                                        <Button Content="Estado" Click="QuickQueryStatus" IsEnabled="{Binding IsRconAvailable}"
+                                                Padding="9,4" Margin="0,2,8,2" AutomationProperties.AutomationId="QuickStatusBtn"/>
+                                        <ComboBox Width="155" Margin="0,2,6,2"
+                                                  ItemsSource="{Binding DataContext.AvailableCfgs, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                  SelectedItem="{Binding DataContext.SelectedCfg, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                  IsEnabled="{Binding IsRconAvailable}" AutomationProperties.AutomationId="QuickCfgBox"/>
+                                        <Button Content="Executar CFG" Click="QuickExecCfg" IsEnabled="{Binding IsRconAvailable}"
+                                                Padding="9,4" Margin="0,2,8,2" AutomationProperties.AutomationId="QuickExecCfgBtn"/>
+                                        <TextBox Width="150" Margin="0,2,6,2" Padding="6,4" Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                                 Text="{Binding DataContext.SayMessageInput, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"
+                                                 IsEnabled="{Binding IsRconAvailable}" ToolTip="Mensagem para say" AutomationProperties.AutomationId="QuickSayInput"/>
+                                        <Button Content="Enviar Say" Click="QuickSendSay" IsEnabled="{Binding IsRconAvailable}"
+                                                Padding="9,4" Margin="0,2,0,2" AutomationProperties.AutomationId="QuickSayBtn"/>
+                                    </WrapPanel>
+
+                                    <!-- Pesquisa e controlo da consola -->
+                                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                            <Button Content="Copiar" Click="CopyConsoleOutput" Padding="9,4" Margin="6,0,0,0"
+                                                    AutomationProperties.AutomationId="CopyConsoleBtn"/>
+                                            <Button Content="Limpar" Click="ClearConsoleOutput" Padding="9,4" Margin="6,0,0,0"
+                                                    AutomationProperties.AutomationId="ClearConsoleBtn"/>
+                                        </StackPanel>
+                                        <TextBlock Text="Pesquisar:" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
+                                        <TextBox Text="{Binding DataContext.ConsoleQuery, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"
+                                                 Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                                 Padding="6,3" VerticalContentAlignment="Center" AutomationProperties.AutomationId="ConsoleSearchBox"/>
+                                    </DockPanel>
+
+                                    <!-- Saida da consola -->
+                                    <ListBox Grid.Row="2" x:Name="ConsoleList"
+                                             ItemsSource="{Binding DataContext.ConsoleEntries, RelativeSource={RelativeSource AncestorType=Window}}"
+                                             Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                             FontFamily="Consolas" FontSize="12"
+                                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                             ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                             AutomationProperties.AutomationId="ConsoleList">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Formatted}" TextWrapping="Wrap">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="#DCE6F2"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Kind}" Value="Command">
+                                                                    <Setter Property="Foreground" Value="#60E4CA"/>
+                                                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Kind}" Value="Error">
+                                                                    <Setter Property="Foreground" Value="#F79C9C"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Kind}" Value="Info">
+                                                                    <Setter Property="Foreground" Value="#FFCF8E"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+
+                                    <!-- Entrada de comando -->
+                                    <DockPanel Grid.Row="3" Margin="0,8,0,0">
+                                        <Button DockPanel.Dock="Right" Content="Enviar" Click="SendRconCommand"
+                                                IsEnabled="{Binding IsRconAvailable}" Padding="14,6" Margin="8,0,0,0"
+                                                Background="#14433B" BorderBrush="#399E8D" AutomationProperties.AutomationId="RconSendBtn"/>
+                                        <TextBox x:Name="RconCommandInput"
+                                                 Text="{Binding DataContext.ConsoleCommandInput, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"
+                                                 IsEnabled="{Binding IsRconAvailable}"
+                                                 Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                                 FontFamily="Consolas" Padding="8,6" VerticalContentAlignment="Center"
+                                                 PreviewKeyDown="OnRconCommandKeyDown"
+                                                 ToolTip="Comando RCON (Setas Cima/Baixo para histórico, Enter para enviar)"
+                                                 AutomationProperties.AutomationId="RconCommandInput"/>
+                                    </DockPanel>
+                                </Grid>
+                            </TabItem>
+
+                            <TabItem Header="Jogadores" AutomationProperties.AutomationId="TabPlayers">
+                                <TabItem.Style>
+                                    <Style TargetType="TabItem" BasedOn="{StaticResource InstanceTabItem}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsProfileMode}" Value="False">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TabItem.Style>
+                                <Grid Margin="20,12">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <DockPanel Margin="0,0,0,10">
+                                        <Button DockPanel.Dock="Right" Content="Atualizar jogadores" Click="RefreshPlayers"
+                                                IsEnabled="{Binding IsRconAvailable}" Padding="10,5"
+                                                AutomationProperties.AutomationId="RefreshPlayersBtn"/>
+                                        <TextBlock Text="{Binding PlayersQueryStatus}" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"
+                                                   AutomationProperties.AutomationId="PlayersQueryStatus"/>
+                                    </DockPanel>
+                                    <ListBox Grid.Row="1" ItemsSource="{Binding ConnectedPlayers}"
+                                             Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             AutomationProperties.AutomationId="PlayersList">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="#151F2D" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                                        CornerRadius="6" Padding="10,8" Margin="4">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                            <Button Content="Expulsar" Click="KickPlayer" Tag="{Binding}"
+                                                                    IsEnabled="{Binding CanKick}" Padding="8,4" Margin="0,0,6,0"
+                                                                    Background="#3F321E" BorderBrush="#A68243"/>
+                                                            <Button Content="Banir" Click="BanPlayer" Tag="{Binding}"
+                                                                    IsEnabled="{Binding CanBan}" Padding="8,4"
+                                                                    Background="#46252B" BorderBrush="#A65460"/>
+                                                        </StackPanel>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="#F3F7FC" FontSize="14"/>
+                                                            <TextBlock FontSize="12" Foreground="{StaticResource Muted}">
+                                                                <Run Text="UserID: "/><Run Text="{Binding UserIdDisplay, Mode=OneWay}"/>
+                                                                <Run Text=" · SteamID: "/><Run Text="{Binding SteamIdDisplay, Mode=OneWay}"/>
+                                                                <Run Text=" · Tempo: "/><Run Text="{Binding DurationDisplay, Mode=OneWay}"/>
+                                                                <Run Text=" · Ping: "/><Run Text="{Binding PingDisplay, Mode=OneWay}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </Grid>
+                            </TabItem>
+
+                            <TabItem Header="Configurações" AutomationProperties.AutomationId="TabSettings">
+                                <TabItem.Style>
+                                    <Style TargetType="TabItem" BasedOn="{StaticResource InstanceTabItem}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsProfileMode}" Value="False">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TabItem.Style>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel Margin="20,12">
+                                        <DockPanel Margin="0,0,0,12">
+                                            <Button DockPanel.Dock="Right" Content="Editar instância" Click="EditInstance"
+                                                    Padding="12,6" AutomationProperties.AutomationId="SettingsEditBtn"/>
+                                            <TextBlock Text="Definições da instância" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <UniformGrid Columns="2" Margin="0,0,0,10">
+                                            <StackPanel Margin="0,0,12,10">
+                                                <TextBlock Text="Hostname" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding Data.Hostname}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,0,10">
+                                                <TextBlock Text="Tickrate" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding Data.Tickrate}" FontSize="14" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,12,10">
+                                                <TextBlock Text="Arranque automático" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding AutoStartText}" FontSize="14" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,0,10">
+                                                <TextBlock Text="Palavra-passe do servidor" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding PasswordStatusText}" FontSize="14" FontWeight="SemiBold"
+                                                           AutomationProperties.AutomationId="SettingsPasswordState"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,12,10">
+                                                <TextBlock Text="IDs Workshop" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding WorkshopSummary}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,0,10">
+                                                <TextBlock Text="Ligação local" Style="{StaticResource FieldLabel}"/>
+                                                <TextBlock Text="{Binding LocalConnectCommand}" FontSize="14" FontFamily="Consolas" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <TextBlock Text="As credenciais RCON e palavras-passe do perfil são armazenadas de forma protegida via Windows DPAPI e nunca são apresentadas em claro nos logs ou na consola."
+                                                   FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

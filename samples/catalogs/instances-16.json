@@ -1,0 +1,162 @@
+[
+  {
+    "id": "demo-01",
+    "name": "Sala Alfa",
+    "config": {
+      "hostname": "Demonstração Alfa",
+      "map": "de_dust2",
+      "gameMode": "competitive",
+      "port": 27101
+    }
+  },
+  {
+    "id": "demo-02",
+    "name": "Sala Bravo",
+    "config": {
+      "hostname": "Demonstração Bravo",
+      "map": "de_mirage",
+      "gameMode": "casual",
+      "port": 27102
+    }
+  },
+  {
+    "id": "demo-03",
+    "name": "Sala Charlie",
+    "config": {
+      "hostname": "Demonstração Charlie",
+      "map": "de_inferno",
+      "gameMode": "wingman",
+      "port": 27103
+    }
+  },
+  {
+    "id": "demo-04",
+    "name": "Sala Delta",
+    "config": {
+      "hostname": "Demonstração Delta",
+      "map": "de_nuke",
+      "gameMode": "deathmatch",
+      "port": 27104
+    }
+  },
+  {
+    "id": "demo-05",
+    "name": "Sala Eco",
+    "config": {
+      "hostname": "Demonstração Eco",
+      "map": "de_dust2",
+      "gameMode": "retakes",
+      "port": 27105
+    }
+  },
+  {
+    "id": "demo-06",
+    "name": "Sala Foxtrot",
+    "config": {
+      "hostname": "Demonstração Foxtrot",
+      "map": "de_mirage",
+      "gameMode": "competitive",
+      "port": 27106
+    }
+  },
+  {
+    "id": "demo-07",
+    "name": "Sala Golf",
+    "config": {
+      "hostname": "Demonstração Golf",
+      "map": "de_inferno",
+      "gameMode": "casual",
+      "port": 27107
+    }
+  },
+  {
+    "id": "demo-08",
+    "name": "Sala Hotel",
+    "config": {
+      "hostname": "Demonstração Hotel",
+      "map": "de_nuke",
+      "gameMode": "wingman",
+      "port": 27108
+    }
+  },
+  {
+    "id": "demo-09",
+    "name": "Sala Índia",
+    "config": {
+      "hostname": "Demonstração Índia",
+      "map": "de_dust2",
+      "gameMode": "deathmatch",
+      "port": 27109
+    }
+  },
+  {
+    "id": "demo-10",
+    "name": "Sala Julieta",
+    "config": {
+      "hostname": "Demonstração Julieta",
+      "map": "de_mirage",
+      "gameMode": "retakes",
+      "port": 27110
+    }
+  },
+  {
+    "id": "demo-11",
+    "name": "Sala Kilo",
+    "config": {
+      "hostname": "Demonstração Kilo",
+      "map": "de_inferno",
+      "gameMode": "competitive",
+      "port": 27111
+    }
+  },
+  {
+    "id": "demo-12",
+    "name": "Sala Lima",
+    "config": {
+      "hostname": "Demonstração Lima",
+      "map": "de_nuke",
+      "gameMode": "casual",
+      "port": 27112
+    }
+  },
+  {
+    "id": "demo-13",
+    "name": "Sala Mike",
+    "config": {
+      "hostname": "Demonstração Mike",
+      "map": "de_dust2",
+      "gameMode": "wingman",
+      "port": 27113
+    }
+  },
+  {
+    "id": "demo-14",
+    "name": "Sala Novembro",
+    "config": {
+      "hostname": "Demonstração Novembro",
+      "map": "de_mirage",
+      "gameMode": "deathmatch",
+      "port": 27114
+    }
+  },
+  {
+    "id": "demo-15",
+    "name": "Sala Óscar",
+    "config": {
+      "hostname": "Demonstração Óscar",
+      "map": "de_inferno",
+      "gameMode": "retakes",
+      "port": 27115
+    }
+  },
+  {
+    "id": "demo-16",
+    "name": "Sala Papa",
+    "config": {
+      "hostname": "Demonstração Papa",
+      "map": "de_nuke",
+      "gameMode": "competitive",
+      "port": 27116
+    }
+  }
+]

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "demo-01",
+    "name": "Sala Alfa",
+    "config": {
+      "hostname": "Demonstração Alfa",
+      "map": "de_dust2",
+      "gameMode": "competitive",
+      "port": 27101,
+      "maxPlayers": 10,
+      "startAutomatically": false,
+      "tickrate": 64,
+      "password": "",
+      "customOptions": "",
+      "workshopAddonIds": [
+        "10001",
+        "10002"
+      ],
+      "workshopForceDownload": false
+    }
+  }
+]

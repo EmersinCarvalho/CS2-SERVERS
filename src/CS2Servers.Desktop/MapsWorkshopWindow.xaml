@@ -1,0 +1,253 @@
+<Window x:Class="CS2Servers.Desktop.MapsWorkshopWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mapas e Steam Workshop" Width="880" Height="600" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner" Background="#0E1622" Foreground="#F3F7FC"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+    <DockPanel Margin="18">
+        <!-- Cabecalho -->
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <Button DockPanel.Dock="Right" Content="Atualizar lista" Click="RefreshAllClick" Padding="10,5"
+                    AutomationProperties.AutomationId="RefreshMapsBtn"/>
+            <StackPanel>
+                <TextBlock x:Name="HeaderInstanceText" Text="Base compartilhada · Instância" FontSize="18" FontWeight="SemiBold"/>
+                <TextBlock x:Name="CurrentMapStatusText" Text="Mapa atual no servidor: Desconhecido" FontSize="12"
+                           Foreground="{StaticResource Muted}" AutomationProperties.AutomationId="MapsCurrentServerMap"/>
+            </StackPanel>
+        </DockPanel>
+
+        <TabControl x:Name="MapsTabs" Background="Transparent" BorderThickness="0" Padding="0"
+                    ItemContainerStyle="{StaticResource InstanceTabItem}">
+            <!-- Aba 1: Instalados -->
+            <TabItem Header="Instalados" AutomationProperties.AutomationId="MapsTabInstalled">
+                <Grid Margin="4,10,4,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,10">
+                        <ComboBox x:Name="OriginFilterBox" DockPanel.Dock="Right" Width="150" Margin="8,0,0,0"
+                                  SelectionChanged="OnMapFilterChanged" SelectedIndex="0"
+                                  AutomationProperties.AutomationId="MapOriginFilter">
+                            <ComboBoxItem Content="Todas as origens"/>
+                            <ComboBoxItem Content="Oficiais"/>
+                            <ComboBoxItem Content="Personalizados"/>
+                            <ComboBoxItem Content="Workshop"/>
+                        </ComboBox>
+                        <TextBox x:Name="MapSearchBox" TextChanged="OnMapFilterChanged"
+                                 Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                 Padding="8,5" ToolTip="Pesquisar por nome, ID ou autor"
+                                 AutomationProperties.AutomationId="MapSearchBox"/>
+                    </DockPanel>
+
+                    <ListBox x:Name="InstalledMapsList" Grid.Row="1"
+                             Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             AutomationProperties.AutomationId="InstalledMapsList">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="4"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#151F2D" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                        CornerRadius="7" Padding="10,8">
+                                    <DockPanel>
+                                        <!-- Miniatura -->
+                                        <Border DockPanel.Dock="Left" Width="76" Height="48" CornerRadius="5"
+                                                Background="#1C3042" Margin="0,0,12,0" ClipToBounds="True">
+                                            <Grid>
+                                                <TextBlock Text="MAP" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                            </Grid>
+                                        </Border>
+                                        <!-- Menu de acoes -->
+                                        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                                            <Button Content="Mudar (RCON)" Click="SwitchMapRconClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2" ToolTip="Alterar mapa imediato via RCON"/>
+                                            <Button Content="Inicial" Click="SetInitialMapClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2" ToolTip="Definir como mapa inicial da instância"/>
+                                            <Button Content="+ Rotação" Click="AddToRotationClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2" ToolTip="Adicionar à rotação da instância"/>
+                                            <Button Content="Pasta" Click="OpenMapLocationClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2" ToolTip="Ver localização do ficheiro"/>
+                                            <Button Content="Remover" Click="RemoveCustomMapClick" Tag="{Binding}"
+                                                    IsEnabled="{Binding Entry.IsRemovable}" Padding="8,4" Margin="2"
+                                                    Background="#46252B" BorderBrush="#A65460"/>
+                                        </WrapPanel>
+                                        <!-- Info -->
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Entry.Name}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis">
+                                                <Run Text="{Binding Entry.Id, Mode=OneWay}"/>
+                                                <Run Text=" · "/><Run Text="{Binding Entry.OriginLabel, Mode=OneWay}"/>
+                                                <Run Text=" · "/><Run Text="{Binding Entry.AvailabilityLabel, Mode=OneWay}"/>
+                                                <Run Text=" · "/><Run Text="{Binding Entry.SizeLabel, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </TabItem>
+
+            <!-- Aba 2: Workshop -->
+            <TabItem Header="Workshop" AutomationProperties.AutomationId="MapsTabWorkshop">
+                <Grid Margin="4,10,4,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Margin="0,0,0,10">
+                        <TextBlock Text="URL ou ID do mapa / coleção Steam Workshop (CS2 AppID 730)" Margin="0,0,0,6"/>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="WorkshopFetchBtn" Content="Consultar" Click="FetchWorkshopClick"
+                                        Padding="10,6" Margin="6,0,0,0" AutomationProperties.AutomationId="WorkshopFetchBtn"/>
+                                <Button x:Name="WorkshopDownloadBtn" Content="Instalar / Atualizar" Click="DownloadWorkshopClick"
+                                        Padding="10,6" Margin="6,0,0,0" Background="#14433B" BorderBrush="#399E8D"
+                                        AutomationProperties.AutomationId="WorkshopDownloadBtn"/>
+                                <Button x:Name="WorkshopCancelBtn" Content="Cancelar" Click="CancelWorkshopClick"
+                                        IsEnabled="False" Padding="10,6" Margin="6,0,0,0"
+                                        AutomationProperties.AutomationId="WorkshopCancelBtn"/>
+                                <Button Content="Abrir página" Click="OpenWorkshopPageClick" Padding="10,6" Margin="6,0,0,0"
+                                        AutomationProperties.AutomationId="WorkshopOpenPageBtn"/>
+                            </StackPanel>
+                            <TextBox x:Name="WorkshopInputBox" Background="#111C2A" Foreground="White" CaretBrush="White"
+                                     BorderBrush="#35465D" Padding="8,6" VerticalContentAlignment="Center"
+                                     AutomationProperties.AutomationId="WorkshopInputBox"/>
+                        </DockPanel>
+                    </StackPanel>
+
+                    <Border Grid.Row="1" Background="#151F2D" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                        <TextBlock x:Name="WorkshopStatusText" Text="Indique um ID ou URL do Workshop para consultar metadados ou transferir."
+                                   TextWrapping="Wrap" Foreground="#FFCF8E" AutomationProperties.AutomationId="WorkshopStatusText"/>
+                    </Border>
+
+                    <ListBox x:Name="WorkshopItemsList" Grid.Row="2"
+                             Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             AutomationProperties.AutomationId="WorkshopItemsList">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="4"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#151F2D" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                        CornerRadius="7" Padding="10,8">
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="76" Height="48" CornerRadius="5"
+                                                Background="#1C3042" Margin="0,0,12,0" ClipToBounds="True">
+                                            <Grid>
+                                                <TextBlock Text="WS" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                            </Grid>
+                                        </Border>
+                                        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                                            <Button Content="Instalar" Click="DownloadWorkshopCardClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2"/>
+                                            <Button Content="+ Rotação" Click="AddWorkshopToRotationClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2"/>
+                                            <Button Content="Página" Click="OpenWorkshopCardPageClick" Tag="{Binding}"
+                                                    Padding="8,4" Margin="2"/>
+                                        </WrapPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Metadata.Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis">
+                                                <Run Text="ID: "/><Run Text="{Binding Metadata.WorkshopId, Mode=OneWay}"/>
+                                                <Run Text=" · Autor: "/><Run Text="{Binding Metadata.Author, Mode=OneWay}"/>
+                                                <Run Text=" · "/><Run Text="{Binding KindLabel, Mode=OneWay}"/>
+                                                <Run Text=" · "/><Run Text="{Binding AvailabilityLabel, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </TabItem>
+
+            <!-- Aba 3: Rotacao -->
+            <TabItem Header="Rotação" AutomationProperties.AutomationId="MapsTabRotation">
+                <Grid Margin="4,10,4,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Margin="0,0,0,10">
+                        <TextBlock Text="Mapa inicial:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="InitialMapCombo" Width="170" Margin="0,2,12,2"
+                                  AutomationProperties.AutomationId="RotationInitialMapCombo"/>
+                        <TextBlock Text="Coleção Workshop ID:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="CollectionIdBox" Width="135" Padding="6,4" Margin="0,2,12,2"
+                                 Background="#111C2A" Foreground="White" CaretBrush="White" BorderBrush="#35465D"
+                                 AutomationProperties.AutomationId="RotationCollectionIdBox"/>
+                        <CheckBox x:Name="AutoAdvanceCheck" Content="Avanço automático (sem votação)" IsChecked="True"
+                                  VerticalAlignment="Center" Foreground="#F3F7FC" AutomationProperties.AutomationId="RotationAutoAdvanceCheck"/>
+                    </WrapPanel>
+
+                    <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="Adicionar à rotação" Click="AddSelectedAvailableToRotationClick"
+                                Padding="10,5" Margin="8,0,0,0" AutomationProperties.AutomationId="RotationAddMapBtn"/>
+                        <ComboBox x:Name="AvailableMapToAddCombo" AutomationProperties.AutomationId="RotationAvailableCombo"/>
+                    </DockPanel>
+
+                    <ListBox x:Name="RotationMapsList" Grid.Row="2"
+                             Background="#0E1622" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                             AutomationProperties.AutomationId="RotationMapsList">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="4"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="4,2">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="Subir" Click="MoveRotationUpClick" Tag="{Binding}" Padding="8,3" Margin="2"/>
+                                        <Button Content="Descer" Click="MoveRotationDownClick" Tag="{Binding}" Padding="8,3" Margin="2"/>
+                                        <Button Content="Remover" Click="RemoveFromRotationClick" Tag="{Binding}" Padding="8,3" Margin="2"
+                                                Background="#46252B" BorderBrush="#A65460"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding}" VerticalAlignment="Center" FontFamily="Consolas" FontSize="14"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <DockPanel Grid.Row="3" Margin="0,10,0,0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Guardar rotação" Click="SaveRotationClick" Padding="12,6" Margin="0,0,8,0"
+                                    Background="#14433B" BorderBrush="#399E8D" AutomationProperties.AutomationId="SaveRotationBtn"/>
+                            <Button Content="Aplicar agora" Click="ApplyRotationNowClick" Padding="12,6"
+                                    AutomationProperties.AutomationId="ApplyRotationBtn"/>
+                        </StackPanel>
+                        <TextBlock x:Name="RotationStatusText" VerticalAlignment="Center" Foreground="{StaticResource Muted}"
+                                   TextWrapping="Wrap" Margin="0,0,10,0" AutomationProperties.AutomationId="RotationStatusText"/>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>
