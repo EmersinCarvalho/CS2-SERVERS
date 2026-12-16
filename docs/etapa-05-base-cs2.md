@@ -53,4 +53,4 @@
 
 ## Pendências
 
-- Validada na íntegra com SteamCMD e AppID `730` reais na [Etapa 13.1](etapa-13-validacao-integrada/13.1-instalacao-real.md) (`buildid 27215354`, `66,98 GiB`, cancelamento/retoma, `cs2.exe` e segunda verificação em `134,6 s`). As subetapas `13.2`–`13.8` cobrem a execução real do `cs2.exe` e integrações restantes.
+- Validada na íntegra com SteamCMD e AppID `730` reais na [Etapa 13.1](etapa-13-validacao-integrada/13.1-instalacao-real.md) (`buildid 27215354`, `66,98 GiB`, cancelamento/retoma, `cs2.exe` e segunda verificação em `134,6 s`). Na [Etapa 13.8](etapa-13-validacao-integrada/13.8-estabilidade-otimizacao.md), adicionaram-se partilha de `HttpClient`, extração SteamCMD segura via `ArchiveSecurity.ExtractZipSafely`, cache em `InstallationWindow.SelectedRoot` e alinhamento visual ao tema escuro.

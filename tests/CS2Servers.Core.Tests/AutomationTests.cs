@@ -1,5 +1,6 @@
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Catalog;
+using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Operations;
 
 namespace CS2Servers.Core.Tests;
@@ -523,5 +524,264 @@ public sealed class AutomationTests : IDisposable
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             scheduler.UpsertTaskAsync(DailyTask("bad", AutomationKind.RconCommand, new TimeOnly(3, 0), payload: "rcon_password leaked")));
+    }
+
+    [Fact]
+    public async Task Stage136Regressions_WorkshopRconBotCountsGameInfoPreservationAndDemoStartup()
+    {
+        // 1. BuildChangeMapOrWorkshop validation & execution
+        Assert.Equal("changelevel de_mirage", RconCommandBuilder.BuildChangeMapOrWorkshop("de_mirage"));
+        Assert.Equal("host_workshop_map 3070452391", RconCommandBuilder.BuildChangeMapOrWorkshop("workshop:3070452391"));
+        Assert.Throws<ArgumentException>(() => RconCommandBuilder.BuildChangeMapOrWorkshop("workshop:invalid;say hi"));
+
+        // 2. Demo InitializeAsync preserves overdue RunOnceOnStartup until profileMode turns active
+        var install = PrepareInstallation(withCs2: true);
+        string csgoDir = Path.Combine(install.BaseDirectory, "game", "csgo");
+        Directory.CreateDirectory(csgoDir);
+        string giPath = Path.Combine(csgoDir, "gameinfo.gi");
+        File.WriteAllText(giPath, "\"GameInfo\"\n{\n\tSearchPaths\n\t{\n\t\tGame_LowViolence csgo_lv\n\t\tGame csgo/addons/metamod\n\t\tGame csgo\n\t}\n}\n");
+
+        var runner = new FakeSteamCmdRunner(inst =>
+        {
+            WriteVerifiedCs2Files(inst, "20260001"); // Same BuildId -> integrity verify
+            File.WriteAllText(giPath, "\"GameInfo\"\n{\n\tSearchPaths\n\t{\n\t\tGame_LowViolence csgo_lv\n\t\tGame csgo\n\t}\n}\n"); // Overwrite gameinfo.gi!
+        });
+        install = PrepareInstallation(runner, withCs2: true);
+
+        var clock = new TestTimeProvider(new DateTimeOffset(2026, 4, 2, 10, 0, 0, TimeSpan.Zero));
+        var store = new AutomationStore(root);
+        var missedRunOnce = new AutomationTaskDefinition(
+            "missed1", "StartupPing", AutomationKind.RconCommand, true, ScheduleMode.DailyTime,
+            new TimeOnly(9, 0), [], 60, AutomationTargetScope.SpecificInstances, ["inst-a"],
+            MissedTaskPolicy.RunOnceOnStartup, false, 0, true, "css_lab_ping",
+            null, clock.GetUtcNow().AddMinutes(-10), null, null);
+        await store.SaveAsync(new AutomationStoreDocument(1, [missedRunOnce], [], []));
+
+        var launcher = new FakeLauncher();
+        await using var lifecycle = new InstanceLifecycleManager(() => install, launcher, new FakePortProbe(), new FakeProcessInspector());
+        var profA = MakeProfile("inst-a", 27641);
+        var profiles = new[] { profA };
+        await lifecycle.StartAsync(profA);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+
+        bool profileMode = false;
+        bool hasHuman = false;
+        var rconClient = new ScriptedRconClient((port, cmd, _) =>
+        {
+            if (cmd == "status_json")
+            {
+                return Task.FromResult<IReadOnlyList<string>>(hasHuman
+                    ? ["""{"server":{"clients_human":1,"clients_bot":2},"players":[{"userid":1,"name":"Bot1","steamid":"BOT","bot":true},{"userid":2,"name":"Human1","steamid":"76561198000000002","ping":12,"bot":false}]}"""]
+                    : ["""{"server":{"clients_human":0,"clients_bot":2},"players":[{"userid":1,"name":"Bot1","steamid":"BOT","bot":true},{"userid":2,"name":"Bot2","steamid":"BOT","bot":true}]}"""]);
+            }
+            if (cmd == "css_lab_ping")
+                return Task.FromResult<IReadOnlyList<string>>(["[LabStatusPlugin] v1.1.0 PONG"]);
+            return Task.FromResult<IReadOnlyList<string>>(["ok"]);
+        });
+
+        using var rconService = new RconService(() => install, lifecycle, rconClient);
+        using var recovery = new AutoRecoveryCoordinator(lifecycle, id => profiles.FirstOrDefault(p => p.Instance.Id == id), () => profileMode, clock);
+        await using var scheduler = new AutomationSchedulerService(
+            store, recovery, lifecycle, () => install, () => profiles, () => profileMode,
+            rconService, checkCs2UpdateFunc: (_, _) => Task.FromResult<(bool, string?, string)>((true, "20260001", "Verify 20260001")),
+            timeProvider: clock, timeZone: TimeZoneInfo.Utc);
+
+        await scheduler.InitializeAsync(startTimer: false);
+        Assert.Empty(scheduler.GetHistorySnapshot()); // Overdue task NOT consumed while in demo mode
+
+        profileMode = true;
+        await scheduler.NotifyTimeOrSystemResumeAsync();
+        var histAfterResume = scheduler.GetHistorySnapshot();
+        Assert.Single(histAfterResume);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, histAfterResume[0].Status);
+        Assert.Contains("[LabStatusPlugin] v1.1.0 PONG", histAfterResume[0].Message);
+
+        // 3. RconChangeMap with workshop:<id> executes host_workshop_map
+        var wsMapTask = await scheduler.UpsertTaskAsync(DailyTask("wsmap", AutomationKind.RconChangeMap, new TimeOnly(11, 0), targets: ["inst-a"], payload: "workshop:3070452391"));
+        var wsRes = await scheduler.RunTaskNowAsync(wsMapTask.Id);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, wsRes.Status);
+        Assert.Contains(rconClient.Commands, c => c.Command == "host_workshop_map 3070452391");
+
+        // 4. ServerRestartIfEmpty treats bots-only (0 humans) as empty
+        var emptyTask = await scheduler.UpsertTaskAsync(DailyTask("emptybots", AutomationKind.ServerRestartIfEmpty, new TimeOnly(11, 30), targets: ["inst-a"]));
+        var botEmptyRes = await scheduler.RunTaskNowAsync(emptyTask.Id);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, botEmptyRes.Status);
+        Assert.Equal(2, launcher.Started.Count);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+
+        // 5. UpdateCs2Base preserves Metamod gameinfo.gi and distinguishes same-BuildId verification from new build
+        var updTask = await scheduler.UpsertTaskAsync(new AutomationTaskDefinition(
+            "updsame", "VerifyCS2", AutomationKind.UpdateCs2Base, true, ScheduleMode.DailyTime,
+            new TimeOnly(4, 0), [], 60, AutomationTargetScope.SharedBase, [], MissedTaskPolicy.Ignore,
+            AllowAutomaticInstall: true, WarnBeforeRestartSeconds: 0, DelayIfPlayersConnected: true,
+            Payload: null, null, null, null, null));
+
+        hasHuman = true;
+        var deferredHuman = await scheduler.RunTaskNowAsync(updTask.Id);
+        Assert.Equal(AutomationExecutionStatus.SkippedOrDeferred, deferredHuman.Status);
+
+        hasHuman = false; // Bots only -> allowed
+        var verifiedSame = await scheduler.RunTaskNowAsync(updTask.Id);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, verifiedSame.Status);
+        Assert.Contains("sem nova build", verifiedSame.Message);
+        Assert.True(FrameworkManagerService.IsGameInfoConfigured(giPath));
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+
+        // 6. Snapshot readers remain non-blocking even inside TasksChanged/HistoryChanged callbacks on UI threads
+        IReadOnlyList<AutomationTaskDefinition>? insideEventTasks = null;
+        IReadOnlyList<AutomationHistoryEntry>? insideEventHist = null;
+        scheduler.TasksChanged += () => insideEventTasks = scheduler.GetTasksSnapshot();
+        scheduler.HistoryChanged += () => insideEventHist = scheduler.GetHistorySnapshot();
+        var pingRes = await scheduler.RunTaskNowAsync(missedRunOnce.Id);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, pingRes.Status);
+        Assert.NotNull(insideEventTasks);
+        Assert.NotNull(insideEventHist);
+    }
+
+    [Fact]
+    public async Task Stage136Regressions_UpdateCs2BaseStopsBeforeRecoveryPointAndSharedBackupRead()
+    {
+        var runner = new FakeSteamCmdRunner(inst => WriteVerifiedCs2Files(inst, "20260001"));
+        var install = PrepareInstallation(runner, withCs2: true);
+        string csgoDir = Path.Combine(install.BaseDirectory, "game", "csgo");
+        string addonsDir = Path.Combine(csgoDir, "addons");
+        string cssLogsDir = Path.Combine(addonsDir, "counterstrikesharp", "logs");
+        Directory.CreateDirectory(cssLogsDir);
+        string sharedLog = Path.Combine(cssLogsDir, "log-all-shared.txt");
+        string exclusiveLog = Path.Combine(cssLogsDir, "log-all-exclusive.txt");
+        File.WriteAllText(sharedLog, "line1\n");
+        File.WriteAllText(exclusiveLog, "exclusive\n");
+        File.WriteAllText(Path.Combine(addonsDir, "metamod.vdf"), "\"Plugin\" { \"file\" \"../csgo/addons/metamod/bin/win64/metamod\" }\n");
+        string giPath = Path.Combine(csgoDir, "gameinfo.gi");
+        File.WriteAllText(giPath, "\"GameInfo\"\n{\n\tSearchPaths\n\t{\n\t\tGame_LowViolence csgo_lv\n\t\tGame csgo\n\t}\n}\n");
+
+        var backupSvc = new Backups.BackupService(root, () => install, null, () => true);
+
+        // 1. Live backup succeeds even when CounterStrikeSharp holds a write handle with FileShare.Read
+        await using (new FileStream(sharedLog, FileMode.Open, FileAccess.Write, FileShare.Read))
+        {
+            var backupEntry = await backupSvc.CreateBackupAsync(new Backups.CreateBackupRequest(
+                "LiveSharedRead", "", Backups.BackupMode.Full, Backups.BackupComponents.DefaultFull,
+                Backups.BackupPortabilityMode.LocalProtected));
+            Assert.Equal(Backups.BackupIntegrityState.Verified, backupEntry.IntegrityState);
+        }
+
+        // 2. Coordinated UpdateCs2Base stops active instances BEFORE creating the pre-update recovery point
+        var clock = new TestTimeProvider(new DateTimeOffset(2026, 4, 2, 10, 0, 0, TimeSpan.Zero));
+        var store = new AutomationStore(root);
+        var launcher = new FakeLauncher();
+        await using var lifecycle = new InstanceLifecycleManager(() => install, launcher, new FakePortProbe(), new FakeProcessInspector());
+        var profA = MakeProfile("inst-a", 27651);
+        var profiles = new[] { profA };
+        await lifecycle.StartAsync(profA);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+
+        // Hold exclusive write handle simulating active server process until StopAsync fires
+        var exclusiveHandle = new FileStream(exclusiveLog, FileMode.Open, FileAccess.Write, FileShare.None);
+        lifecycle.SnapshotChanged += snap =>
+        {
+            if (snap.State == InstanceLifecycleState.Stopped)
+            {
+                exclusiveHandle.Dispose();
+            }
+        };
+
+        using var recovery = new AutoRecoveryCoordinator(lifecycle, id => profiles.FirstOrDefault(p => p.Instance.Id == id), () => true, clock);
+        var rconClient = new ScriptedRconClient((_, cmd, _) => Task.FromResult<IReadOnlyList<string>>(
+            cmd == "status_json" ? ["""{"server":{"clients_human":0,"clients_bot":0},"players":[]}"""] : ["ok"]));
+        using var rconService = new RconService(() => install, lifecycle, rconClient);
+
+        await using var scheduler = new AutomationSchedulerService(
+            store, recovery, lifecycle, () => install, () => profiles, () => true,
+            rconService, backupService: backupSvc,
+            checkCs2UpdateFunc: (_, _) => Task.FromResult<(bool, string?, string)>((true, "20260001", "Verify 20260001")),
+            timeProvider: clock, timeZone: TimeZoneInfo.Utc);
+        await scheduler.InitializeAsync(startTimer: false);
+
+        var updTask = await scheduler.UpsertTaskAsync(new AutomationTaskDefinition(
+            "upd1", "CoordVerify", AutomationKind.UpdateCs2Base, true, ScheduleMode.DailyTime,
+            new TimeOnly(4, 0), [], 60, AutomationTargetScope.SharedBase, [], MissedTaskPolicy.Ignore,
+            AllowAutomaticInstall: true, WarnBeforeRestartSeconds: 0, DelayIfPlayersConnected: true,
+            Payload: null, null, null, null, null));
+
+        var res = await scheduler.RunTaskNowAsync(updTask.Id);
+        Assert.Equal(AutomationExecutionStatus.Succeeded, res.Status);
+        Assert.Contains("sem nova build", res.Message);
+        Assert.True(FrameworkManagerService.IsGameInfoConfigured(giPath));
+        Assert.Equal(2, launcher.Started.Count);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+    }
+
+    [Fact]
+    public async Task Stage137Regressions_RconQueueSerializationGenerationCheckAndDeferral()
+    {
+        var install = PrepareInstallation(withCs2: true);
+        var clock = new TestTimeProvider(new DateTimeOffset(2026, 4, 2, 10, 0, 0, TimeSpan.Zero));
+        var store = new AutomationStore(root);
+        var launcher = new FakeLauncher();
+        await using var lifecycle = new InstanceLifecycleManager(() => install, launcher, new FakePortProbe(), new FakeProcessInspector());
+        var profA = MakeProfile("inst-a", 27661);
+        var profiles = new[] { profA };
+        await lifecycle.StartAsync(profA);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+
+        bool failAuth = false;
+        TaskCompletionSource? gateDelay = null;
+        var rconClient = new ScriptedRconClient(async (port, cmd, ct) =>
+        {
+            if (failAuth) throw new UnauthorizedAccessException("bad rcon");
+            if (gateDelay is not null) await gateDelay.Task.WaitAsync(ct);
+            await Task.Delay(35, ct);
+            return ["ok:" + cmd];
+        });
+        using var rconService = new RconService(() => install, lifecycle, rconClient);
+        using var recovery = new AutoRecoveryCoordinator(lifecycle, id => profiles.FirstOrDefault(p => p.Instance.Id == id), () => true, clock);
+        await using var scheduler = new AutomationSchedulerService(
+            store, recovery, lifecycle, () => install, () => profiles, () => true,
+            rconService, timeProvider: clock, timeZone: TimeZoneInfo.Utc);
+        await scheduler.InitializeAsync(startTimer: false);
+
+        // 1. Three concurrent RCON tasks on the SAME instance serialize cleanly (all Succeeded, zero busy errors)
+        var tPing = await scheduler.UpsertTaskAsync(DailyTask("qping", AutomationKind.RconCommand, new TimeOnly(11, 0), targets: ["inst-a"], payload: "status"));
+        var tSay = await scheduler.UpsertTaskAsync(DailyTask("qsay", AutomationKind.RconSayMessage, new TimeOnly(11, 0), targets: ["inst-a"], payload: "Oi"));
+        var tMap = await scheduler.UpsertTaskAsync(DailyTask("qmap", AutomationKind.RconChangeMap, new TimeOnly(11, 0), targets: ["inst-a"], payload: "de_inferno"));
+
+        var results = await Task.WhenAll(
+            scheduler.RunTaskNowAsync(tPing.Id),
+            scheduler.RunTaskNowAsync(tSay.Id),
+            scheduler.RunTaskNowAsync(tMap.Id));
+        Assert.All(results, r => Assert.Equal(AutomationExecutionStatus.Succeeded, r.Status));
+        Assert.Equal(3, rconClient.Commands.Count);
+
+        // 2. Generation change during queued RCON wait rejects stale execution as SkippedOrDeferred without sending obsolete command
+        long genBefore = lifecycle.GetSnapshot("inst-a").Generation;
+        var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateDelay = holdGate;
+        var inflightTask = scheduler.RunTaskNowAsync(tPing.Id);
+        await Task.Delay(40);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rconService.SendCommandAsync("inst-a", 27661, "status"));
+        await Assert.ThrowsAsync<RconBusyException>(() => rconService.SendQueuedCommandAsync("inst-a", 27661, "status", TimeSpan.FromMilliseconds(30)));
+
+        var genQueuedTask = scheduler.RunTaskNowAsync(tSay.Id); // Waits on instanceActionGate / RCON gate with bound genBefore
+        await lifecycle.RestartAsync(profA);
+        launcher.LatestByCfg["servermaster-inst-a.cfg"].EmitReady();
+        Assert.True(lifecycle.GetSnapshot("inst-a").Generation > genBefore);
+        holdGate.TrySetResult();
+        gateDelay = null;
+
+        await inflightTask;
+        var staleOutcome = await genQueuedTask;
+        Assert.Equal(AutomationExecutionStatus.SkippedOrDeferred, staleOutcome.Status);
+        Assert.DoesNotContain(rconClient.Commands.Skip(4), c => c.Command.Contains("Oi"));
+
+        // 3. Auth failure still reports Failed (not Deferred), and Stopped target reports Failed
+        failAuth = true;
+        var authFail = await scheduler.RunTaskNowAsync(tPing.Id);
+        Assert.Equal(AutomationExecutionStatus.Failed, authFail.Status);
+        failAuth = false;
+
+        await lifecycle.StopAsync("inst-a");
+        var stoppedFail = await scheduler.RunTaskNowAsync(tPing.Id);
+        Assert.Equal(AutomationExecutionStatus.Failed, stoppedFail.Status);
     }
 }

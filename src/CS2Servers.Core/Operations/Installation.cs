@@ -1,6 +1,8 @@
 using System.IO.Compression;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CS2Servers.Core.Extensions;
 
 namespace CS2Servers.Core.Operations;
 
@@ -22,6 +24,14 @@ public sealed class Installation
 {
     public const long FreshInstallRequiredBytes = 80L * 1024 * 1024 * 1024;
     public const long UpdateRequiredBytes = 10L * 1024 * 1024 * 1024;
+
+    private static readonly HttpClient SharedDownloadHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromMinutes(3)
+    };
 
     public string Root { get; }
     public string SteamDirectory => Path.Combine(Root, "steamcmd");
@@ -229,10 +239,9 @@ public sealed class Installation
             if (!File.Exists(steam) || new FileInfo(steam).Length == 0)
             {
                 progress?.Report("A transferir e preparar SteamCMD…");
-                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
-                byte[] zip = await http.GetByteArrayAsync("https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip", token);
-                using var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
-                archive.ExtractToDirectory(SteamDirectory, true);
+                byte[] zip = await SharedDownloadHttp.GetByteArrayAsync("https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip", token);
+                using var ms = new MemoryStream(zip);
+                ArchiveSecurity.ExtractZipSafely(ms, SteamDirectory, maxExtractedBytes: 64L * 1024 * 1024, maxEntries: 64, token: token);
             }
             if (!File.Exists(steam) || new FileInfo(steam).Length == 0) throw new IOException("SteamCMD ausente.");
 

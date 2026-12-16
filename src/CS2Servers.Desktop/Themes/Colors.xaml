@@ -1,0 +1,77 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options">
+
+    <!-- Base surface colors -->
+    <Color x:Key="BgPrimaryColor">#0B1018</Color>
+    <Color x:Key="BgSidebarColor">#101722</Color>
+    <Color x:Key="BgCardColor">#141E2C</Color>
+    <Color x:Key="BgCardHoverColor">#1A2738</Color>
+    <Color x:Key="BgInputColor">#0E1622</Color>
+
+    <!-- Borders -->
+    <Color x:Key="BorderDefaultColor">#263344</Color>
+    <Color x:Key="BorderSubtleColor">#1C2736</Color>
+
+    <!-- Brand & Accent -->
+    <Color x:Key="AccentPrimaryColor">#5EEAD4</Color>
+    <Color x:Key="AccentPrimaryHoverColor">#7BF2DF</Color>
+    <Color x:Key="AccentPrimarySubtleColor">#1E5EEAD4</Color>
+    <Color x:Key="AccentOnPrimaryColor">#0B1018</Color>
+
+    <!-- Typography -->
+    <Color x:Key="TextPrimaryColor">#F1F5F9</Color>
+    <Color x:Key="TextSecondaryColor">#94A3B8</Color>
+    <Color x:Key="TextTertiaryColor">#8294AC</Color>
+
+    <!-- Semantic Status -->
+    <Color x:Key="StatusSuccessColor">#34D399</Color>
+    <Color x:Key="StatusSuccessSubtleColor">#1F34D399</Color>
+    <Color x:Key="StatusErrorColor">#F87171</Color>
+    <Color x:Key="StatusErrorSubtleColor">#1FF87171</Color>
+    <Color x:Key="StatusWarningColor">#FBBF24</Color>
+    <Color x:Key="StatusWarningSubtleColor">#1FFBBF24</Color>
+    <Color x:Key="StatusInfoColor">#60A5FA</Color>
+    <Color x:Key="StatusInfoSubtleColor">#1F60A5FA</Color>
+
+    <!-- Frozen Brushes -->
+    <SolidColorBrush x:Key="BgPrimary" Color="{StaticResource BgPrimaryColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="BgSidebar" Color="{StaticResource BgSidebarColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="BgCard" Color="{StaticResource BgCardColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="BgCardHover" Color="{StaticResource BgCardHoverColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="BgInput" Color="{StaticResource BgInputColor}" po:Freeze="True"/>
+
+    <SolidColorBrush x:Key="BorderDefault" Color="{StaticResource BorderDefaultColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="BorderSubtle" Color="{StaticResource BorderSubtleColor}" po:Freeze="True"/>
+
+    <SolidColorBrush x:Key="AccentPrimary" Color="{StaticResource AccentPrimaryColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="AccentPrimaryHover" Color="{StaticResource AccentPrimaryHoverColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="AccentPrimarySubtle" Color="{StaticResource AccentPrimarySubtleColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="AccentOnPrimary" Color="{StaticResource AccentOnPrimaryColor}" po:Freeze="True"/>
+
+    <SolidColorBrush x:Key="TextPrimary" Color="{StaticResource TextPrimaryColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="TextSecondary" Color="{StaticResource TextSecondaryColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="TextTertiary" Color="{StaticResource TextTertiaryColor}" po:Freeze="True"/>
+
+    <SolidColorBrush x:Key="StatusSuccess" Color="{StaticResource StatusSuccessColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusSuccessSubtle" Color="{StaticResource StatusSuccessSubtleColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusError" Color="{StaticResource StatusErrorColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusErrorSubtle" Color="{StaticResource StatusErrorSubtleColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusWarning" Color="{StaticResource StatusWarningColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusWarningSubtle" Color="{StaticResource StatusWarningSubtleColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusInfo" Color="{StaticResource StatusInfoColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="StatusInfoSubtle" Color="{StaticResource StatusInfoSubtleColor}" po:Freeze="True"/>
+
+    <!-- Chrome, focus & surface utility brushes -->
+    <SolidColorBrush x:Key="FocusRingBrush" Color="#F1F5F9" po:Freeze="True"/>
+    <SolidColorBrush x:Key="ConsoleBg" Color="#080D14" po:Freeze="True"/>
+    <SolidColorBrush x:Key="ScrollThumbDefault" Color="#2B3B50" po:Freeze="True"/>
+    <SolidColorBrush x:Key="ScrollThumbHover" Color="#3E536E" po:Freeze="True"/>
+
+    <!-- Compatibility Aliases for existing V2 modules -->
+    <SolidColorBrush x:Key="Surface" Color="{StaticResource BgCardColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="Line" Color="{StaticResource BorderDefaultColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="Muted" Color="{StaticResource TextSecondaryColor}" po:Freeze="True"/>
+    <SolidColorBrush x:Key="Accent" Color="{StaticResource AccentPrimaryColor}" po:Freeze="True"/>
+
+</ResourceDictionary>

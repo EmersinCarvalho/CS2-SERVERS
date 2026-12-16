@@ -1,0 +1,8 @@
+CS2 Servers V2 — Versão 2.0.0 (Windows x64)
+
+Resumo antes de instalar:
+- Instalação por utilizador, sem necessidade de privilégios de administrador.
+- A base dedicada do Counter-Strike 2 (~67 GiB, AppID 730) e o SteamCMD NÃO estão incluídos neste instalador; são configurados separadamente no gestor após autorização explícita do utilizador (requer ~80 GiB livres na instalação inicial).
+- A instalação V2 é totalmente isolada da V1 em C:\CS2Manager, que nunca é modificada.
+- Atualizações e desinstalações padrão preservam os seus perfis, credenciais protegidas por DPAPI, backups, mapas, plugins e base CS2 em %LOCALAPPDATA%\CS2Servers\V2.
+- Nota: este instalador e o executável distribuído não possuem assinatura de código digital (Authenticode); o Windows SmartScreen pode pedir confirmação na primeira execução.

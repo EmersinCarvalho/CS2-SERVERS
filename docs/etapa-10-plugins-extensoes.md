@@ -1,6 +1,6 @@
 # Etapa 10 — Gestão de plugins e extensões
 
-[Índice das etapas](README.md) · Concluída (validada por simulação, verificação UI em `800×600`/`1366×768` e compilação Release; validação contra `cs2.exe` real pendente) · 13/12/2026
+[Índice das etapas](README.md) · Concluída (validada por simulação e com `cs2.exe`, Metamod:Source, CounterStrikeSharp, CS2Fixes e plugins reais na [Etapa 13.5](etapa-13-validacao-integrada/13.5-frameworks-plugins-real.md)) · 16/12/2026
 
 ## Fontes oficiais consultadas e arquitetura
 
@@ -21,19 +21,19 @@ O CounterStrikeSharp upstream lê por omissão `game\csgo\addons\counterstrikesh
 ## Funcionalidades implementadas
 
 ### 1. Gestão de frameworks (`FrameworkManagerService`)
-- [ExtensionModels.cs](../src/CS2Servers.Core/Extensions/ExtensionModels.cs) e [FrameworkManagerService.cs](../src/CS2Servers.Core/Extensions/FrameworkManagerService.cs) detetam instalações, leem versões, consultam releases oficiais no GitHub (com SHA-256 e `METAMOD_PLAPI_VERSION`), instalam/atualizam e desinstalam com segurança (impedindo remover Metamod enquanto CSS ou CS2Fixes estiverem presentes).
+- [ExtensionModels.cs](../src/CS2Servers.Core/Extensions/ExtensionModels.cs) e [FrameworkManagerService.cs](../src/CS2Servers.Core/Extensions/FrameworkManagerService.cs) detetam instalações, leem versões, consultam releases oficiais no GitHub (com SHA-256 e `METAMOD_PLAPI_VERSION`), instalam/atualizam e desinstalam com segurança (impedindo remover Metamod enquanto CSS ou CS2Fixes estiverem presentes), diferenciando os cinco estados operacionais nos cards (`Não instalado`, `Instalado (não confirmado no servidor)`, `Carregado no servidor`, `Falha de carregamento` e `Compatibilidade desconhecida`, via `meta version`/`meta list`/`css_plugins list`).
 - Todas as alterações criam backup automático em `<Root>\extensions-backups\`, validam a estrutura em staging e executam **rollback** automático em caso de erro ou cancelamento na aplicação.
 
 ### 2. Biblioteca e gestão de plugins (`PluginManagerService`)
-- [PluginManagerService.cs](../src/CS2Servers.Core/Extensions/PluginManagerService.cs) analisa plugins CounterStrikeSharp (`plugins\` e `plugins\disabled\`) e extensões Metamod (`CS2Fixes`), lendo `plugin.json` e `FileVersionInfo` sem inventar campos ausentes.
-- Suporta importação por arquivo ZIP local e por release GitHub (`autor/repositorio`), ativação/desativação, remoção com backup, abertura da pasta e verificação do estado confirmado no servidor via RCON.
+- [PluginManagerService.cs](../src/CS2Servers.Core/Extensions/PluginManagerService.cs) analisa plugins CounterStrikeSharp (`plugins\` e `plugins\disabled\`) e extensões Metamod (`CS2Fixes`), lendo `plugin.json` (de forma case-insensitive) e `FileVersionInfo` sem inventar campos ausentes, e interpretando tanto sintaxe curta (`[01] CS2Fixes`) como a sintaxe real `[#1:LOADED]: "Plugin"` do `css_plugins list`.
+- Suporta importação por arquivo ZIP local e por release GitHub (`autor/repositorio`), ativação/desativação, remoção com backup, abertura da pasta e verificação do estado confirmado no servidor via RCON (`CheckFrameworksRconBtn` e `CheckServerPluginsBtn`).
 - Apresenta aviso explícito de código de terceiros antes da importação e nunca executa automaticamente scripts ou instaladores.
 
 ### 3. Editor de configurações (`PluginConfigService` e `PluginConfigEditorWindow`)
-- [PluginConfigService.cs](../src/CS2Servers.Core/Extensions/PluginConfigService.cs) e [PluginConfigEditorWindow.cs](../src/CS2Servers.Desktop/PluginConfigEditorWindow.cs) suportam `.json`, `.cfg`, `.ini` e `.toml` sob `addons\`, com pesquisa, validação de sintaxe leve (sem dependências externas), gravação atómica com backup `.bak`, restauro do backup e aviso quando existem instâncias ativas que exigem reinício.
+- [PluginConfigService.cs](../src/CS2Servers.Core/Extensions/PluginConfigService.cs) e [PluginConfigEditorWindow.cs](../src/CS2Servers.Desktop/PluginConfigEditorWindow.cs) suportam `.json`, `.cfg`, `.ini` e `.toml` sob `addons\metamod`, `addons\counterstrikesharp\configs` e `addons\cs2fixes`, com pesquisa, validação de sintaxe leve (sem dependências externas), gravação atómica com backup `.bak`, restauro do backup e aviso quando existem instâncias ativas que exigem reinício.
 
 ### 4. Segurança e integridade (`ArchiveSecurity` e `ExtensionHistoryStore`)
-- [ArchiveSecurity.cs](../src/CS2Servers.Core/Extensions/ArchiveSecurity.cs) valida URLs HTTPS contra lista branca oficial, impõe limites de transferência (`150 MiB`), extração (`300 MiB`) e entradas (`5000`), verifica SHA-256 oficial, bloqueia Zip Slip (`..`, caminhos absolutos/drives), recusa symlinks UNIX (`0xA000`) e reparse points.
+- [ArchiveSecurity.cs](../src/CS2Servers.Core/Extensions/ArchiveSecurity.cs) valida URLs HTTPS contra lista branca oficial, impõe limites de transferência (`150 MiB`), extração (`300 MiB`) e entradas (`5000`), verifica SHA-256 oficial, bloqueia Zip Slip (`..`, caminhos absolutos/drives), recusa symlinks UNIX (`0xA000`) e reparse points (incluindo ficheiros e subárvores de destino em `CopyDirectorySafely`).
 - [ExtensionHistoryStore.cs](../src/CS2Servers.Core/Extensions/ExtensionHistoryStore.cs) regista instalações, atualizações, ativações/desativações, remoções, erros, cancelamentos e rollbacks em `<Root>\extensions-history.json`.
 
 ### 5. Interface WPF (`ExtensionsWindow`)
@@ -65,5 +65,6 @@ O CounterStrikeSharp upstream lê por omissão `game\csgo\addons\counterstrikesh
 
 ## Limitações e pendências
 
-- **Validação real com CS2 (Etapas 05–10):** continuam pendentes a transferência completa do AppID 730 (Etapa 05), ciclo de vida/reabertura com `cs2.exe` real (Etapa 06), métricas/rajadas/soak test de 30 min (Etapa 07), comandos RCON/jogadores contra `cs2.exe` real (Etapa 08), descarga/execução Workshop em `cs2.exe` real (Etapa 09) e o carregamento real de Metamod:Source, CounterStrikeSharp, CS2Fixes e plugins importados num `cs2.exe` de laboratório com confirmação real de `meta list` e `css_plugins list` (Etapa 10).
+- **Validação real com CS2 (Etapa 13.5):** Metamod:Source `2.0.0.1494`, CounterStrikeSharp `v1.0.381` (com upgrade `v1.0.380 -> v1.0.381`), CS2Fixes `v2.2.1`, importação de plugin ZIP (`LabStatusPlugin`) e GitHub (`abnerfs/cs2-rockthevote`), execução dual simultânea, editor de configurações com efeito ao vivo e proteções de segurança foram validados contra `cs2.exe` real em [13.5-frameworks-plugins-real.md](etapa-13-validacao-integrada/13.5-frameworks-plugins-real.md) (`113` testes aprovados após as correções).
+- **Revisão final (Etapa 13.8):** cards de Frameworks/Plugins convertidos para `<Grid>` sem recorte em `800×600`, editor de configurações com brushes congelados e `HClip=0`, e `20` ciclos de abertura/fecho estabilizados em [13.8](etapa-13-validacao-integrada/13.8-estabilidade-otimizacao.md). As limitações consolidadas estão registadas em [limitacoes-conhecidas.md](limitacoes-conhecidas.md).
 - **Instalação V1 (`C:\CS2Manager`):** intocada.

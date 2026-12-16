@@ -36,6 +36,8 @@ public static class ArchiveSecurity
     public static void EnsureNoReparsePoints(string path)
     {
         string full = Path.GetFullPath(path);
+        if (File.Exists(full) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException($"Operação bloqueada: ficheiro reparse point detetado em '{Path.GetFileName(full)}'.");
         for (var dir = new DirectoryInfo(full); dir is not null; dir = dir.Parent)
         {
             if (dir.Exists && dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -180,14 +182,20 @@ public static class ArchiveSecurity
             if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException($"Reparse point recusado durante cópia: '{info.Name}'.");
             string rel = Path.GetRelativePath(sourceDir, dir);
-            Directory.CreateDirectory(Path.Combine(destinationDir, rel));
+            string targetDir = Path.Combine(destinationDir, rel);
+            EnsureNoReparsePoints(targetDir);
+            Directory.CreateDirectory(targetDir);
         }
 
         foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
         {
+            EnsureNoReparsePoints(file);
             string rel = Path.GetRelativePath(sourceDir, file);
             string target = Path.Combine(destinationDir, rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            string targetParent = Path.GetDirectoryName(target)!;
+            EnsureNoReparsePoints(targetParent);
+            Directory.CreateDirectory(targetParent);
+            EnsureNoReparsePoints(target);
             File.Copy(file, target, overwrite: true);
         }
     }

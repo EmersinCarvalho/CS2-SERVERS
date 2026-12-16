@@ -4,15 +4,29 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Backups;
+using CS2Servers.Desktop.Navigation;
+using CS2Servers.Desktop.Services;
 using Microsoft.Win32;
 
-namespace CS2Servers.Desktop;
+namespace CS2Servers.Desktop.Views;
 
-public partial class BackupsWindow : Window
+public partial class BackupsView : UserControl, IModuleView
 {
     private const string ScheduledBackupTaskId = "scheduled-backup-v2";
+    private static readonly SolidColorBrush VerifiedBrush = FreezeBrush(0x34, 0xD3, 0x99);
+    private static readonly SolidColorBrush ErrorBrush = FreezeBrush(0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush UnverifiedBrush = FreezeBrush(0xFB, 0xBF, 0x24);
+    private static readonly SolidColorBrush ProtectedBrush = FreezeBrush(0x5E, 0xEA, 0xD4);
+    private static readonly SolidColorBrush NeutralBrush = FreezeBrush(0x94, 0xA3, 0xB8);
 
-    private sealed class BackupCardItem(BackupCatalogEntry entry)
+    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    internal sealed class BackupCardItem(BackupCatalogEntry entry)
     {
         public BackupCatalogEntry Entry { get; } = entry;
         public string IntegrityLabel => Entry.IntegrityState switch
@@ -24,13 +38,14 @@ public partial class BackupsWindow : Window
         };
         public Brush IntegrityBrush => Entry.IntegrityState switch
         {
-            BackupIntegrityState.Verified => new SolidColorBrush(Color.FromRgb(100, 229, 178)),
-            BackupIntegrityState.Corrupted or BackupIntegrityState.IncompatibleVersion => new SolidColorBrush(Color.FromRgb(247, 156, 156)),
-            _ => new SolidColorBrush(Color.FromRgb(255, 204, 118))
+            BackupIntegrityState.Verified => VerifiedBrush,
+            BackupIntegrityState.Corrupted or BackupIntegrityState.IncompatibleVersion => ErrorBrush,
+            _ => UnverifiedBrush
         };
-        public string ProtectedTag => Entry.IsProtected
-            ? "[PROTEGIDO]"
-            : Entry.IsRecoveryPoint ? $"[PONTO: {Entry.RecoveryTrigger}]" : "";
+        public string ProtectionLabel => Entry.IsProtected
+            ? "Protegido"
+            : (Entry.IsRecoveryPoint ? $"Ponto ({Entry.RecoveryTrigger})" : "Padrão");
+        public Brush ProtectionBrush => Entry.IsProtected ? ProtectedBrush : NeutralBrush;
         public string DetailsLine =>
             $"{Entry.CreatedAtUtc.LocalDateTime:g} · {Entry.Mode} · {Entry.Portability} · {Entry.ArchiveSizeBytes / 1024.0:0.0} KiB · Instâncias: {(Entry.InstanceIds.Count == 0 ? "Base/Geral" : string.Join(", ", Entry.InstanceIds))}";
         public string PathLine => Entry.FilePath;
@@ -42,17 +57,20 @@ public partial class BackupsWindow : Window
     private readonly Func<IReadOnlyList<(string Id, string Label)>> resolveInstances;
     private readonly Func<bool> isProfileModeActive;
     private readonly Func<Task> onProfileRestored;
+    private readonly Action onBackupsChanged;
 
     private IReadOnlyList<BackupCatalogEntry> allBackups = [];
     private IReadOnlyList<BackupHistoryEntry> allHistory = [];
     private CancellationTokenSource? activeCts;
+    private bool disposed;
 
-    public BackupsWindow(
+    public BackupsView(
         BackupService backupService,
         AutomationSchedulerService? scheduler,
         Func<IReadOnlyList<(string Id, string Label)>> resolveInstances,
         Func<bool> isProfileModeActive,
-        Func<Task> onProfileRestored)
+        Func<Task> onProfileRestored,
+        Action onBackupsChanged)
     {
         InitializeComponent();
         this.backupService = backupService;
@@ -60,48 +78,93 @@ public partial class BackupsWindow : Window
         this.resolveInstances = resolveInstances;
         this.isProfileModeActive = isProfileModeActive;
         this.onProfileRestored = onProfileRestored;
-
-        Loaded += async (_, _) => await RefreshAllAsync();
-        Closing += (_, args) =>
-        {
-            if (activeCts is not null)
-            {
-                activeCts.Cancel();
-                args.Cancel = true;
-                BackupsStatusBanner.Text = "A cancelar operação em curso. Aguarde…";
-            }
-        };
-        Closed += (_, _) =>
-        {
-            BackupsList.ItemsSource = null;
-            BackupHistoryList.ItemsSource = null;
-            allBackups = [];
-            allHistory = [];
-        };
+        this.onBackupsChanged = onBackupsChanged;
     }
 
-    private async Task RefreshAllAsync()
+    public bool HasActiveOperation => activeCts is not null;
+    public string ActiveOperationDescription => "Operação de backup / verificação em curso";
+    public event Action? ActiveOperationCompleted;
+
+    public void SaveUiState(ModuleUiStateCache cache)
     {
+        cache.Save(NavSection.Backups, new ModuleUiState(
+            SelectedTabIndex: BackupsTabs.SelectedIndex,
+            SearchQuery: BackupSearchBox.Text,
+            FilterIndex: BackupFilterBox.SelectedIndex,
+            SecondarySearchQuery: BackupHistorySearchBox.Text,
+            SecondaryFilterIndex: BackupHistoryFilterBox.SelectedIndex));
+    }
+
+    public void RestoreUiState(ModuleUiStateCache cache)
+    {
+        var st = cache.TryGet(NavSection.Backups);
+        if (st is null) return;
+        BackupsTabs.SelectedIndex = Math.Clamp(st.SelectedTabIndex, 0, Math.Max(0, BackupsTabs.Items.Count - 1));
+        BackupSearchBox.Text = st.SearchQuery;
+        if (st.FilterIndex >= 0 && st.FilterIndex < BackupFilterBox.Items.Count)
+            BackupFilterBox.SelectedIndex = st.FilterIndex;
+        BackupHistorySearchBox.Text = st.SecondarySearchQuery;
+        if (st.SecondaryFilterIndex >= 0 && st.SecondaryFilterIndex < BackupHistoryFilterBox.Items.Count)
+            BackupHistoryFilterBox.SelectedIndex = st.SecondaryFilterIndex;
+    }
+
+    public void OnNavigatedTo()
+    {
+        if (disposed) return;
+        _ = RefreshAllAsync();
+    }
+
+    public void OnNavigatedFrom()
+    {
+        // Preserva backups, verificações e restauros em execução ao mudar de página.
+    }
+
+    public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
+    {
+        BackupsKpiGrid.Columns = centralWidth < 460 ? 1 : (centralWidth < 740 ? 2 : 4);
+        BackupsRootGrid.Height = Math.Max(580, centralHeight);
+    }
+
+    public void CancelActiveOperation() => activeCts?.Cancel();
+
+    private Window? OwnerWindow => Window.GetWindow(this);
+
+    public async Task RefreshAllAsync()
+    {
+        if (disposed) return;
         var settings = await backupService.GetSettingsAsync();
         allBackups = await backupService.ListBackupsAsync();
         allHistory = await backupService.ListHistoryAsync();
+        if (disposed) return;
 
         long totalBytes = allBackups.Sum(b => b.ArchiveSizeBytes);
-        UsedSpaceCard.Text = totalBytes >= 1024 * 1024
+        UsedSpaceKpiCard.Value = totalBytes >= 1024 * 1024
             ? $"{totalBytes / (1024.0 * 1024.0):0.0} MiB"
             : $"{totalBytes / 1024.0:0.0} KiB";
-        TotalBackupsCard.Text = allBackups.Count.ToString();
+
+        int verifiedCount = allBackups.Count(b => b.IntegrityState == BackupIntegrityState.Verified);
+        int protectedCount = allBackups.Count(b => b.IsProtected);
+        int recoveryCount = allBackups.Count(b => b.IsRecoveryPoint);
+
+        TotalBackupsKpiCard.Value = allBackups.Count.ToString();
+        TotalBackupsKpiCard.Subtitle = $"Verificados: {verifiedCount}";
+        ProtectedBackupsKpiCard.Value = protectedCount.ToString();
+        ProtectedBackupsKpiCard.Subtitle = $"Pontos automáticos: {recoveryCount}";
+
         var latestOk = allBackups.Where(b => b.IntegrityState == BackupIntegrityState.Verified)
             .OrderByDescending(b => b.CreatedAtUtc)
             .FirstOrDefault();
-        LastSuccessCard.Text = latestOk is null ? "Nenhum verificado" : latestOk.CreatedAtUtc.LocalDateTime.ToString("g");
-        StoragePathCard.Text = settings.StorageDirectory;
+        LastVerifiedKpiCard.Value = latestOk is null ? "Nenhum" : latestOk.CreatedAtUtc.LocalDateTime.ToString("dd/MM HH:mm");
+        LastVerifiedKpiCard.Subtitle = latestOk is null ? "Sem verificação SHA-256" : latestOk.Name;
+
+        StoragePathCard.Text = $"Pasta: {settings.StorageDirectory}";
         StoragePathCard.ToolTip = settings.StorageDirectory;
 
         SchedDestBox.Text = settings.StorageDirectory;
         MaxCountBox.Text = settings.Retention.MaxCount?.ToString() ?? "";
         MaxAgeDaysBox.Text = settings.Retention.MaxAgeDays?.ToString() ?? "";
         MaxSizeMbBox.Text = settings.Retention.MaxTotalBytes is long mb ? (mb / (1024 * 1024)).ToString() : "";
+        MaxExtractedMbBox.Text = (BackupService.ResolveEffectiveMaxExtractedBytes(settings) / (1024L * 1024L)).ToString();
         AutoRecoveryPointsCheck.IsChecked = settings.AutoRecoveryPointsEnabled;
 
         var c = settings.DefaultScheduledComponents;
@@ -159,6 +222,7 @@ public partial class BackupsWindow : Window
         }).Select(b => new BackupCardItem(b)).ToArray();
 
         BackupsList.ItemsSource = filtered;
+        BackupsCountText.Text = $"{filtered.Length} de {allBackups.Count} backup(s)";
     }
 
     private void ApplyHistoryFilter()
@@ -186,46 +250,66 @@ public partial class BackupsWindow : Window
         BackupHistoryList.ItemsSource = filtered;
     }
 
-    private void BackupFilterChanged(object sender, EventArgs e) => ApplyBackupFilter();
-    private void HistoryFilterChanged(object sender, EventArgs e) => ApplyHistoryFilter();
+    private void BackupFilterChanged(object sender, EventArgs e)
+    {
+        if (IsLoaded) ApplyBackupFilter();
+    }
+
+    private void HistoryFilterChanged(object sender, EventArgs e)
+    {
+        if (IsLoaded) ApplyHistoryFilter();
+    }
+
     private async void RefreshClick(object sender, RoutedEventArgs e) => await RefreshAllAsync();
 
     private async Task RunOpAsync(Func<IProgress<string>, CancellationToken, Task> work)
     {
         if (activeCts is not null)
         {
-            MessageBox.Show(this, "Já existe uma operação de backup em curso.", "Operação em curso", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "Já existe uma operação de backup em curso.", "Operação em curso", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         activeCts = new CancellationTokenSource();
         CreateBackupBtn.IsEnabled = ImportBackupFileBtn.IsEnabled = ChangeBackupDirBtn.IsEnabled = false;
         CancelBackupOpBtn.IsEnabled = true;
         BackupProgressBar.IsIndeterminate = true;
-        var progress = new Progress<string>(msg => Dispatcher.InvokeAsync(() => BackupsStatusBanner.Text = msg));
+        var progress = new Progress<string>(msg =>
+        {
+            if (!disposed) Dispatcher.InvokeAsync(() => BackupsStatusBanner.Text = msg);
+        });
 
         try
         {
             await work(progress, activeCts.Token);
+            onBackupsChanged();
             await RefreshAllAsync();
         }
         catch (OperationCanceledException)
         {
-            BackupsStatusBanner.Text = "Operação cancelada com segurança.";
+            if (!disposed) BackupsStatusBanner.Text = "Operação cancelada com segurança.";
             await RefreshAllAsync();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
         {
-            BackupsStatusBanner.Text = ex.Message;
-            await RefreshAllAsync();
-            MessageBox.Show(this, ex.Message, "Backups", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (!disposed)
+            {
+                BackupsStatusBanner.Text = ex.Message;
+                await RefreshAllAsync();
+                MessageBox.Show(OwnerWindow, ex.Message, "Backups", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         finally
         {
-            activeCts.Dispose();
+            activeCts?.Dispose();
             activeCts = null;
-            BackupProgressBar.IsIndeterminate = false;
-            CreateBackupBtn.IsEnabled = ImportBackupFileBtn.IsEnabled = ChangeBackupDirBtn.IsEnabled = true;
-            CancelBackupOpBtn.IsEnabled = false;
+            if (!disposed)
+            {
+                BackupProgressBar.IsIndeterminate = false;
+                BackupProgressBar.Value = 0;
+                CreateBackupBtn.IsEnabled = ImportBackupFileBtn.IsEnabled = ChangeBackupDirBtn.IsEnabled = true;
+                CancelBackupOpBtn.IsEnabled = false;
+            }
+            ActiveOperationCompleted?.Invoke();
         }
     }
 
@@ -234,13 +318,14 @@ public partial class BackupsWindow : Window
     private async void CreateBackupClick(object sender, RoutedEventArgs e)
     {
         var settings = await backupService.GetSettingsAsync();
-        var dlg = new CreateBackupDialog(this, resolveInstances(), settings.StorageDirectory);
+        var dlg = new CreateBackupDialog(OwnerWindow, resolveInstances(), settings.StorageDirectory);
         if (dlg.ShowDialog() != true || dlg.Result is null) return;
 
         await RunOpAsync(async (progress, token) =>
         {
             var created = await Task.Run(() => backupService.CreateBackupAsync(dlg.Result, progress, token), token);
-            BackupsStatusBanner.Text = $"Backup '{created.Name}' criado e verificado ({created.ArchiveSizeBytes / 1024.0:0.0} KiB).";
+            if (!disposed)
+                BackupsStatusBanner.Text = $"Backup '{created.Name}' criado e verificado ({created.ArchiveSizeBytes / 1024.0:0.0} KiB).";
         });
     }
 
@@ -252,7 +337,7 @@ public partial class BackupsWindow : Window
             Filter = "Arquivos de backup (*.zip)|*.zip",
             AddToRecent = false
         };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWindow) != true) return;
         await ExecuteRestoreWizardAsync(dlg.FileName);
     }
 
@@ -260,7 +345,7 @@ public partial class BackupsWindow : Window
     {
         var settings = await backupService.GetSettingsAsync();
         var dlg = new OpenFolderDialog { Title = "Diretório de armazenamento dos backups", InitialDirectory = settings.StorageDirectory };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWindow) != true) return;
 
         try
         {
@@ -270,7 +355,7 @@ public partial class BackupsWindow : Window
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException)
         {
-            MessageBox.Show(this, ex.Message, "Diretório inválido", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Diretório inválido", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -281,9 +366,10 @@ public partial class BackupsWindow : Window
         {
             progress.Report($"A verificar SHA-256 de '{entry.Name}'…");
             var res = await Task.Run(() => backupService.VerifyBackupAsync(entry.FilePath, token), token);
-            BackupsStatusBanner.Text = $"{entry.Name}: {res.State} — {res.Summary}";
+            if (!disposed)
+                BackupsStatusBanner.Text = $"{entry.Name}: {res.State} — {res.Summary}";
             if (res.State != BackupIntegrityState.Verified)
-                MessageBox.Show(this, res.Summary, "Falha de integridade", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(OwnerWindow, res.Summary, "Falha de integridade", MessageBoxButton.OK, MessageBoxImage.Warning);
         });
     }
 
@@ -297,11 +383,11 @@ public partial class BackupsWindow : Window
     {
         if (!isProfileModeActive())
         {
-            MessageBox.Show(this, "O restauro requer o Perfil V2 ativo (bloqueado no modo de demonstração).", "Modo de demonstração", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "O restauro requer o Perfil V2 ativo (bloqueado no modo de demonstração).", "Modo de demonstração", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var dlg = new RestoreBackupDialog(this, backupService, backupPath);
+        var dlg = new RestoreBackupDialog(OwnerWindow, backupService, backupPath);
         if (dlg.ShowDialog() != true || dlg.Result is null) return;
 
         await RunOpAsync(async (progress, token) =>
@@ -311,8 +397,8 @@ public partial class BackupsWindow : Window
             string credNote = res.CredentialsRequiringReconfiguration.Count == 0
                 ? ""
                 : "\n\nCredenciais a reconfigurar:\n• " + string.Join("\n• ", res.CredentialsRequiringReconfiguration);
-            BackupsStatusBanner.Text = res.Message;
-            MessageBox.Show(this, res.Message + credNote, "Restauro concluído", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (!disposed) BackupsStatusBanner.Text = res.Message;
+            MessageBox.Show(OwnerWindow, res.Message + credNote, "Restauro concluído", MessageBoxButton.OK, MessageBoxImage.Information);
         });
     }
 
@@ -321,7 +407,7 @@ public partial class BackupsWindow : Window
         if (sender is not Button { Tag: BackupCatalogEntry entry }) return;
 
         string? passphrase = PromptPortablePassphrase();
-        if (passphrase is null && MessageBox.Show(this, "Exportar no modo portátil sem credenciais (recomendado)?\n\nClique 'Não' para cancelar.", "Exportação portátil", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (passphrase is null && MessageBox.Show(OwnerWindow, "Exportar no modo portátil sem credenciais (recomendado)?\n\nClique 'Não' para cancelar.", "Exportação portátil", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
         var mode = string.IsNullOrEmpty(passphrase)
@@ -335,38 +421,45 @@ public partial class BackupsWindow : Window
             FileName = Path.GetFileNameWithoutExtension(entry.FilePath) + "-portable.zip",
             AddToRecent = false
         };
-        if (save.ShowDialog(this) != true) return;
+        if (save.ShowDialog(OwnerWindow) != true) return;
 
         await RunOpAsync(async (progress, token) =>
         {
             var exported = await Task.Run(() => backupService.ExportBackupAsync(entry.FilePath, save.FileName, mode, passphrase, progress, token), token);
-            BackupsStatusBanner.Text = $"Exportado '{exported.FilePath}' ({mode}).";
+            if (!disposed) BackupsStatusBanner.Text = $"Exportado '{exported.FilePath}' ({mode}).";
         });
     }
 
     private string? PromptPortablePassphrase()
     {
-        var pwBox = new PasswordBox { Margin = new Thickness(0, 8, 0, 10) };
-        var ok = new Button { Content = "Cifrar c/ palavra-passe", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(8, 0, 0, 0) };
-        var skip = new Button { Content = "Exportar sem credenciais", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };
+        var pwBox = new PasswordBox { Margin = new Thickness(0, 8, 0, 12) };
+        var ok = new Button { Content = "Cifrar c/ palavra-passe", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(8, 0, 0, 0) };
+        if (TryFindResource("PrimaryButton") is Style primary)
+            ok.Style = primary;
+        var skip = new Button { Content = "Exportar sem credenciais", IsCancel = true, Padding = new Thickness(12, 6, 12, 6) };
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         row.Children.Add(skip);
         row.Children.Add(ok);
-        var stack = new StackPanel { Margin = new Thickness(16) };
-        stack.Children.Add(new TextBlock { Text = "Opcional: indique uma palavra-passe (mín. 8 caracteres) para exportar credenciais cifradas com AES-256-GCM:", TextWrapping = TextWrapping.Wrap });
+        var stack = new StackPanel { Margin = new Thickness(18) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Opcional: indique uma palavra-passe (mín. 8 caracteres) para exportar credenciais cifradas com AES-256-GCM:",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = TryFindResource("TextPrimary") as Brush ?? Brushes.White
+        });
         stack.Children.Add(pwBox);
         stack.Children.Add(row);
 
         var dialog = new Window
         {
             Title = "Opções de exportação portátil",
-            Width = 420,
+            Width = 440,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = this,
+            Owner = OwnerWindow,
             Content = stack,
-            Background = (Brush)FindResource("Surface"),
-            Foreground = Brushes.White,
+            Background = TryFindResource("BgPrimary") as Brush ?? FreezeBrush(0x0B, 0x10, 0x18),
+            Foreground = TryFindResource("TextPrimary") as Brush ?? Brushes.White,
             ResizeMode = ResizeMode.NoResize
         };
         ok.Click += (_, _) =>
@@ -391,12 +484,13 @@ public partial class BackupsWindow : Window
         if (sender is not Button { Tag: BackupCatalogEntry entry }) return;
         if (entry.IsProtected)
         {
-            MessageBox.Show(this, "Desproteja primeiro este backup antes de o remover.", "Backup protegido", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "Desproteja primeiro este backup antes de o remover.", "Backup protegido", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (MessageBox.Show(this, $"Remover definitivamente '{entry.Name}' do disco?", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (MessageBox.Show(OwnerWindow, $"Remover definitivamente '{entry.Name}' do disco?", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
         await backupService.DeleteBackupAsync(entry.Id);
+        onBackupsChanged();
         await RefreshAllAsync();
     }
 
@@ -411,6 +505,14 @@ public partial class BackupsWindow : Window
             int? maxCount = string.IsNullOrWhiteSpace(MaxCountBox.Text) ? null : int.Parse(MaxCountBox.Text.Trim());
             int? maxAge = string.IsNullOrWhiteSpace(MaxAgeDaysBox.Text) ? null : int.Parse(MaxAgeDaysBox.Text.Trim());
             long? maxBytes = string.IsNullOrWhiteSpace(MaxSizeMbBox.Text) ? null : long.Parse(MaxSizeMbBox.Text.Trim()) * 1024L * 1024L;
+            long maxExtractedMb = string.IsNullOrWhiteSpace(MaxExtractedMbBox.Text)
+                ? BackupService.DefaultMaxBackupExtractedBytes / (1024L * 1024L)
+                : long.Parse(MaxExtractedMbBox.Text.Trim());
+            if (maxExtractedMb < BackupService.MinBackupExtractedBytes / (1024L * 1024L)
+                || maxExtractedMb > BackupService.AbsoluteMaxBackupExtractedBytes / (1024L * 1024L))
+            {
+                throw new ArgumentException("O limite de extração deve estar entre 64 e 4096 MiB.");
+            }
 
             var comps = BackupComponents.None;
             if (SchedCompSettings.IsChecked == true) comps |= BackupComponents.ManagerSettings;
@@ -427,7 +529,8 @@ public partial class BackupsWindow : Window
                 SchedDestBox.Text.Trim(),
                 comps,
                 new BackupRetentionPolicy(maxCount, maxAge, maxBytes),
-                AutoRecoveryPointsCheck.IsChecked == true);
+                AutoRecoveryPointsCheck.IsChecked == true,
+                maxExtractedMb * 1024L * 1024L);
 
             await backupService.SaveSettingsAsync(nextSettings);
 
@@ -463,11 +566,26 @@ public partial class BackupsWindow : Window
             }
 
             BackupsStatusBanner.Text = "Configuração de retenção e agendamento guardada.";
+            onBackupsChanged();
             await RefreshAllAsync();
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or IOException)
         {
-            MessageBox.Show(this, ex.Message, "Configuração inválida", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Configuração inválida", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        activeCts?.Cancel();
+        activeCts?.Dispose();
+        activeCts = null;
+        BackupsList.ItemsSource = null;
+        BackupHistoryList.ItemsSource = null;
+        allBackups = [];
+        allHistory = [];
+        ActiveOperationCompleted = null;
     }
 }

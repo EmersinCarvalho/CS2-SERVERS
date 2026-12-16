@@ -61,4 +61,5 @@ Após consulta à documentação dedicada atual do CS2 (AppID `730`) e inspeçã
 
 - **Etapas anteriores (13.3):** mantêm-se pendentes os testes interativos com jogador humano real e ligação cliente via `connect`, bem como as validações reais das Etapas 10–12 (`13.5`–`13.8`).
 - **Coleções pré-CS2 e rotação pós-reabertura:** coleções criadas antes do CS2 que partilhem `consumer_app_id=730` podem falhar no carregamento de mapa em runtime (`GetAvailableAddonMaps failed`); após fechar e reabrir o gestor sem captura de `stdout`, a transição automática de mapas Workshop na rotação exige reiniciar a instância sob gestão do gestor.
+- **Revisão final (Etapa 13.8 — 16/12/2026):** cards de `InstalledMapsList`/`WorkshopItemsList` adaptados com `<Grid>` responsivo, cancelamento `windowCts` nas miniaturas em fecho, `HClip=0` validado nas 4 resoluções (`800×600`–`1920×1080`) e `20` ciclos sem `GC.Collect()` estabilizados em [13.8](etapa-13-validacao-integrada/13.8-estabilidade-otimizacao.md).
 - **Instalação V1 (`C:\CS2Manager`):** intocada.

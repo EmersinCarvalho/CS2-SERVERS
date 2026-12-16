@@ -15,10 +15,20 @@ namespace CS2Servers.Core.Backups;
 public sealed partial class BackupService
 {
     public const int CurrentFormatVersion = 1;
-    public const string ManagerVersion = "2.12.0";
-    public const long MaxBackupExtractedBytes = 512L * 1024 * 1024;
+    public static string ManagerVersion => AppMetadata.Version;
+    public const long MinBackupExtractedBytes = 64L * 1024 * 1024;
+    public const long DefaultMaxBackupExtractedBytes = 1024L * 1024 * 1024;
+    public const long AbsoluteMaxBackupExtractedBytes = 4L * 1024 * 1024 * 1024;
+    public const long MaxBackupExtractedBytes = DefaultMaxBackupExtractedBytes;
     public const int MaxBackupEntries = 10_000;
     private const long DiskBufferBytes = 10L * 1024 * 1024;
+
+    public static long ResolveEffectiveMaxExtractedBytes(BackupSettings? settings)
+    {
+        if (settings?.MaxExtractedBytes is not long raw || raw <= 0)
+            return DefaultMaxBackupExtractedBytes;
+        return Math.Clamp(raw, MinBackupExtractedBytes, AbsoluteMaxBackupExtractedBytes);
+    }
 
     [GeneratedRegex(@"[^a-zA-Z0-9._-]+")]
     private static partial Regex SafeFileNameRegex();
@@ -178,6 +188,9 @@ public sealed partial class BackupService
 
         try
         {
+            var settings = await metadataStore.LoadSettingsAsync(token);
+            long maxExtractedBytes = ResolveEffectiveMaxExtractedBytes(settings);
+
             progress?.Report("A verificar backup de origem…");
             var verify = await VerifyBackupCoreAsync(fullSource, updateIndex: true, token);
             if (verify.State != BackupIntegrityState.Verified || verify.Manifest is null)
@@ -189,9 +202,9 @@ public sealed partial class BackupService
             ArchiveSecurity.EnsureNoReparsePoints(fullDest);
 
             await using (var fs = File.OpenRead(fullSource))
-                ArchiveSecurity.ExtractZipSafely(fs, staging, MaxBackupExtractedBytes, MaxBackupEntries, token);
+                ArchiveSecurity.ExtractZipSafely(fs, staging, maxExtractedBytes, MaxBackupEntries, token);
 
-            var payloadFiles = new List<(string ArchivePath, BackupComponents Component, byte[] Bytes)>();
+            var payloadFiles = new List<BackupPayloadSource>();
             var credentialsNotice = new List<string>();
             var credSecrets = new List<PortableCredentialEntry>();
             var installation = resolveInstallation();
@@ -222,8 +235,7 @@ public sealed partial class BackupService
 
                     var strippedDoc = BackupCrypto.StripPasswordsFromInstancesDocument(doc, out var stripped);
                     credentialsNotice.AddRange(stripped);
-                    byte[] cleanBytes = Encoding.UTF8.GetBytes(strippedDoc.ToJsonString(JsonOptions));
-                    payloadFiles.Add((f.ArchivePath, f.Component, cleanBytes));
+                    AddMemoryPayload(payloadFiles, f.ArchivePath, f.Component, Encoding.UTF8.GetBytes(strippedDoc.ToJsonString(JsonOptions)));
                 }
                 else if (f.ArchivePath.EndsWith(".rcon.protected", StringComparison.OrdinalIgnoreCase))
                 {
@@ -251,11 +263,25 @@ public sealed partial class BackupService
                 {
                     string cfg = await File.ReadAllTextAsync(stagedFile, token);
                     string cleanCfg = BackupCrypto.SanitizeCfgForPortableExport(cfg);
-                    payloadFiles.Add((f.ArchivePath, f.Component, Encoding.UTF8.GetBytes(cleanCfg)));
+                    AddMemoryPayload(payloadFiles, f.ArchivePath, f.Component, Encoding.UTF8.GetBytes(cleanCfg));
+                }
+                else if (f.Component == BackupComponents.Extensions && IsPortableSanitizableConfig(stagedFile))
+                {
+                    string cfgText = await File.ReadAllTextAsync(stagedFile, token);
+                    string clean = BackupCrypto.SanitizePluginConfigForPortableExport(cfgText, Path.GetExtension(stagedFile), out bool redacted);
+                    if (redacted)
+                        credentialsNotice.Add($"{f.ArchivePath}: segredos removidos na exportação portátil");
+                    AddMemoryPayload(payloadFiles, f.ArchivePath, f.Component, Encoding.UTF8.GetBytes(clean));
+                }
+                else if (f.Component == BackupComponents.LogsAndHistory || f.ArchivePath.Equals("files/profile/automations.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rawText = await File.ReadAllTextAsync(stagedFile, token);
+                    string cleanText = BackupCrypto.SanitizeLogOrHistoryForPortableExport(rawText);
+                    AddMemoryPayload(payloadFiles, f.ArchivePath, f.Component, Encoding.UTF8.GetBytes(cleanText));
                 }
                 else
                 {
-                    payloadFiles.Add((f.ArchivePath, f.Component, await File.ReadAllBytesAsync(stagedFile, token)));
+                    AddFilePayload(payloadFiles, f.ArchivePath, f.Component, stagedFile);
                 }
             }
 
@@ -269,22 +295,20 @@ public sealed partial class BackupService
                 ? BackupCrypto.EncryptWithPassphrase(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(credSecrets)), passphrase)
                 : null;
 
-            long totalUncompressed = payloadFiles.Sum(p => (long)p.Bytes.Length) + (encVault?.Length ?? 0);
+            long totalUncompressed = payloadFiles.Sum(p => p.Length) + (encVault?.Length ?? 0);
+            if (totalUncompressed > maxExtractedBytes)
+                throw new InvalidDataException($"O conteúdo selecionado ({totalUncompressed / (1024 * 1024)} MiB) excede o limite de segurança configurado ({maxExtractedBytes / (1024 * 1024)} MiB).");
             if (freeSpaceProvider(destDir) < totalUncompressed + DiskBufferBytes)
                 throw new IOException("Espaço em disco insuficiente no destino de exportação.");
 
-            var manifestEntries = new List<BackupFileEntry>();
+            var manifestEntries = new List<BackupFileEntry>(payloadFiles.Count);
             await using (var fs = new FileStream(tmpZip, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
             {
                 foreach (var p in payloadFiles)
                 {
                     token.ThrowIfCancellationRequested();
-                    string hash = Convert.ToHexStringLower(SHA256.HashData(p.Bytes));
-                    manifestEntries.Add(new BackupFileEntry(p.ArchivePath, p.Component, p.Bytes.Length, hash));
-                    var entry = zip.CreateEntry(p.ArchivePath, CompressionLevel.Optimal);
-                    await using var es = entry.Open();
-                    await es.WriteAsync(p.Bytes, token);
+                    manifestEntries.Add(await WritePayloadSourceAsync(zip, p, token).ConfigureAwait(false));
                 }
 
                 if (encVault is not null)
@@ -516,11 +540,12 @@ public sealed partial class BackupService
             }
 
             FileStream? maintenanceLock = touchesInstallFiles ? installation!.AcquireMaintenance() : null;
+            long maxExtractedBytes = ResolveEffectiveMaxExtractedBytes(await metadataStore.LoadSettingsAsync(token));
             await using (maintenanceLock)
             {
                 progress?.Report("A extrair ficheiros com verificação de segurança…");
                 await using (var fs = File.OpenRead(fullBackupPath))
-                    ArchiveSecurity.ExtractZipSafely(fs, stagingDir, MaxBackupExtractedBytes, MaxBackupEntries, token);
+                    ArchiveSecurity.ExtractZipSafely(fs, stagingDir, maxExtractedBytes, MaxBackupEntries, token);
 
                 Directory.CreateDirectory(rollbackDir);
                 var credAlerts = new List<string>(manifest.CredentialsRequiringReconfiguration);
@@ -758,12 +783,15 @@ public sealed partial class BackupService
 
         try
         {
+            long maxExtractedBytes = ResolveEffectiveMaxExtractedBytes(settings);
             progress?.Report("A recolher ficheiros selecionados…");
             var collected = await CollectBackupPayloadAsync(request, token);
             if (collected.Payload.Count == 0)
                 throw new InvalidOperationException("Não foram encontrados ficheiros nos componentes selecionados.");
 
-            long totalUncompressed = collected.Payload.Sum(p => (long)p.Bytes.Length) + (collected.EncryptedVault?.Length ?? 0);
+            long totalUncompressed = collected.Payload.Sum(p => p.Length) + (collected.EncryptedVault?.Length ?? 0);
+            if (totalUncompressed > maxExtractedBytes)
+                throw new InvalidDataException($"O conteúdo selecionado ({totalUncompressed / (1024 * 1024)} MiB) excede o limite de segurança configurado ({maxExtractedBytes / (1024 * 1024)} MiB).");
             if (freeSpaceProvider(destDir) < totalUncompressed + DiskBufferBytes)
                 throw new IOException("Espaço em disco insuficiente no diretório de destino.");
 
@@ -776,12 +804,7 @@ public sealed partial class BackupService
                 foreach (var item in collected.Payload)
                 {
                     token.ThrowIfCancellationRequested();
-                    string hash = Convert.ToHexStringLower(SHA256.HashData(item.Bytes));
-                    manifestEntries.Add(new BackupFileEntry(item.ArchivePath, item.Component, item.Bytes.Length, hash));
-
-                    var ze = zip.CreateEntry(item.ArchivePath, CompressionLevel.Optimal);
-                    await using var zs = ze.Open();
-                    await zs.WriteAsync(item.Bytes, token);
+                    manifestEntries.Add(await WritePayloadSourceAsync(zip, item, token).ConfigureAwait(false));
                 }
 
                 if (collected.EncryptedVault is not null)
@@ -877,15 +900,22 @@ public sealed partial class BackupService
         }
     }
 
+    private sealed record BackupPayloadSource(
+        string ArchivePath,
+        BackupComponents Component,
+        string? SourceFilePath,
+        byte[]? InMemoryBytes,
+        long Length);
+
     private sealed record CollectedPayloadResult(
-        List<(string ArchivePath, BackupComponents Component, byte[] Bytes)> Payload,
+        List<BackupPayloadSource> Payload,
         List<string> InstanceIds,
         List<string> CredentialsNotice,
         byte[]? EncryptedVault);
 
     private async Task<CollectedPayloadResult> CollectBackupPayloadAsync(CreateBackupRequest request, CancellationToken token)
     {
-        var payload = new List<(string ArchivePath, BackupComponents Component, byte[] Bytes)>();
+        var payload = new List<BackupPayloadSource>();
         var instanceIds = new HashSet<string>(StringComparer.Ordinal);
         var credNotice = new List<string>();
         var portableCreds = new List<PortableCredentialEntry>();
@@ -893,6 +923,7 @@ public sealed partial class BackupService
         string? singleId = request.Mode == BackupMode.SingleInstance ? request.TargetInstanceId?.Trim() : null;
         var comps = request.Components;
         var installation = resolveInstallation();
+        bool portable = request.Portability != BackupPortabilityMode.LocalProtected;
 
         if (comps.HasFlag(BackupComponents.ManagerSettings))
         {
@@ -934,12 +965,12 @@ public sealed partial class BackupService
                     }
                 }
 
-                if (request.Portability == BackupPortabilityMode.LocalProtected)
+                if (!portable)
                 {
                     byte[] encoded = string.IsNullOrEmpty(singleId)
                         ? raw
                         : ProfileProtection.Encode(Encoding.UTF8.GetBytes(doc.ToJsonString(JsonOptions)));
-                    payload.Add(("files/profile/instances.json", BackupComponents.Instances, encoded));
+                    AddMemoryPayload(payload, "files/profile/instances.json", BackupComponents.Instances, encoded);
 
                     if (installation is not null)
                     {
@@ -962,7 +993,7 @@ public sealed partial class BackupService
                                 credNotice.Add($"{id}: palavra-passe RCON excluída na exportação portátil");
                         }
                     }
-                    payload.Add(("files/profile/instances.json", BackupComponents.Instances, Encoding.UTF8.GetBytes(stripped.ToJsonString(JsonOptions))));
+                    AddMemoryPayload(payload, "files/profile/instances.json", BackupComponents.Instances, Encoding.UTF8.GetBytes(stripped.ToJsonString(JsonOptions)));
                 }
             }
         }
@@ -987,17 +1018,15 @@ public sealed partial class BackupService
                         if (new FileInfo(cfgFile).Length > 2 * 1024 * 1024) continue;
                     }
 
-                    byte[] bytes;
-                    if (request.Portability == BackupPortabilityMode.LocalProtected)
+                    if (!portable)
                     {
-                        bytes = await File.ReadAllBytesAsync(cfgFile, token);
+                        AddFilePayload(payload, $"files/install/cs2-base/game/csgo/cfg/{fileName}", BackupComponents.ServerCfgs, cfgFile);
                     }
                     else
                     {
-                        string clean = BackupCrypto.SanitizeCfgForPortableExport(await File.ReadAllTextAsync(cfgFile, token));
-                        bytes = Encoding.UTF8.GetBytes(clean);
+                        string clean = BackupCrypto.SanitizeCfgForPortableExport(await ReadTextSharedAsync(cfgFile, token).ConfigureAwait(false));
+                        AddMemoryPayload(payload, $"files/install/cs2-base/game/csgo/cfg/{fileName}", BackupComponents.ServerCfgs, Encoding.UTF8.GetBytes(clean));
                     }
-                    payload.Add(($"files/install/cs2-base/game/csgo/cfg/{fileName}", BackupComponents.ServerCfgs, bytes));
                 }
             }
         }
@@ -1008,8 +1037,29 @@ public sealed partial class BackupService
             string addonsDir = Path.Combine(csgoDir, "addons");
             if (Directory.Exists(addonsDir))
             {
-                await AddDirectoryFilesAsync(addonsDir, "files/install/cs2-base/game/csgo/addons", BackupComponents.Extensions, payload,
-                    file => !file.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase), token);
+                ArchiveSecurity.EnsureNoReparsePoints(addonsDir);
+                string fullAddons = Path.GetFullPath(addonsDir);
+                foreach (string file in Directory.EnumerateFiles(fullAddons, "*", SearchOption.AllDirectories))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (file.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)) continue;
+                    var info = new FileInfo(file);
+                    if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                    string rel = Path.GetRelativePath(fullAddons, file).Replace('\\', '/');
+                    string archivePath = $"files/install/cs2-base/game/csgo/addons/{rel}";
+                    if (portable && IsPortableSanitizableConfig(file))
+                    {
+                        string rawText = await ReadTextSharedAsync(file, token).ConfigureAwait(false);
+                        string clean = BackupCrypto.SanitizePluginConfigForPortableExport(rawText, Path.GetExtension(file), out bool redacted);
+                        if (redacted)
+                            credNotice.Add($"{archivePath}: segredos removidos na exportação portátil");
+                        AddMemoryPayload(payload, archivePath, BackupComponents.Extensions, Encoding.UTF8.GetBytes(clean));
+                    }
+                    else
+                    {
+                        AddFilePayload(payload, archivePath, BackupComponents.Extensions, file);
+                    }
+                }
             }
             await TryAddFileAsync(Path.Combine(csgoDir, "gameinfo.gi"), "files/install/cs2-base/game/csgo/gameinfo.gi", BackupComponents.Extensions, payload, token);
             await TryAddFileAsync(Path.Combine(installation.Root, "extensions-state.json"), "files/install/extensions-state.json", BackupComponents.Extensions, payload, token);
@@ -1029,8 +1079,8 @@ public sealed partial class BackupService
                         if (all is not null && all.TryGetValue(singleId, out var one))
                         {
                             var filtered = new Dictionary<string, InstanceMapRotation>(StringComparer.Ordinal) { [singleId] = one };
-                            payload.Add(("files/profile/rotations.json", BackupComponents.MapsAndRotations,
-                                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(filtered, JsonOptions))));
+                            AddMemoryPayload(payload, "files/profile/rotations.json", BackupComponents.MapsAndRotations,
+                                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(filtered, JsonOptions)));
                         }
                     }
                     catch { }
@@ -1063,11 +1113,18 @@ public sealed partial class BackupService
                                 RecoveryPolicies = doc.RecoveryPolicies.Where(p => string.Equals(p.InstanceId, singleId, StringComparison.OrdinalIgnoreCase)).ToArray(),
                                 History = doc.History.Where(h => h.TargetLabel.Contains(singleId, StringComparison.OrdinalIgnoreCase)).TakeLast(100).ToArray()
                             };
-                            payload.Add(("files/profile/automations.json", BackupComponents.Automations,
-                                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(filtered, JsonOptions))));
+                            string rawAuto = JsonSerializer.Serialize(filtered, JsonOptions);
+                            string finalAuto = portable ? BackupCrypto.SanitizeLogOrHistoryForPortableExport(rawAuto) : rawAuto;
+                            AddMemoryPayload(payload, "files/profile/automations.json", BackupComponents.Automations, Encoding.UTF8.GetBytes(finalAuto));
                         }
                     }
                     catch { }
+                }
+                else if (portable)
+                {
+                    string rawAuto = await ReadTextSharedAsync(autoPath, token).ConfigureAwait(false);
+                    AddMemoryPayload(payload, "files/profile/automations.json", BackupComponents.Automations,
+                        Encoding.UTF8.GetBytes(BackupCrypto.SanitizeLogOrHistoryForPortableExport(rawAuto)));
                 }
                 else
                 {
@@ -1078,11 +1135,11 @@ public sealed partial class BackupService
 
         if (comps.HasFlag(BackupComponents.LogsAndHistory))
         {
-            await TryAddFileAsync(Path.Combine(profileDirectory, "backup-history.json"), "files/profile/backup-history.json", BackupComponents.LogsAndHistory, payload, token);
+            await TryAddTextOrFileAsync(Path.Combine(profileDirectory, "backup-history.json"), "files/profile/backup-history.json", BackupComponents.LogsAndHistory, payload, portable, token);
             if (installation is not null)
             {
-                await TryAddFileAsync(Path.Combine(installation.Root, "history.json"), "files/install/history.json", BackupComponents.LogsAndHistory, payload, token);
-                await TryAddFileAsync(Path.Combine(installation.Root, "extensions-history.json"), "files/install/extensions-history.json", BackupComponents.LogsAndHistory, payload, token);
+                await TryAddTextOrFileAsync(Path.Combine(installation.Root, "history.json"), "files/install/history.json", BackupComponents.LogsAndHistory, payload, portable, token);
+                await TryAddTextOrFileAsync(Path.Combine(installation.Root, "extensions-history.json"), "files/install/extensions-history.json", BackupComponents.LogsAndHistory, payload, portable, token);
 
                 string instancesDir = Path.Combine(installation.Root, "instances");
                 if (Directory.Exists(instancesDir))
@@ -1095,7 +1152,7 @@ public sealed partial class BackupService
                         string logsDir = Path.Combine(dir, "logs");
                         if (Directory.Exists(logsDir))
                         {
-                            await AddDirectoryFilesAsync(logsDir, $"files/install/instances/{id}/logs", BackupComponents.LogsAndHistory, payload, _ => true, token);
+                            await AddDirectoryFilesAsync(logsDir, $"files/install/instances/{id}/logs", BackupComponents.LogsAndHistory, payload, _ => true, portable, token);
                         }
                     }
                 }
@@ -1134,6 +1191,7 @@ public sealed partial class BackupService
         }
         else
         {
+            long maxExtractedBytes = ResolveEffectiveMaxExtractedBytes(await metadataStore.LoadSettingsAsync(token));
             try
             {
                 ArchiveSecurity.EnsureNoReparsePoints(full);
@@ -1197,7 +1255,7 @@ public sealed partial class BackupService
                         {
                             len += r;
                             totalRead += r;
-                            if (totalRead > MaxBackupExtractedBytes)
+                            if (totalRead > maxExtractedBytes)
                                 throw new InvalidDataException("Tamanho descomprimido excede o limite de segurança.");
                             hasher.AppendData(buf, 0, r);
                         }
@@ -1261,14 +1319,18 @@ public sealed partial class BackupService
             .ToList();
 
         int intactCount = index.Count(e => e.IntegrityState != BackupIntegrityState.Corrupted && e.IntegrityState != BackupIntegrityState.IncompatibleVersion);
+        string? latestIntactId = index
+            .Where(e => e.IntegrityState != BackupIntegrityState.Corrupted && e.IntegrityState != BackupIntegrityState.IncompatibleVersion)
+            .OrderByDescending(e => e.CreatedAtUtc)
+            .FirstOrDefault()?.Id;
         int maxCount = policy.MaxCount is int mc ? Math.Max(1, mc) : int.MaxValue;
         long maxBytes = policy.MaxTotalBytes is long mb ? Math.Max(1, mb) : long.MaxValue;
         DateTimeOffset? ageCutoff = policy.MaxAgeDays is int md && md > 0
             ? timeProvider.GetUtcNow().AddDays(-md)
             : null;
 
-        long totalBytes = index.Sum(e => e.ArchiveSizeBytes);
-        int currentCount = index.Count;
+        long totalBytes = index.Where(e => !e.IsProtected).Sum(e => e.ArchiveSizeBytes);
+        int currentCount = index.Count(e => !e.IsProtected);
         var removed = new List<BackupCatalogEntry>();
 
         foreach (var candidate in index.ToArray())
@@ -1277,7 +1339,7 @@ public sealed partial class BackupService
             if (candidate.IsProtected) continue;
 
             bool isIntact = candidate.IntegrityState is not (BackupIntegrityState.Corrupted or BackupIntegrityState.IncompatibleVersion);
-            if (isIntact && intactCount <= 1) continue; // NEVER remove the last intact backup available
+            if (isIntact && (intactCount <= 1 || candidate.Id == latestIntactId)) continue; // NEVER remove the last or newest intact backup available
 
             bool overCount = currentCount > maxCount;
             bool overAge = ageCutoff.HasValue && candidate.CreatedAtUtc < ageCutoff.Value;
@@ -1525,24 +1587,110 @@ public sealed partial class BackupService
         }
     }
 
-    private static async Task TryAddFileAsync(
+    private static void AddMemoryPayload(
+        List<BackupPayloadSource> payload,
+        string archivePath,
+        BackupComponents component,
+        byte[] bytes) =>
+        payload.Add(new BackupPayloadSource(archivePath, component, null, bytes, bytes.Length));
+
+    private static void AddFilePayload(
+        List<BackupPayloadSource> payload,
+        string archivePath,
+        BackupComponents component,
+        string sourcePath)
+    {
+        var info = new FileInfo(sourcePath);
+        payload.Add(new BackupPayloadSource(archivePath, component, sourcePath, null, info.Length));
+    }
+
+    private static bool IsPortableSanitizableConfig(string path)
+    {
+        string ext = Path.GetExtension(path);
+        return ext.Equals(".json", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".cfg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".toml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<BackupFileEntry> WritePayloadSourceAsync(
+        ZipArchive zip,
+        BackupPayloadSource item,
+        CancellationToken token)
+    {
+        var ze = zip.CreateEntry(item.ArchivePath, CompressionLevel.Optimal);
+        if (item.InMemoryBytes is byte[] bytes)
+        {
+            string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            await using var zs = ze.Open();
+            await zs.WriteAsync(bytes, token).ConfigureAwait(false);
+            return new BackupFileEntry(item.ArchivePath, item.Component, bytes.Length, hash);
+        }
+
+        // Stream file directly in chunks so large binaries never allocate complete buffers in RAM.
+        await using var src = new FileStream(
+            item.SourceFilePath!,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            81920,
+            useAsync: true);
+        await using var dest = ze.Open();
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[81920];
+        long actualBytes = 0;
+        int read;
+        while ((read = await src.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+        {
+            hasher.AppendData(buffer, 0, read);
+            await dest.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+            actualBytes += read;
+        }
+        return new BackupFileEntry(item.ArchivePath, item.Component, actualBytes, Convert.ToHexStringLower(hasher.GetHashAndReset()));
+    }
+
+    private static Task TryAddFileAsync(
         string sourcePath,
         string archivePath,
         BackupComponents component,
-        List<(string ArchivePath, BackupComponents Component, byte[] Bytes)> payload,
+        List<BackupPayloadSource> payload,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!File.Exists(sourcePath)) return Task.CompletedTask;
+        ArchiveSecurity.EnsureNoReparsePoints(sourcePath);
+        AddFilePayload(payload, archivePath, component, sourcePath);
+        return Task.CompletedTask;
+    }
+
+    private static async Task TryAddTextOrFileAsync(
+        string sourcePath,
+        string archivePath,
+        BackupComponents component,
+        List<BackupPayloadSource> payload,
+        bool sanitizePortable,
         CancellationToken token)
     {
         if (!File.Exists(sourcePath)) return;
         ArchiveSecurity.EnsureNoReparsePoints(sourcePath);
-        payload.Add((archivePath, component, await File.ReadAllBytesAsync(sourcePath, token)));
+        if (sanitizePortable)
+        {
+            string raw = await ReadTextSharedAsync(sourcePath, token).ConfigureAwait(false);
+            AddMemoryPayload(payload, archivePath, component, Encoding.UTF8.GetBytes(BackupCrypto.SanitizeLogOrHistoryForPortableExport(raw)));
+        }
+        else
+        {
+            AddFilePayload(payload, archivePath, component, sourcePath);
+        }
     }
 
     private static async Task AddDirectoryFilesAsync(
         string rootDir,
         string archivePrefix,
         BackupComponents component,
-        List<(string ArchivePath, BackupComponents Component, byte[] Bytes)> payload,
+        List<BackupPayloadSource> payload,
         Func<string, bool> predicate,
+        bool sanitizePortable,
         CancellationToken token)
     {
         ArchiveSecurity.EnsureNoReparsePoints(rootDir);
@@ -1554,8 +1702,36 @@ public sealed partial class BackupService
             var info = new FileInfo(file);
             if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             string rel = Path.GetRelativePath(fullRoot, file).Replace('\\', '/');
-            payload.Add(($"{archivePrefix}/{rel}", component, await File.ReadAllBytesAsync(file, token)));
+            string archivePath = $"{archivePrefix}/{rel}";
+            if (sanitizePortable)
+            {
+                string raw = await ReadTextSharedAsync(file, token).ConfigureAwait(false);
+                AddMemoryPayload(payload, archivePath, component, Encoding.UTF8.GetBytes(BackupCrypto.SanitizeLogOrHistoryForPortableExport(raw)));
+            }
+            else
+            {
+                AddFilePayload(payload, archivePath, component, file);
+            }
         }
+    }
+
+    private static async Task<string> ReadTextSharedAsync(string path, CancellationToken token) =>
+        Encoding.UTF8.GetString(await ReadFileBytesSharedAsync(path, token).ConfigureAwait(false));
+
+    private static async Task<byte[]> ReadFileBytesSharedAsync(string path, CancellationToken token)
+    {
+        // Active cs2.exe/CounterStrikeSharp loggers hold write handles with FileShare.Read;
+        // File.ReadAllBytesAsync defaults to FileShare.Read and fails with sharing violations on Windows.
+        await using var fs = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            81920,
+            useAsync: true);
+        using var ms = new MemoryStream(fs.CanSeek && fs.Length > 0 && fs.Length <= int.MaxValue ? (int)fs.Length : 4096);
+        await fs.CopyToAsync(ms, token).ConfigureAwait(false);
+        return ms.ToArray();
     }
 
     private static byte[] TryDecodeProfileBytes(byte[] raw)

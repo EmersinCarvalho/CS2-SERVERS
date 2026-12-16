@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using CS2Servers.Core.Backups;
+using CS2Servers.Desktop.Services;
 
 namespace CS2Servers.Desktop;
 
@@ -27,22 +28,69 @@ public sealed class CreateBackupDialog : Window
     private readonly CheckBox chkAutomations = new() { Content = "Automatizações e políticas de recuperação", IsChecked = true, Foreground = Brushes.White };
     private readonly CheckBox chkLogs = new() { Content = "Logs e históricos (opcional)", IsChecked = false, Foreground = Brushes.White };
 
+    private static Brush Res(FrameworkElement fe, string key, Brush fallback) =>
+        fe.TryFindResource(key) as Brush ?? fallback;
+
+    private static Brush Freeze(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static readonly Brush FallbackBg = Freeze(0x0B, 0x10, 0x18);
+    internal static readonly Brush FallbackCard = Freeze(0x14, 0x1E, 0x2C);
+    internal static readonly Brush FallbackBorder = Freeze(0x26, 0x33, 0x44);
+    internal static readonly Brush FallbackText = Freeze(0xF1, 0xF5, 0xF9);
+    internal static readonly Brush FallbackAccent = Freeze(0x5E, 0xEA, 0xD4);
+    internal static readonly Brush FallbackSuccess = Freeze(0x34, 0xD3, 0x99);
+    internal static readonly Brush FallbackError = Freeze(0xF8, 0x71, 0x71);
+    internal static readonly Brush FallbackWarn = Freeze(0xFB, 0xBF, 0x24);
+
+    internal static Border WrapStepCard(FrameworkElement host, string stepTitle, params UIElement[] children)
+    {
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock
+        {
+            Text = stepTitle,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13.5,
+            Foreground = Res(host, "AccentPrimary", FallbackAccent),
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+        foreach (var child in children)
+            sp.Children.Add(child);
+        return new Border
+        {
+            Background = Res(host, "BgCard", FallbackCard),
+            BorderBrush = Res(host, "BorderDefault", FallbackBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = sp
+        };
+    }
+
     public CreateBackupRequest? Result { get; private set; }
 
     public CreateBackupDialog(
-        Window owner,
+        Window? owner,
         IReadOnlyList<(string Id, string Label)> instances,
         string defaultDestination)
     {
-        Owner = owner;
+        if (owner is not null) Owner = owner;
         Title = "Assistente — Criar backup";
-        Width = 520;
-        MaxHeight = 640;
+        Width = 560;
+        MaxHeight = 620;
         SizeToContent = SizeToContent.Height;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (Brush)FindResource("Surface");
-        Foreground = Brushes.White;
+        WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        Background = Res(this, "BgPrimary", FallbackBg);
+        Foreground = Res(this, "TextPrimary", FallbackText);
+        FontFamily = new FontFamily("Segoe UI");
+        FontSize = 13.5;
         ResizeMode = ResizeMode.NoResize;
+        ModalWindowHelper.ApplyStandardModalBehavior(this);
 
         destBox.Text = defaultDestination;
 
@@ -85,11 +133,13 @@ public sealed class CreateBackupDialog : Window
         destRow.Children.Add(browseBtn);
         destRow.Children.Add(destBox);
 
-        var okBtn = new Button { Content = "Criar backup", Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(8, 0, 0, 0) };
+        var okBtn = new Button { Content = "Criar backup", Padding = new Thickness(15, 7, 15, 7), Margin = new Thickness(8, 0, 0, 0) };
+        if (TryFindResource("PrimaryButton") is Style primaryCreateStyle)
+            okBtn.Style = primaryCreateStyle;
         var cancelBtn = new Button { Content = "Cancelar", IsCancel = true, Padding = new Thickness(14, 7, 14, 7) };
         okBtn.Click += CreateClick;
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
         buttons.Children.Add(cancelBtn);
         buttons.Children.Add(okBtn);
 
@@ -97,26 +147,22 @@ public sealed class CreateBackupDialog : Window
         form.Children.Add(new TextBlock
         {
             Text = "Nota: os ficheiros oficiais do CS2 (~70 GiB recuperáveis pelo SteamCMD) são excluídos por padrão.",
-            Foreground = (Brush)FindResource("Accent"),
+            Foreground = Res(this, "AccentPrimary", FallbackAccent),
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 10)
         });
-        form.Children.Add(new TextBlock { Text = "Nome do backup:" });
-        form.Children.Add(nameBox);
-        form.Children.Add(new TextBlock { Text = "Descrição (opcional):" });
-        form.Children.Add(descBox);
-        form.Children.Add(new TextBlock { Text = "Modalidade:" });
-        form.Children.Add(modeCombo);
-        form.Children.Add(instancePanel);
-        form.Children.Add(new TextBlock { Text = "Componentes a incluir:", Margin = new Thickness(0, 2, 0, 4) });
-        form.Children.Add(compsPanel);
-        form.Children.Add(new TextBlock { Text = "Segurança e portabilidade:" });
-        form.Children.Add(portabilityCombo);
-        form.Children.Add(passPanel);
-        form.Children.Add(new TextBlock { Text = "Diretório de destino:" });
-        form.Children.Add(destRow);
-        form.Children.Add(protectedCheck);
+        form.Children.Add(WrapStepCard(this, "Passo 1 · Identificação e modalidade",
+            new TextBlock { Text = "Nome do backup:" }, nameBox,
+            new TextBlock { Text = "Descrição (opcional):" }, descBox,
+            new TextBlock { Text = "Modalidade:" }, modeCombo,
+            instancePanel));
+        form.Children.Add(WrapStepCard(this, "Passo 2 · Seleção de componentes", compsPanel));
+        form.Children.Add(WrapStepCard(this, "Passo 3 · Portabilidade, proteção e destino",
+            new TextBlock { Text = "Segurança e portabilidade:" }, portabilityCombo,
+            passPanel,
+            new TextBlock { Text = "Diretório de destino:" }, destRow,
+            protectedCheck));
         form.Children.Add(buttons);
 
         Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -229,20 +275,25 @@ public sealed class RestoreBackupDialog : Window
 
     public RestoreOptions? Result { get; private set; }
 
-    public RestoreBackupDialog(Window owner, BackupService service, string backupPath)
+    public RestoreBackupDialog(Window? owner, BackupService service, string backupPath)
     {
         this.service = service;
         this.backupPath = backupPath;
 
-        Owner = owner;
+        if (owner is not null) Owner = owner;
         Title = "Assistente — Verificar e restaurar backup";
-        Width = 600;
-        MaxHeight = 660;
+        Width = 620;
+        MaxHeight = 620;
         SizeToContent = SizeToContent.Height;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (Brush)FindResource("Surface");
-        Foreground = Brushes.White;
+        WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        Background = TryFindResource("BgPrimary") as Brush ?? CreateBackupDialog.FallbackBg;
+        Foreground = TryFindResource("TextPrimary") as Brush ?? CreateBackupDialog.FallbackText;
+        FontFamily = new FontFamily("Segoe UI");
+        FontSize = 13.5;
         ResizeMode = ResizeMode.NoResize;
+        ModalWindowHelper.ApplyStandardModalBehavior(this);
+        if (TryFindResource("PrimaryButton") is Style primaryRestoreStyle)
+            restoreBtn.Style = primaryRestoreStyle;
 
         newInstancePanel.Children.Add(new TextBlock { Text = "Novo ID da instância:" });
         newInstancePanel.Children.Add(newIdBox);
@@ -271,19 +322,17 @@ public sealed class RestoreBackupDialog : Window
         buttons.Children.Add(cancelBtn);
         buttons.Children.Add(restoreBtn);
 
+        previewSummary.Foreground = CreateBackupDialog.FallbackWarn;
         var form = new StackPanel { Margin = new Thickness(18) };
-        form.Children.Add(previewSummary);
-        form.Children.Add(new TextBlock { Text = "Ficheiros incluídos no backup:", Margin = new Thickness(0, 6, 0, 0) });
-        form.Children.Add(filesList);
-        form.Children.Add(new TextBlock { Text = "Conflitos, bloqueios e avisos de credenciais:" });
-        form.Children.Add(conflictsList);
-        form.Children.Add(new TextBlock { Text = "Componentes a restaurar:" });
-        form.Children.Add(compsPanel);
-        form.Children.Add(importAsNewCheck);
-        form.Children.Add(newInstancePanel);
-        form.Children.Add(passPanel);
-        form.Children.Add(preRestorePointCheck);
-        form.Children.Add(confirmCheck);
+        form.Children.Add(CreateBackupDialog.WrapStepCard(this, "Passo 1 · Verificação SHA-256 e pré-visualização",
+            previewSummary,
+            new TextBlock { Text = "Ficheiros incluídos no backup:", Margin = new Thickness(0, 6, 0, 0) },
+            filesList,
+            new TextBlock { Text = "Conflitos, bloqueios e avisos de credenciais:" },
+            conflictsList));
+        form.Children.Add(CreateBackupDialog.WrapStepCard(this, "Passo 2 · Seleção de componentes", compsPanel));
+        form.Children.Add(CreateBackupDialog.WrapStepCard(this, "Passo 3 · Destino, segurança e confirmação",
+            importAsNewCheck, newInstancePanel, passPanel, preRestorePointCheck, confirmCheck));
         form.Children.Add(buttons);
 
         Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -341,7 +390,9 @@ public sealed class RestoreBackupDialog : Window
         previewSummary.Text = preview.Verification.State == BackupIntegrityState.Verified
             ? $"Verificado · {preview.FilesToRestore.Count} ficheiro(s) selecionados · Instâncias afetadas: {(preview.AffectedInstanceIds.Count == 0 ? "Nenhuma" : string.Join(", ", preview.AffectedInstanceIds))}"
             : $"BLOQUEADO ({preview.Verification.State}): {preview.Verification.Summary}";
-        previewSummary.Foreground = preview.CanProceed ? Brushes.LightGreen : Brushes.Salmon;
+        previewSummary.Foreground = preview.CanProceed
+            ? (TryFindResource("StatusSuccess") as Brush ?? CreateBackupDialog.FallbackSuccess)
+            : (TryFindResource("StatusError") as Brush ?? CreateBackupDialog.FallbackError);
 
         filesList.ItemsSource = preview.FilesToRestore.Select(f => $"[{f.Component}] {f.ArchivePath} ({f.SizeBytes} B)").ToArray();
 

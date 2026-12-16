@@ -329,6 +329,23 @@ public sealed class ExtensionsTests : IDisposable
             Assert.Equal("CS2Servers Lab", labPl.Author);
             Assert.Equal("1.1.0", labPl.Version);
             Assert.Equal(PluginServerLoadState.ConfirmedLoaded, labPl.ServerLoadState);
+
+            // File-level symlink/reparse point check
+            string linkTarget = Path.Combine(root, "real_target.txt");
+            File.WriteAllText(linkTarget, "secret");
+            string fileLink = Path.Combine(root, "file_reparse.txt");
+            bool linkCreated = false;
+            try
+            {
+                File.CreateSymbolicLink(fileLink, linkTarget);
+                linkCreated = true;
+            }
+            catch (IOException)
+            {
+                // Privilege not elevated on non-Developer Mode Windows
+            }
+            if (linkCreated)
+                Assert.Throws<IOException>(() => ArchiveSecurity.EnsureNoReparsePoints(fileLink));
         }
         finally
         {

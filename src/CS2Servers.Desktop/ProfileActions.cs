@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using CS2Servers.Core;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Catalog;
@@ -14,103 +15,227 @@ using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
+using CS2Servers.Desktop.Navigation;
+using CS2Servers.Desktop.Services;
+using CS2Servers.Desktop.ViewModels;
 using Microsoft.Win32;
 
 namespace CS2Servers.Desktop;
 
 public partial class MainWindow
 {
-    private void OpenInstallation(object sender, RoutedEventArgs e) => new InstallationWindow { Owner = this }.ShowDialog();
+    private void OpenInstallation(object sender, RoutedEventArgs e)
+    {
+        NavigateToSection(NavSection.Cs2Base);
+    }
+
+    private async Task RefreshCs2BaseSummaryAsync()
+    {
+        string root = InstallationPathStore.SelectedRoot;
+        panel.Cs2BaseRootText = root;
+        try
+        {
+            var install = Installation.TryCreate(root, out string? error);
+            if (install is null)
+            {
+                string invalidMsg = string.IsNullOrWhiteSpace(error) ? "Caminho inválido" : error;
+                panel.Cs2BaseSummaryText = invalidMsg;
+                panel.UpdateCs2StatusText = invalidMsg;
+                return;
+            }
+            var inspection = await Task.Run(() => install.InspectAsync());
+            if (inspection.IsBaseVerified)
+            {
+                string verLabel = string.IsNullOrWhiteSpace(inspection.BuildId)
+                    ? "Base verificada"
+                    : $"Build {inspection.BuildId}";
+                panel.Cs2BaseSummaryText = $"Base verificada · {verLabel}";
+                panel.UpdateCs2StatusText = verLabel;
+            }
+            else
+            {
+                string pending = string.IsNullOrWhiteSpace(inspection.OperationStatus)
+                    ? (inspection.SteamCmdPresent ? "SteamCMD pronto · CS2 pendente" : "Base CS2 não instalada")
+                    : inspection.OperationStatus;
+                panel.Cs2BaseSummaryText = pending;
+                panel.UpdateCs2StatusText = pending;
+            }
+        }
+        catch
+        {
+            panel.Cs2BaseSummaryText = "Estado indisponível";
+            panel.UpdateCs2StatusText = "Desconhecido";
+        }
+    }
+
+    private async Task CheckUpdatesNowAsync()
+    {
+        if (panel.IsCheckingUpdates) return;
+        panel.IsCheckingUpdates = true;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(windowLifetimeCts.Token);
+        linked.CancelAfter(TimeSpan.FromSeconds(15));
+        var token = linked.Token;
+
+        try
+        {
+            var install = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            if (install is null)
+            {
+                panel.UpdateCs2StatusText = "Caminho não configurado";
+                panel.UpdateMetamodStatusText = "Desconhecido";
+                panel.UpdateCssStatusText = "Desconhecido";
+                panel.UpdatePluginsStatusText = "Desconhecido";
+                panel.UpdatesLastCheckedText = $"Verificado às {DateTime.Now:HH:mm:ss}";
+                return;
+            }
+
+            var inspection = await Task.Run(() => install.InspectAsync(token), token);
+            panel.UpdateCs2StatusText = inspection.IsBaseVerified
+                ? (string.IsNullOrWhiteSpace(inspection.BuildId) ? "Verificada" : $"Build {inspection.BuildId}")
+                : (inspection.SteamCmdPresent ? "SteamCMD pronto · CS2 pendente" : "Base não instalada");
+
+            var fwService = new FrameworkManagerService(sharedAutomationHttp);
+            Dictionary<FrameworkKind, FrameworkReleaseInfo>? remote = null;
+            bool remoteOk = false;
+            try
+            {
+                remote = await fwService.FetchLatestReleasesAsync(token);
+                remoteOk = true;
+            }
+            catch
+            {
+                remoteOk = false;
+            }
+
+            var fwStatuses = await fwService.InspectAsync(install, remote, token);
+            panel.UpdateMetamodStatusText = FormatFrameworkUpdateStatus(
+                fwStatuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource), remoteOk);
+            panel.UpdateCssStatusText = FormatFrameworkUpdateStatus(
+                fwStatuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp), remoteOk);
+
+            var pluginService = new PluginManagerService(sharedAutomationHttp);
+            var plugins = await pluginService.ScanPluginsAsync(install, fwStatuses, null, null, token);
+            if (plugins.Count == 0)
+            {
+                panel.UpdatePluginsStatusText = "Nenhum instalado";
+            }
+            else
+            {
+                int warnCount = plugins.Count(p => p.HasMissingDependency);
+                panel.UpdatePluginsStatusText = warnCount > 0
+                    ? $"{plugins.Count} instalado(s) · {warnCount} aviso(s)"
+                    : $"{plugins.Count} instalado(s)";
+            }
+
+            panel.UpdatesLastCheckedText = remoteOk
+                ? $"Verificado às {DateTime.Now:HH:mm:ss}"
+                : $"Verificação local às {DateTime.Now:HH:mm:ss} (remoto indisponível)";
+            panel.AddActivity("Verificação de atualizações concluída.", "Atualizações");
+        }
+        catch (OperationCanceledException)
+        {
+            if (!windowLifetimeCts.IsCancellationRequested)
+                panel.UpdatesLastCheckedText = "Verificação expirada (timeout)";
+        }
+        catch
+        {
+            panel.UpdatesLastCheckedText = "Falha ao verificar atualizações";
+        }
+        finally
+        {
+            panel.IsCheckingUpdates = false;
+        }
+    }
+
+    private static string FormatFrameworkUpdateStatus(FrameworkStatus? fw, bool remoteAvailable)
+    {
+        if (fw is null) return "Desconhecido";
+        if (!fw.IsInstalled)
+            return remoteAvailable && !string.IsNullOrWhiteSpace(fw.AvailableVersion)
+                ? $"Não instalado ({fw.AvailableVersion})"
+                : "Não instalado";
+
+        string installed = string.IsNullOrWhiteSpace(fw.InstalledVersion) ? "instalado" : fw.InstalledVersion;
+        if (!remoteAvailable || string.IsNullOrWhiteSpace(fw.AvailableVersion))
+            return $"{installed} · remoto indisponível";
+
+        bool same = string.Equals(installed.TrimStart('v', 'V'), fw.AvailableVersion.TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase);
+        return same
+            ? $"Atualizado ({installed})"
+            : $"Disponível: {fw.AvailableVersion}";
+    }
+
+    private void OpenAbout(object sender, RoutedEventArgs e) => new AboutWindow { Owner = this }.ShowDialog();
+
+    private void OpenFirstRunWizard(object sender, RoutedEventArgs e)
+    {
+        var wizard = new FirstRunWindow { Owner = this };
+        wizard.ShowDialog();
+        AppMetadata.MarkFirstRunCompleted(AppMetadata.GetProfileDirectory());
+        HandleFirstRunAction(wizard.SelectedAction);
+    }
+
+    private void HandleFirstRunAction(FirstRunAction action)
+    {
+        switch (action)
+        {
+            case FirstRunAction.ConfigureNewBase:
+            case FirstRunAction.SelectExistingBase:
+                OpenInstallation(this, new RoutedEventArgs());
+                break;
+            case FirstRunAction.CreateInstance:
+                CreateInstance(this, new RoutedEventArgs());
+                break;
+            case FirstRunAction.ExploreDemo:
+                UseDemo(this, new RoutedEventArgs());
+                break;
+        }
+    }
 
     private void OpenBackups(object sender, RoutedEventArgs e)
     {
         if (backupService is null) return;
-        new BackupsWindow(
-            backupService,
-            automationScheduler,
-            () => panel.VisibleInstances
-                .Where(v => v.IsProfileMode)
-                .Select(v => (v.Data.Id, v.Data.Name))
-                .ToArray(),
-            () => editingProfile,
-            async () =>
-            {
-                if (editingProfile)
-                {
-                    snapshot = await store.ReadAsync();
-                    ShowProfile();
-                }
-            })
-        {
-            Owner = this
-        }.ShowDialog();
+        NavigateToSection(NavSection.Backups);
     }
 
-    private void OpenAutomations(object sender, RoutedEventArgs e)
+    private async void OpenAutomations(object sender, RoutedEventArgs e)
     {
         if (automationScheduler is null || autoRecovery is null) return;
-        new AutomationsWindow(
-            automationScheduler,
-            autoRecovery,
-            lifecycle,
-            () => panel.VisibleInstances
-                .Where(v => v.IsProfileMode)
-                .Select(v => (v.Data.Id, v.Data.Name))
-                .ToArray(),
-            () => editingProfile)
-        {
-            Owner = this
-        }.ShowDialog();
+        if (!automationScheduler.IsInitialized)
+            await automationScheduler.InitializeAsync();
+        NavigateToSection(NavSection.Automations);
     }
 
     private void OpenExtensions(object sender, RoutedEventArgs e)
     {
-        var dialog = new ExtensionsWindow(
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
-            panel.Selected,
-            rconService,
-            () => panel.VisibleInstances.Any(v => v.IsProfileMode && v.LifecycleState is
-                InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping),
-            async (trigger, comps) =>
-            {
-                if (backupService is not null)
-                    await backupService.CreateRecoveryPointAsync(trigger, comps);
-            })
-        {
-            Owner = this
-        };
-        dialog.ShowDialog();
+        NavigateToSection(NavSection.Extensions);
     }
 
     private void OpenMapsWorkshop(object sender, RoutedEventArgs e)
     {
-        if (!RequireProfile() || panel.Selected is null) return;
-        var selected = panel.Selected;
-        var dialog = new MapsWorkshopWindow(
-            selected,
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
-            rotationStore,
-            rconService,
-            newMap => SetInitialMapForInstanceAsync(selected.Data.Id, newMap),
-            () =>
-            {
-                var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var v in panel.VisibleInstances)
-                {
-                    if (v.LifecycleState is not (InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping))
-                        continue;
-                    if (!string.IsNullOrWhiteSpace(v.Data.Map)) used.Add(v.Data.Map);
-                    if (!string.IsNullOrWhiteSpace(v.ConfirmedMapId)) used.Add(v.ConfirmedMapId);
-                    if (lifecycle?.GetCurrentMap(v.Data.Id) is { Length: > 0 } liveMap) used.Add(liveMap);
-                }
-                return used;
-            },
-            saved => lifecycle?.RefreshRotation(saved.InstanceId, saved),
-            () => panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == selected.Data.Id))
+        if (panel.Selected is null && panel.AllInstances.Count > 0)
+            panel.Selected = panel.AllInstances[0];
+        NavigateToSection(NavSection.MapsWorkshop);
+    }
+
+    private void OpenMapsWorkshopFor(InstanceViewModel target)
+    {
+        panel.Selected = target;
+        NavigateToSection(NavSection.MapsWorkshop);
+    }
+
+    private IReadOnlySet<string> GetActiveInstanceMaps()
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var v in panel.VisibleInstances)
         {
-            Owner = this
-        };
-        dialog.ShowDialog();
+            if (v.LifecycleState is not (InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping))
+                continue;
+            if (!string.IsNullOrWhiteSpace(v.Data.Map)) used.Add(v.Data.Map);
+            if (!string.IsNullOrWhiteSpace(v.ConfirmedMapId)) used.Add(v.ConfirmedMapId);
+            if (lifecycle?.GetCurrentMap(v.Data.Id) is { Length: > 0 } liveMap) used.Add(liveMap);
+        }
+        return used;
     }
 
     private async Task SetInitialMapForInstanceAsync(string instanceId, string newMap)
@@ -155,18 +280,15 @@ public partial class MainWindow
         }
     }
 
-    private readonly ProfileStore store = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CS2Servers", "V2"));
-    private readonly MapRotationStore rotationStore = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CS2Servers", "V2"));
-    private readonly AutomationStore automationStore = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CS2Servers", "V2"));
-    private readonly BackupMetadataStore backupMetadataStore = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CS2Servers", "V2"));
+    private readonly ProfileStore store = new(AppMetadata.GetProfileDirectory());
+    private readonly MapRotationStore rotationStore = new(AppMetadata.GetProfileDirectory());
+    private readonly AutomationStore automationStore = new(AppMetadata.GetProfileDirectory());
+    private readonly BackupMetadataStore backupMetadataStore = new(AppMetadata.GetProfileDirectory());
     private readonly ConnectionDiagnosticsService connectionDiagnostics = new();
     private ProfileSnapshot? snapshot;
     private bool editingProfile;
     private bool busy;
+    private bool firstRunChecked;
     private InstanceLifecycleManager? lifecycle;
     private InstanceObservationService? observation;
     private RconService? rconService;
@@ -176,7 +298,21 @@ public partial class MainWindow
     private HttpClient? sharedAutomationHttp;
     private DispatcherTimer? logFlushTimer;
     private DispatcherTimer? metricsTimer;
+    private CancellationTokenSource? telemetryCts;
+    private readonly CancellationTokenSource windowLifetimeCts = new();
+    private SteamWorkshopService? sharedWorkshopService;
     private int metricsSampling;
+
+    private Action<InstanceRuntimeSnapshot>? lifecycleSnapshotHandler;
+    private Action<InstanceObservationSnapshot>? observationUpdatedHandler;
+    private Action<string, InstanceLogSnapshot>? logBatchReadyHandler;
+    private Action<ManagerHealthMetrics>? managerMetricsUpdatedHandler;
+    private Action<string>? consoleUpdatedHandler;
+    private Action<string, bool, string, ServerStatusTelemetry?>? rconActivityHandler;
+    private Action<AutomationHistoryEntry>? recoveryEventHandler;
+    private Action? automationHistoryHandler;
+    private Action? panelSelectedChangedHandler;
+    private Action? panelConsoleFilterChangedHandler;
 
     private IReadOnlyList<InstanceLaunchProfile> GetAllLaunchProfiles()
     {
@@ -191,15 +327,15 @@ public partial class MainWindow
     private void InitializeLifecycle()
     {
         lifecycle = new InstanceLifecycleManager(
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             resolveRotation: async id =>
             {
                 string fallbackMap = GetAllLaunchProfiles().FirstOrDefault(p => p.Instance.Id == id)?.Instance.Map ?? "de_mirage";
                 return await rotationStore.GetRotationAsync(id, fallbackMap);
             });
-        observation = new InstanceObservationService(lifecycle, () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _)?.Root);
+        observation = new InstanceObservationService(lifecycle, () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _)?.Root);
         rconService = new RconService(
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             lifecycle,
             resolveServerPassword: id => GetAllLaunchProfiles().FirstOrDefault(p => p.Instance.Id == id)?.Password);
         autoRecovery = new AutoRecoveryCoordinator(
@@ -207,9 +343,10 @@ public partial class MainWindow
             id => GetAllLaunchProfiles().FirstOrDefault(p => p.Instance.Id == id),
             () => editingProfile);
         sharedAutomationHttp = FrameworkManagerService.CreateDefaultHttpClient();
+        sharedWorkshopService = new SteamWorkshopService(sharedAutomationHttp);
         backupService = new BackupService(
             backupMetadataStore.ProfileDirectory,
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             lifecycle,
             () => editingProfile,
             backupMetadataStore);
@@ -217,78 +354,113 @@ public partial class MainWindow
             automationStore,
             autoRecovery,
             lifecycle,
-            () => Installation.TryCreate(InstallationWindow.SelectedRoot, out _),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             GetAllLaunchProfiles,
             () => editingProfile,
             rconService,
             new FrameworkManagerService(sharedAutomationHttp),
-            new SteamWorkshopService(sharedAutomationHttp),
+            sharedWorkshopService,
             backupService: backupService);
 
-        _ = automationScheduler.InitializeAsync();
         SystemEvents.TimeChanged += OnSystemTimeChanged;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
-        lifecycle.SnapshotChanged += snap =>
+        lifecycleSnapshotHandler = snap => Dispatcher.BeginInvoke(() => panel.ApplyLifecycleSnapshot(snap));
+        observationUpdatedHandler = obs => Dispatcher.BeginInvoke(() => panel.ApplyObservation(obs));
+        logBatchReadyHandler = (id, logSnap) =>
         {
-            Dispatcher.BeginInvoke(() => panel.ApplyLifecycleSnapshot(snap));
+            if (Dispatcher.CheckAccess())
+            {
+                panel.ApplyLogSnapshot(id, logSnap);
+                ScrollConsoleToBottomIfAuto();
+            }
+            else
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    panel.ApplyLogSnapshot(id, logSnap);
+                    ScrollConsoleToBottomIfAuto();
+                });
+            }
         };
-        observation.ObservationUpdated += obs =>
-        {
-            Dispatcher.BeginInvoke(() => panel.ApplyObservation(obs));
-        };
-        observation.LogBatchReady += (id, logSnap) =>
-        {
-            Dispatcher.BeginInvoke(() => panel.ApplyLogSnapshot(id, logSnap));
-        };
-        observation.ManagerMetricsUpdated += metrics =>
+        managerMetricsUpdatedHandler = metrics =>
         {
             var sw = Stopwatch.StartNew();
             Dispatcher.BeginInvoke(() =>
             {
                 sw.Stop();
                 string cpu = metrics.CpuPercent is double c ? $"{c:F1}%" : "—";
-                panel.ManagerMetricsText = $"Gestor: CPU {cpu} · RAM {metrics.PrivateMemoryMb:F1} MiB · UI {sw.Elapsed.TotalMilliseconds:F1} ms";
+                string ram = $"{metrics.PrivateMemoryMb:F1} MiB";
+                string ui = $"{sw.Elapsed.TotalMilliseconds:F1} ms";
+                panel.ManagerCpuText = cpu;
+                panel.ManagerRamText = ram;
+                panel.ManagerUiLatencyText = ui;
+                panel.SystemHealthSummaryText = panel.AttentionServersCount > 0
+                    ? $"{panel.AttentionServersCount} alerta(s)"
+                    : "Operacional";
+                panel.ManagerMetricsText = $"Gestor: CPU {cpu} · RAM {ram} · UI {ui}";
             });
         };
-        rconService.ConsoleUpdated += id =>
+        consoleUpdatedHandler = id => Dispatcher.BeginInvoke(() => RefreshSelectedConsole(id));
+        rconActivityHandler = (id, ok, status, telemetry) => observation?.RecordRconTelemetry(id, ok, status, telemetry);
+        recoveryEventHandler = entry => Dispatcher.BeginInvoke(() =>
+            panel.MergePersistedActivities([new ActivityItem(entry.FinishedUtc, "Recuperação", $"{entry.TargetLabel}: {entry.Message}", entry.TargetLabel)]));
+        automationHistoryHandler = () => Dispatcher.BeginInvoke(() =>
         {
-            Dispatcher.BeginInvoke(() => RefreshSelectedConsole(id));
-        };
-        rconService.RconActivityObserved += (id, ok, status, telemetry) =>
-        {
-            observation?.RecordRconTelemetry(id, ok, status, telemetry);
-        };
-
-        panel.SelectedChanged += () =>
+            if (automationScheduler is null) return;
+            var recent = automationScheduler.GetHistorySnapshot()
+                .TakeLast(5)
+                .Select(h => new ActivityItem(h.FinishedUtc, "Automatização", $"{h.TaskName} ({h.Status}): {h.Message}"));
+            panel.MergePersistedActivities(recent);
+        });
+        panelSelectedChangedHandler = () =>
         {
             RefreshSelectedLogView();
             RefreshSelectedConsole(panel.Selected?.Data.Id);
             RefreshAvailableCfgs();
+            _ = RefreshSelectedInstanceContextAsync();
         };
-        panel.ConsoleFilterChanged += () => RefreshSelectedConsole(panel.Selected?.Data.Id);
+        panelConsoleFilterChangedHandler = () => RefreshSelectedConsole(panel.Selected?.Data.Id);
+
+        lifecycle.SnapshotChanged += lifecycleSnapshotHandler;
+        observation.ObservationUpdated += observationUpdatedHandler;
+        observation.LogBatchReady += logBatchReadyHandler;
+        observation.ManagerMetricsUpdated += managerMetricsUpdatedHandler;
+        rconService.ConsoleUpdated += consoleUpdatedHandler;
+        rconService.RconActivityObserved += rconActivityHandler;
+        autoRecovery.RecoveryEventRecorded += recoveryEventHandler;
+        automationScheduler.HistoryChanged += automationHistoryHandler;
+        panel.SelectedChanged += panelSelectedChangedHandler;
+        panel.ConsoleFilterChanged += panelConsoleFilterChangedHandler;
+
+        StartOptionalDispatcherTelemetryProbe();
 
         logFlushTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(250)
+            Interval = TimeSpan.FromSeconds(2)
         };
         logFlushTimer.Tick += (_, _) =>
         {
             if (observation is null || !editingProfile || WindowState == WindowState.Minimized) return;
+            bool hasRunningOrTransition = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
+            logFlushTimer.Interval = hasRunningOrTransition
+                ? TimeSpan.FromMilliseconds(250)
+                : TimeSpan.FromSeconds(2);
             observation.FlushLogNotifications(panel.LogQuery, panel.Selected?.Data.Id);
         };
         logFlushTimer.Start();
 
         metricsTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
-            Interval = TimeSpan.FromSeconds(2.5)
+            Interval = TimeSpan.FromSeconds(5)
         };
         metricsTimer.Tick += async (_, _) =>
         {
             if (observation is null || !editingProfile) return;
+            bool hasActiveInstances = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
             metricsTimer.Interval = WindowState == WindowState.Minimized
                 ? TimeSpan.FromSeconds(10)
-                : TimeSpan.FromSeconds(2.5);
+                : (hasActiveInstances ? TimeSpan.FromSeconds(2.5) : TimeSpan.FromSeconds(5));
             if (Interlocked.Exchange(ref metricsSampling, 1) == 1) return;
             try
             {
@@ -320,6 +492,13 @@ public partial class MainWindow
     {
         if (rconService is null || string.IsNullOrEmpty(instanceId) || panel.Selected?.Data.Id != instanceId) return;
         panel.ApplyConsoleSnapshot(instanceId, rconService.GetConsoleSnapshot(instanceId, panel.ConsoleQuery));
+        ScrollConsoleToBottomIfAuto();
+    }
+
+    private void ScrollConsoleToBottomIfAuto()
+    {
+        if (panel.IsConsoleAutoScrollEnabled && panel.IsServerDetailActive && ConsoleList.Items.Count > 0)
+            ConsoleList.ScrollIntoView(ConsoleList.Items[^1]);
     }
 
     private void RefreshAvailableCfgs()
@@ -353,25 +532,130 @@ public partial class MainWindow
             _ = automationScheduler.NotifyTimeOrSystemResumeAsync();
     }
 
+    private void StartOptionalDispatcherTelemetryProbe()
+    {
+        string? logPath = Environment.GetEnvironmentVariable("CS2SERVERS_METRICS_LOG");
+        if (string.IsNullOrWhiteSpace(logPath)) return;
+
+        telemetryCts = new CancellationTokenSource();
+        var token = telemetryCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(logPath);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                if (!File.Exists(logPath))
+                    await File.WriteAllTextAsync(logPath, "timestampUtc,dispatchNormalMs,dispatchInputMs,cpuPct,privMiB,wsMiB,threads,activeInstances\n", token);
+
+                using var proc = Process.GetCurrentProcess();
+                proc.Refresh();
+                var prevCpu = proc.TotalProcessorTime;
+                var wall = Stopwatch.StartNew();
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+
+                while (await timer.WaitForNextTickAsync(token))
+                {
+                    int activeCount = 0;
+                    var normalSw = Stopwatch.StartNew();
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        normalSw.Stop();
+                        activeCount = panel.VisibleInstances.Count(v =>
+                            v.IsProfileMode && v.LifecycleState is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready);
+                    }, DispatcherPriority.Normal, token);
+
+                    var inputSw = Stopwatch.StartNew();
+                    await Dispatcher.InvokeAsync(() => inputSw.Stop(), DispatcherPriority.Input, token);
+
+                    double elapsedSec = Math.Max(0.05, wall.Elapsed.TotalSeconds);
+                    wall.Restart();
+                    proc.Refresh();
+                    var curCpu = proc.TotalProcessorTime;
+                    double cpuPct = Math.Clamp((curCpu - prevCpu).TotalSeconds / (elapsedSec * Environment.ProcessorCount) * 100.0, 0.0, 100.0);
+                    prevCpu = curCpu;
+                    double privMb = proc.PrivateMemorySize64 / (1024.0 * 1024.0);
+                    double wsMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+                    int threads = proc.Threads.Count;
+
+                    string line = string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"{DateTimeOffset.UtcNow:O},{normalSw.Elapsed.TotalMilliseconds:F3},{inputSw.Elapsed.TotalMilliseconds:F3},{cpuPct:F2},{privMb:F2},{wsMb:F2},{threads},{activeCount}\n");
+                    await File.AppendAllTextAsync(logPath, line, token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
+    }
+
     private void DisposeLifecycle()
     {
         SystemEvents.TimeChanged -= OnSystemTimeChanged;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        telemetryCts?.Cancel();
+        telemetryCts?.Dispose();
+        telemetryCts = null;
+        windowLifetimeCts.Cancel();
+        windowLifetimeCts.Dispose();
         logFlushTimer?.Stop();
         metricsTimer?.Stop();
+
+        if (lifecycle is not null && lifecycleSnapshotHandler is not null)
+            lifecycle.SnapshotChanged -= lifecycleSnapshotHandler;
+        if (observation is not null)
+        {
+            if (observationUpdatedHandler is not null) observation.ObservationUpdated -= observationUpdatedHandler;
+            if (logBatchReadyHandler is not null) observation.LogBatchReady -= logBatchReadyHandler;
+            if (managerMetricsUpdatedHandler is not null) observation.ManagerMetricsUpdated -= managerMetricsUpdatedHandler;
+        }
+        if (rconService is not null)
+        {
+            if (consoleUpdatedHandler is not null) rconService.ConsoleUpdated -= consoleUpdatedHandler;
+            if (rconActivityHandler is not null) rconService.RconActivityObserved -= rconActivityHandler;
+        }
+        if (autoRecovery is not null && recoveryEventHandler is not null)
+            autoRecovery.RecoveryEventRecorded -= recoveryEventHandler;
+        if (automationScheduler is not null && automationHistoryHandler is not null)
+            automationScheduler.HistoryChanged -= automationHistoryHandler;
+        if (panelSelectedChangedHandler is not null)
+            panel.SelectedChanged -= panelSelectedChangedHandler;
+        if (panelConsoleFilterChangedHandler is not null)
+            panel.ConsoleFilterChanged -= panelConsoleFilterChangedHandler;
+
         if (automationScheduler is not null)
-            _ = automationScheduler.DisposeAsync().AsTask();
+        {
+            try { automationScheduler.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
         autoRecovery?.Dispose();
-        sharedAutomationHttp?.Dispose();
         rconService?.Dispose();
         if (observation is not null)
-            _ = observation.DisposeAsync().AsTask();
+        {
+            try { observation.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
         if (lifecycle is not null)
-            _ = lifecycle.DisposeAsync().AsTask();
+        {
+            try { lifecycle.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+        sharedAutomationHttp?.Dispose();
     }
 
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        var activeMod = EnumerateInstantiatedModuleViews().FirstOrDefault(m => m.HasActiveOperation);
+        if (activeMod is not null)
+        {
+            activeMod.CancelActiveOperation();
+            e.Cancel = true;
+            MessageBox.Show(
+                this,
+                $"Existe uma operação em curso ({activeMod.ActiveOperationDescription}). Foi solicitado o cancelamento seguro; aguarde a conclusão antes de fechar.",
+                "Operação em curso",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
         if (lifecycle is null) return;
         var active = panel.VisibleInstances
             .Where(v => v.IsProfileMode && v.LifecycleState is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
@@ -415,7 +699,7 @@ public partial class MainWindow
         busy = true;
         Shell.IsEnabled = false;
         try { await action(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
         {
             MessageBox.Show(this, ex is System.Text.Json.JsonException ? "JSON inválido. Pode recuperar a cópia anterior." : ex.Message,
                 "Não foi possível concluir", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -426,7 +710,8 @@ public partial class MainWindow
     private async void ShowProfile()
     {
         editingProfile = true;
-        AccessLabel.Text = "Perfil V2 · editável";
+        panel.AccessModeText = "Perfil V2 · editável";
+        _ = RefreshCs2BaseSummaryAsync();
         string? selected = panel.Selected?.Data.Id;
         var activeEntries = ProfileStore.Entries(snapshot!).OfType<JsonObject>()
             .Where(e => e["archived"]?.GetValue<bool>() != true)
@@ -435,6 +720,10 @@ public partial class MainWindow
         var passwordFlags = activeEntries.ToDictionary(
             e => e["id"]!.GetValue<string>(),
             e => !string.IsNullOrEmpty((e["config"] as JsonObject)?["password"]?.GetValue<string>()),
+            StringComparer.Ordinal);
+        var customOptionsLookupMap = activeEntries.ToDictionary(
+            e => e["id"]!.GetValue<string>(),
+            e => (e["config"] as JsonObject)?["customOptions"]?.GetValue<string>(),
             StringComparer.Ordinal);
 
         if (observation is not null)
@@ -451,7 +740,8 @@ public partial class MainWindow
                 id, null, ObservationConfidence.Unknown, null, ObservationConfidence.Unknown, null, ObservationConfidence.Unknown,
                 new PlayerCountObservation(null, 12, ObservationConfidence.Unknown, "Desconhecido")),
             port => connectionDiagnostics.GetLocalConnection(port),
-            id => passwordFlags.GetValueOrDefault(id));
+            id => passwordFlags.GetValueOrDefault(id),
+            id => customOptionsLookupMap.GetValueOrDefault(id));
 
         panel.Selected = panel.VisibleInstances.FirstOrDefault(e => e.Data.Id == selected) ?? panel.VisibleInstances.FirstOrDefault();
 
@@ -467,11 +757,50 @@ public partial class MainWindow
             await Task.Run(() => observation.SampleActiveInstancesAndManager(ids));
         }
         if (automationScheduler is not null)
-            await automationScheduler.NotifyTimeOrSystemResumeAsync();
+        {
+            if (!automationScheduler.IsInitialized)
+                await automationScheduler.InitializeAsync();
+            else
+                await automationScheduler.NotifyTimeOrSystemResumeAsync();
+        }
+        _ = RefreshPersistedActivityFeedAsync();
+        _ = RefreshWorkshopArtworkListAsync();
+
+        if (!firstRunChecked)
+        {
+            firstRunChecked = true;
+            var install = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            bool baseVerified = install is not null && (await install.InspectAsync()).IsBaseVerified;
+            string profileDir = AppMetadata.GetProfileDirectory();
+            if (AppMetadata.ShouldShowFirstRun(profileDir, entries.Length, baseVerified))
+            {
+                var wizard = new FirstRunWindow { Owner = this };
+                wizard.ShowDialog();
+                AppMetadata.MarkFirstRunCompleted(profileDir);
+                switch (wizard.SelectedAction)
+                {
+                    case FirstRunAction.ConfigureNewBase:
+                    case FirstRunAction.SelectExistingBase:
+                        OpenInstallation(this, new RoutedEventArgs());
+                        break;
+                    case FirstRunAction.CreateInstance:
+                        CreateInstance(this, new RoutedEventArgs());
+                        break;
+                    case FirstRunAction.ExploreDemo:
+                        UseDemo(this, new RoutedEventArgs());
+                        break;
+                }
+            }
+        }
     }
 
     private async void OpenProfile(object sender, RoutedEventArgs e) =>
-        await RunProfile(async () => { snapshot = await store.ReadAsync(); ShowProfile(); });
+        await RunProfile(async () =>
+        {
+            snapshot = await store.ReadAsync();
+            ShowProfile();
+            panel.AddActivity("Perfil V2 carregado.");
+        });
 
     private async Task SaveDocument(JsonObject document)
     {
@@ -514,9 +843,15 @@ public partial class MainWindow
 
     private async void EditInstance(object sender, RoutedEventArgs e)
     {
-        if (!RequireProfile() || panel.Selected is null) return;
-        string id = panel.Selected.Data.Id;
-        var entry = ProfileStore.Entries(snapshot!).OfType<JsonObject>().Single(x => x["id"]!.GetValue<string>() == id);
+        if (panel.Selected is null) return;
+        await EditInstanceByIdAsync(panel.Selected.Data.Id);
+    }
+
+    private async Task EditInstanceByIdAsync(string id)
+    {
+        if (!RequireProfile()) return;
+        var entry = ProfileStore.Entries(snapshot!).OfType<JsonObject>().FirstOrDefault(x => x["id"]?.GetValue<string>() == id);
+        if (entry is null) return;
         await EditDraft((JsonObject)entry.DeepClone(), id);
     }
 
@@ -598,8 +933,13 @@ public partial class MainWindow
 
     private async void ArchiveInstance(object sender, RoutedEventArgs e)
     {
-        if (!RequireProfile() || panel.Selected is null) return;
-        string id = panel.Selected.Data.Id;
+        if (panel.Selected is null) return;
+        await ArchiveInstanceByIdAsync(panel.Selected.Data.Id);
+    }
+
+    private async Task ArchiveInstanceByIdAsync(string id)
+    {
+        if (!RequireProfile()) return;
         if (lifecycle is not null)
         {
             var state = lifecycle.GetSnapshot(id).State;
@@ -618,6 +958,7 @@ public partial class MainWindow
         }
         if (MessageBox.Show(this, "Arquivar esta instância? A configuração será conservada.", "Arquivar", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         await ChangeArchive(id, true);
+        panel.AddActivity($"Instância arquivada: {id}.", "Perfil");
     }
 
     private async Task ChangeArchive(string id, bool archived) => await RunProfile(async () =>
@@ -646,31 +987,48 @@ public partial class MainWindow
         await RunProfile(async () => { snapshot = await Task.Run(store.RecoverAsync); ShowProfile(); });
     }
 
-    private InstanceLaunchProfile? GetSelectedLaunchProfile()
+    private InstanceLaunchProfile? GetLaunchProfileById(string id)
     {
-        if (!RequireProfile() || panel.Selected is null || snapshot is null) return null;
-        string id = panel.Selected.Data.Id;
+        if (!RequireProfile() || snapshot is null) return null;
         var entry = ProfileStore.Entries(snapshot).OfType<JsonObject>().FirstOrDefault(x => x["id"]?.GetValue<string>() == id);
         return entry is null ? null : ServerConfigGenerator.ExtractLaunchProfile(entry);
     }
 
     private async void StartSelectedInstance(object sender, RoutedEventArgs e)
     {
+        if (panel.Selected is null) return;
+        await StartInstanceByIdAsync(panel.Selected.Data.Id);
+    }
+
+    private async Task StartInstanceByIdAsync(string id)
+    {
         if (lifecycle is null) return;
-        var profile = GetSelectedLaunchProfile();
+        var profile = GetLaunchProfileById(id);
         if (profile is null) return;
-        try { await lifecycle.StartAsync(profile); }
+        try
+        {
+            await lifecycle.StartAsync(profile);
+            panel.AddActivity($"Arranque pedido: {profile.Instance.Name}.", "Ciclo de vida", profile.Instance.Id);
+        }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         { MessageBox.Show(this, ex.Message, "Não foi possível iniciar", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 
     private async void StopSelectedInstance(object sender, RoutedEventArgs e)
     {
-        if (lifecycle is null || !RequireProfile() || panel.Selected is null) return;
+        if (panel.Selected is null) return;
+        await StopInstanceByIdAsync(panel.Selected.Data.Id);
+    }
+
+    private async Task StopInstanceByIdAsync(string id)
+    {
+        if (lifecycle is null || !RequireProfile()) return;
+        string name = panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.Data.Name ?? id;
         try
         {
-            autoRecovery?.MarkIntentionalStop(panel.Selected.Data.Id);
-            await lifecycle.StopAsync(panel.Selected.Data.Id);
+            autoRecovery?.MarkIntentionalStop(id);
+            await lifecycle.StopAsync(id);
+            panel.AddActivity($"Paragem pedida: {name}.", "Ciclo de vida", id);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         { MessageBox.Show(this, ex.Message, "Não foi possível parar", MessageBoxButton.OK, MessageBoxImage.Warning); }
@@ -678,13 +1036,20 @@ public partial class MainWindow
 
     private async void RestartSelectedInstance(object sender, RoutedEventArgs e)
     {
+        if (panel.Selected is null) return;
+        await RestartInstanceByIdAsync(panel.Selected.Data.Id);
+    }
+
+    private async Task RestartInstanceByIdAsync(string id)
+    {
         if (lifecycle is null) return;
-        var profile = GetSelectedLaunchProfile();
+        var profile = GetLaunchProfileById(id);
         if (profile is null) return;
         try
         {
             autoRecovery?.MarkIntentionalStop(profile.Instance.Id);
             await lifecycle.RestartAsync(profile);
+            panel.AddActivity($"Reinício pedido: {profile.Instance.Name}.", "Ciclo de vida", profile.Instance.Id);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         { MessageBox.Show(this, ex.Message, "Não foi possível reiniciar", MessageBoxButton.OK, MessageBoxImage.Warning); }
@@ -693,10 +1058,140 @@ public partial class MainWindow
     private void CopyLocalConnection(object sender, RoutedEventArgs e)
     {
         if (panel.Selected is null) return;
-        var info = connectionDiagnostics.GetLocalConnection(panel.Selected.Data.Port);
-        panel.Selected.ApplyLocalConnection(info);
+        CopyLocalConnectionFor(panel.Selected);
+    }
+
+    private void CopyLocalConnectionFor(InstanceViewModel target)
+    {
+        var info = connectionDiagnostics.GetLocalConnection(target.Data.Port);
+        target.ApplyLocalConnection(info);
         Clipboard.SetText(info.ConsoleCommand);
         panel.ClipboardNotice = $"Ligação local copiada: {info.ConsoleCommand}";
+        panel.AddActivity($"Ligação local copiada ({target.Data.Name}).", "Ligação", target.Data.Id);
+    }
+
+    private async Task RefreshSelectedInstanceContextAsync()
+    {
+        var sel = panel.Selected;
+        if (sel is null || windowLifetimeCts.IsCancellationRequested) return;
+
+        var alerts = new List<string>();
+        if (sel.HasSlotMismatch || !string.IsNullOrWhiteSpace(sel.RuntimeAlertText))
+            alerts.Add(sel.RuntimeAlertText);
+        if (sel.IsReconciledWithoutStdio)
+            alerts.Add("Reconciliado após reabertura: registos stdout/stderr anteriores indisponíveis.");
+        if (!string.IsNullOrWhiteSpace(sel.StateMessage) && sel.IsAttentionState)
+            alerts.Add(sel.StateMessage);
+        panel.SelectedInstanceAlertsText = alerts.Count > 0
+            ? string.Join(Environment.NewLine, alerts)
+            : "Sem alertas ativos para esta instância.";
+
+        if (automationScheduler is not null)
+        {
+            try
+            {
+                var nextTask = automationScheduler.GetTasksSnapshot()
+                    .Where(t => t.IsEnabled && t.NextRunUtc.HasValue &&
+                        (t.TargetScope == AutomationTargetScope.SharedBase ||
+                         t.TargetInstanceIds.Contains(sel.Data.Id, StringComparer.Ordinal)))
+                    .OrderBy(t => t.NextRunUtc!.Value)
+                    .FirstOrDefault();
+
+                panel.SelectedNextAutomationText = nextTask is null
+                    ? "Nenhuma tarefa agendada"
+                    : $"{nextTask.Name} · {nextTask.NextRunUtc!.Value.ToLocalTime():dd/MM HH:mm}";
+            }
+            catch
+            {
+                panel.SelectedNextAutomationText = "Estado de agendamento indisponível";
+            }
+        }
+
+        try
+        {
+            var backups = await backupMetadataStore.LoadIndexAsync(windowLifetimeCts.Token);
+            var latestBackup = backups
+                .Where(b => b.Mode == BackupMode.Full || b.InstanceIds.Contains(sel.Data.Id, StringComparer.Ordinal))
+                .OrderByDescending(b => b.CreatedAtUtc)
+                .FirstOrDefault();
+
+            panel.SelectedLastBackupText = latestBackup is null
+                ? "Nenhum backup aplicável registado"
+                : $"{latestBackup.Name} ({latestBackup.CreatedAtUtc.ToLocalTime():dd/MM HH:mm})";
+        }
+        catch
+        {
+            panel.SelectedLastBackupText = "Indisponível";
+        }
+
+        try
+        {
+            var install = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            if (install is null)
+            {
+                panel.FrameworksSummaryText = "Base CS2 não configurada";
+                return;
+            }
+            var fw = await new FrameworkManagerService(sharedAutomationHttp).InspectAsync(install, null, windowLifetimeCts.Token);
+            var installed = fw.Where(f => f.IsInstalled).Select(f => $"{f.DisplayName} {f.InstalledVersion ?? ""}".Trim()).ToArray();
+            panel.FrameworksSummaryText = installed.Length == 0
+                ? "Nenhum instalado na base"
+                : string.Join(" · ", installed);
+        }
+        catch
+        {
+            panel.FrameworksSummaryText = "Desconhecido";
+        }
+    }
+
+    private async Task RefreshWorkshopArtworkListAsync()
+    {
+        if (sharedWorkshopService is null || windowLifetimeCts.IsCancellationRequested) return;
+        string? root = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _)?.Root;
+        await panel.RefreshWorkshopArtworksAsync(root, sharedWorkshopService, windowLifetimeCts.Token);
+    }
+
+    private async Task RefreshPersistedActivityFeedAsync()
+    {
+        if (windowLifetimeCts.IsCancellationRequested) return;
+        var items = new List<ActivityItem>();
+
+        try
+        {
+            var backups = await backupMetadataStore.LoadHistoryAsync(windowLifetimeCts.Token);
+            foreach (var b in backups.TakeLast(4))
+                items.Add(new ActivityItem(b.FinishedUtc, "Backup", $"{b.Operation} ({b.BackupName}): {b.Status}"));
+        }
+        catch { }
+
+        if (automationScheduler is not null)
+        {
+            try
+            {
+                foreach (var a in automationScheduler.GetHistorySnapshot().TakeLast(4))
+                    items.Add(new ActivityItem(a.FinishedUtc, "Automatização", $"{a.TaskName}: {a.Message}"));
+            }
+            catch { }
+        }
+
+        try
+        {
+            var install = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            if (install is not null)
+            {
+                var installHistory = await install.HistoryAsync();
+                foreach (var ih in installHistory.TakeLast(3))
+                    items.Add(new ActivityItem(ih.Finished, "Base CS2", $"{ih.Status}: {ih.Message}"));
+
+                var extHistory = await new ExtensionHistoryStore().LoadAsync(install.Root, windowLifetimeCts.Token);
+                foreach (var eh in extHistory.TakeLast(3))
+                    items.Add(new ActivityItem(eh.TimestampUtc, "Extensões", $"{eh.Operation} {eh.Target}: {eh.Status}"));
+            }
+        }
+        catch { }
+
+        if (!windowLifetimeCts.IsCancellationRequested && items.Count > 0)
+            panel.MergePersistedActivities(items);
     }
 
     private async void CheckExternalConnection(object sender, RoutedEventArgs e)
@@ -789,16 +1284,24 @@ public partial class MainWindow
 
     private void CopyConsoleOutput(object sender, RoutedEventArgs e)
     {
-        if (panel.Selected is null || rconService is null) return;
-        string text = rconService.ExportConsoleText(panel.Selected.Data.Id, panel.ConsoleQuery);
+        if (panel.Selected is null) return;
+        string text = string.Join(Environment.NewLine, panel.FilteredConsoleLines.Select(l => l.FormattedText));
+        if (string.IsNullOrEmpty(text) && rconService is not null)
+            text = rconService.ExportConsoleText(panel.Selected.Data.Id, panel.ConsoleQuery);
         if (!string.IsNullOrEmpty(text))
+        {
             Clipboard.SetText(text);
+            panel.ClipboardNotice = $"Consola copiada ({panel.FilteredConsoleLines.Count} linha(s)).";
+        }
     }
 
     private void ClearConsoleOutput(object sender, RoutedEventArgs e)
     {
-        if (panel.Selected is null || rconService is null) return;
-        rconService.ClearConsole(panel.Selected.Data.Id);
+        if (panel.Selected is null) return;
+        rconService?.ClearConsole(panel.Selected.Data.Id);
+        observation?.GetOrCreateLogStore(panel.Selected.Data.Id).ClearDisplay();
+        RefreshSelectedLogView();
+        RefreshSelectedConsole(panel.Selected.Data.Id);
     }
 
     private async void QuickChangeMap(object sender, RoutedEventArgs e)
@@ -811,6 +1314,7 @@ public partial class MainWindow
             if (MessageBox.Show(this, $"Mudar o mapa de '{sel.Data.Name}' para '{panel.SelectedQuickMap.Trim()}'?\nOs jogadores ligados serão recarregados no novo mapa.", "Alterar mapa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
             await ExecuteRconAsync(cmd);
+            panel.AddActivity($"Mapa alterado para {panel.SelectedQuickMap.Trim()}.", "RCON", sel.Data.Id);
         }
         catch (ArgumentException ex)
         {
@@ -871,6 +1375,7 @@ public partial class MainWindow
         {
             var result = await rconService.QueryPlayersAsync(sel.Data.Id, sel.Data.Port);
             sel.ApplyPlayerQueryResult(result);
+            panel.RefreshPlayersFilter();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
@@ -891,6 +1396,7 @@ public partial class MainWindow
             await ExecuteRconAsync(cmd);
             var updated = await rconService.QueryPlayersAsync(sel.Data.Id, sel.Data.Port);
             sel.ApplyPlayerQueryResult(updated);
+            panel.RefreshPlayersFilter();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
@@ -917,6 +1423,7 @@ public partial class MainWindow
             await ExecuteRconAsync("writeid");
             var updated = await rconService.QueryPlayersAsync(sel.Data.Id, sel.Data.Port);
             sel.ApplyPlayerQueryResult(updated);
+            panel.RefreshPlayersFilter();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentOutOfRangeException)
         {

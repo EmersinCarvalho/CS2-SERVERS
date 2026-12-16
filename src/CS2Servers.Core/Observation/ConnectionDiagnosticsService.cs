@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
@@ -38,6 +39,13 @@ public sealed partial class ConnectionDiagnosticsService
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromMilliseconds(3500);
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = RequestTimeout
+    };
 
     [GeneratedRegex(@"^location:\s*(.+)$", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex UpnpLocationRegex();
@@ -201,12 +209,11 @@ public sealed partial class ConnectionDiagnosticsService
 
     private static async Task<string?> FetchPublicIpAsync(CancellationToken token)
     {
-        using var http = new HttpClient { Timeout = RequestTimeout };
         foreach (string url in new[] { "https://api.ipify.org?format=json", "https://ifconfig.me/ip", "https://ipinfo.io/ip" })
         {
             try
             {
-                string body = (await http.GetStringAsync(url, token)).Trim();
+                string body = (await SharedHttp.GetStringAsync(url, token)).Trim();
                 if (body.StartsWith('{'))
                 {
                     using var doc = JsonDocument.Parse(body);
@@ -234,8 +241,7 @@ public sealed partial class ConnectionDiagnosticsService
             string? location = await DiscoverUpnpLocationAsync(token);
             if (string.IsNullOrWhiteSpace(location)) return null;
 
-            using var http = new HttpClient { Timeout = RequestTimeout };
-            string description = await http.GetStringAsync(location, token);
+            string description = await SharedHttp.GetStringAsync(location, token);
             string? serviceBlock = UpnpServiceBlockRegex().Matches(description)
                 .Select(m => m.Value)
                 .FirstOrDefault(s => s.Contains("WANIPConnection", StringComparison.OrdinalIgnoreCase)
@@ -259,7 +265,7 @@ public sealed partial class ConnectionDiagnosticsService
                 Content = new StringContent(soap, Encoding.UTF8, "text/xml")
             };
             req.Headers.Add("SOAPAction", $"\"{serviceType}#GetExternalIPAddress\"");
-            using var resp = await http.SendAsync(req, token);
+            using var resp = await SharedHttp.SendAsync(req, token);
             string respText = await resp.Content.ReadAsStringAsync(token);
             var ipMatch = UpnpExternalIpRegex().Match(respText);
             string? wanIp = ipMatch.Success ? ipMatch.Groups[1].Value.Trim() : null;

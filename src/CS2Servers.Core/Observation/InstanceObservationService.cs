@@ -122,13 +122,17 @@ public sealed class InstanceObservationService : IAsyncDisposable
 
     public void FlushLogNotifications(string? searchQueryForSelected = null, string? selectedInstanceId = null)
     {
+        if (!string.IsNullOrEmpty(selectedInstanceId))
+        {
+            if (logStores.TryGetValue(selectedInstanceId, out var selectedStore) && selectedStore.ConsumeChangedFlag())
+                LogBatchReady?.Invoke(selectedInstanceId, selectedStore.GetSnapshot(searchQueryForSelected));
+            return;
+        }
+
         foreach (var (id, store) in logStores)
         {
             if (store.ConsumeChangedFlag())
-            {
-                string? query = string.Equals(id, selectedInstanceId, StringComparison.Ordinal) ? searchQueryForSelected : null;
-                LogBatchReady?.Invoke(id, store.GetSnapshot(query));
-            }
+                LogBatchReady?.Invoke(id, store.GetSnapshot(null));
         }
     }
 

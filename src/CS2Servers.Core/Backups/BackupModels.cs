@@ -86,7 +86,8 @@ public sealed record BackupSettings(
     string StorageDirectory,
     BackupComponents DefaultScheduledComponents,
     BackupRetentionPolicy Retention,
-    bool AutoRecoveryPointsEnabled);
+    bool AutoRecoveryPointsEnabled,
+    long? MaxExtractedBytes = null);
 
 public sealed record BackupHistoryEntry(
     string Id,

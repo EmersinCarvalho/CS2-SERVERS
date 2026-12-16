@@ -1,18 +1,38 @@
+using System.Windows.Media;
 using CS2Servers.Core.Catalog;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
 
 namespace CS2Servers.Desktop.ViewModels;
 
-public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObject
+public sealed class InstanceViewModel : ObservableObject
 {
-    public CatalogInstance Data { get; } = instance;
+    public const int MaxResourceHistorySamples = 40;
+
+    private readonly List<double> cpuHistoryBuffer = [];
+    private readonly List<double> ramHistoryBuffer = [];
+
+    public InstanceViewModel(CatalogInstance instance)
+    {
+        Data = instance;
+        playersText = $"Desconhecido (0–{instance.MaxPlayers})";
+        localConnectCommand = $"connect 127.0.0.1:{instance.Port}";
+        UpdateSafeConfigPreview(null);
+    }
+
+    public CatalogInstance Data { get; }
+
+    public override string ToString() => Data.Name;
 
     private string status = "Desconhecido";
     public string Status
     {
         get => status;
-        internal set => Set(ref status, value);
+        internal set
+        {
+            if (Set(ref status, value))
+                NotifyCardProperties();
+        }
     }
 
     private InstanceLifecycleState lifecycleState = InstanceLifecycleState.Unknown;
@@ -27,6 +47,7 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
                 Notify(nameof(CanStop));
                 Notify(nameof(CanRestart));
                 Notify(nameof(IsRconAvailable));
+                NotifyCardProperties();
             }
         }
     }
@@ -60,6 +81,13 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
 
     public string? ConfirmedMapId { get; private set; }
 
+    private ImageSource? mapArtwork;
+    public ImageSource? MapArtwork
+    {
+        get => mapArtwork;
+        internal set => Set(ref mapArtwork, value);
+    }
+
     private string rconStatusText = "Inativo";
     public string RconStatusText
     {
@@ -79,9 +107,16 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
                 Notify(nameof(CanStop));
                 Notify(nameof(CanRestart));
                 Notify(nameof(IsRconAvailable));
+                NotifyCardProperties();
             }
         }
     }
+
+    private TimeSpan? confirmedUptime;
+    private double? confirmedCpu;
+    private double? confirmedMemoryMb;
+    private double? confirmedWorkingSetMb;
+    private bool hasPlayerQueryResult;
 
     private string uptimeText = "Desconhecido";
     public string UptimeText
@@ -104,14 +139,16 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
         private set => Set(ref memoryText, value);
     }
 
-    private string playersText = $"Desconhecido (0–{instance.MaxPlayers})";
+    private string playersText;
     public string PlayersText
     {
         get => playersText;
         private set => Set(ref playersText, value);
     }
 
-    private string localConnectCommand = $"connect 127.0.0.1:{instance.Port}";
+    public int? ConfirmedPlayersCount { get; private set; }
+
+    private string localConnectCommand;
     public string LocalConnectCommand
     {
         get => localConnectCommand;
@@ -136,7 +173,18 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
     public IReadOnlyList<ConnectedPlayer> ConnectedPlayers
     {
         get => connectedPlayers;
-        private set => Set(ref connectedPlayers, value);
+        private set
+        {
+            if (Set(ref connectedPlayers, value))
+            {
+                Notify(nameof(ConfirmedHumanCount));
+                Notify(nameof(ConfirmedBotCount));
+                Notify(nameof(HumanPlayersCountText));
+                Notify(nameof(BotPlayersCountText));
+                Notify(nameof(HasConnectedPlayers));
+                Notify(nameof(HasNoConnectedPlayers));
+            }
+        }
     }
 
     private string playersQueryStatus = "Ainda não consultado.";
@@ -153,7 +201,50 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
         internal set => Set(ref passwordStatusText, value);
     }
 
+    private IReadOnlyList<double> cpuHistory = [];
+    public IReadOnlyList<double> CpuHistory
+    {
+        get => cpuHistory;
+        private set => Set(ref cpuHistory, value);
+    }
+
+    private IReadOnlyList<double> ramHistory = [];
+    public IReadOnlyList<double> RamHistory
+    {
+        get => ramHistory;
+        private set => Set(ref ramHistory, value);
+    }
+
+    private bool hasSlotMismatch;
+    public bool HasSlotMismatch
+    {
+        get => hasSlotMismatch;
+        private set => Set(ref hasSlotMismatch, value);
+    }
+
+    private string runtimeAlertText = "";
+    public string RuntimeAlertText
+    {
+        get => runtimeAlertText;
+        private set => Set(ref runtimeAlertText, value);
+    }
+
+    private string maskedLaunchArgumentsText = "";
+    public string MaskedLaunchArgumentsText
+    {
+        get => maskedLaunchArgumentsText;
+        private set => Set(ref maskedLaunchArgumentsText, value);
+    }
+
+    private string sanitizedCustomOptionsText = "Nenhuma opção adicional.";
+    public string SanitizedCustomOptionsText
+    {
+        get => sanitizedCustomOptionsText;
+        private set => Set(ref sanitizedCustomOptionsText, value);
+    }
+
     public string AutoStartText => Data.StartAutomatically ? "Sim" : "Não";
+    public string ConfigFileName => ServerConfigGenerator.GetConfigFileName(Data.Id);
     public string WorkshopSummary => Data.WorkshopAddonIds.Count == 0
         ? "Nenhum"
         : string.Join(", ", Data.WorkshopAddonIds);
@@ -170,6 +261,153 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
     public bool IsRconAvailable => IsProfileMode && LifecycleState is
         InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready;
 
+    public bool IsOnlineState => IsProfileMode
+        ? LifecycleState == InstanceLifecycleState.Ready
+        : string.Equals(Status, "Online", StringComparison.Ordinal);
+
+    public bool IsStartingState => IsProfileMode
+        ? LifecycleState is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Stopping
+        : string.Equals(Status, "A iniciar", StringComparison.Ordinal);
+
+    public bool IsAttentionState => IsProfileMode &&
+        LifecycleState is InstanceLifecycleState.Failed or InstanceLifecycleState.ExternalConflict;
+
+    public bool IsReconciledWithoutStdio => IsProfileMode &&
+        string.Equals(Status, "Ativo (reabertura confirmada)", StringComparison.Ordinal);
+
+    public string DisplayMapName => ConfirmedMapId ?? Data.Map;
+    public bool IsCurrentMapConfirmed => ConfirmedMapId is not null;
+
+    public string CpuCompactText
+    {
+        get
+        {
+            if (confirmedCpu is double cpu)
+                return $"{cpu:F1}%";
+            if (IsOnlineState || IsStartingState)
+                return "A medir…";
+            if (IsProfileMode || string.Equals(Status, "Offline", StringComparison.Ordinal))
+                return "Inativo";
+            return "Desconhecido";
+        }
+    }
+
+    public string MemoryCompactText
+    {
+        get
+        {
+            if (confirmedMemoryMb is double mem)
+                return $"{mem:F0} MiB";
+            if (IsOnlineState || IsStartingState)
+                return "A medir…";
+            if (IsProfileMode || string.Equals(Status, "Offline", StringComparison.Ordinal))
+                return "Inativo";
+            return "Desconhecido";
+        }
+    }
+
+    public string WorkingSetSubtitleText => confirmedWorkingSetMb is double ws
+        ? $"Working Set: {ws:F0} MiB"
+        : (IsProfileMode ? "Processo cs2.exe" : "Modo leitura");
+
+    public int? ConfirmedHumanCount => hasPlayerQueryResult ? ConnectedPlayers.Count(p => !p.IsBot) : null;
+    public int? ConfirmedBotCount => hasPlayerQueryResult ? ConnectedPlayers.Count(p => p.IsBot) : null;
+
+    public string HumanPlayersCountText => ConfirmedHumanCount.HasValue
+        ? ConfirmedHumanCount.Value.ToString()
+        : (IsRconAvailable ? "Desconhecido" : "0");
+
+    public string BotPlayersCountText => ConfirmedBotCount.HasValue
+        ? ConfirmedBotCount.Value.ToString()
+        : (IsRconAvailable ? "Desconhecido" : "0");
+
+    public bool HasConnectedPlayers => ConnectedPlayers.Count > 0;
+    public bool HasNoConnectedPlayers => ConnectedPlayers.Count == 0;
+
+    public string PlayersCompactText
+    {
+        get
+        {
+            if (IsOnlineState || IsStartingState)
+            {
+                return ConfirmedPlayersCount.HasValue
+                    ? $"{ConfirmedPlayersCount.Value} / {Data.MaxPlayers}"
+                    : $"Desconhecido / {Data.MaxPlayers}";
+            }
+
+            if (IsProfileMode || string.Equals(Status, "Offline", StringComparison.Ordinal))
+                return $"0 / {Data.MaxPlayers}";
+
+            return $"Desconhecido / {Data.MaxPlayers}";
+        }
+    }
+
+    public bool HasConfirmedOccupancy =>
+        (IsOnlineState || IsStartingState) && ConfirmedPlayersCount.HasValue && Data.MaxPlayers > 0;
+
+    public double OccupancyRatio =>
+        HasConfirmedOccupancy
+            ? Math.Clamp((double)ConfirmedPlayersCount!.Value / Data.MaxPlayers, 0.0, 1.0)
+            : 0.0;
+
+    public string UptimeCompactText
+    {
+        get
+        {
+            if (confirmedUptime is TimeSpan span)
+                return $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}";
+            if (IsOnlineState || IsStartingState)
+                return "A medir…";
+            if (IsProfileMode || string.Equals(Status, "Offline", StringComparison.Ordinal))
+                return "Inativo";
+            return "Desconhecido";
+        }
+    }
+
+    public bool ShowStartAction => CanStart;
+    public bool ShowStopAction => CanStop;
+    public bool ShowRestartAction => IsProfileMode &&
+        LifecycleState is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready;
+
+    public int StatusSortRank => IsOnlineState
+        ? 0
+        : (IsStartingState ? 1 : (IsAttentionState ? 2 : (IsProfileMode || string.Equals(Status, "Offline", StringComparison.Ordinal) ? 3 : 4)));
+
+    public int PlayersSortValue => ConfirmedPlayersCount ?? -1;
+
+    internal void UpdateSafeConfigPreview(string? customOptions)
+    {
+        var args = ServerConfigGenerator.BuildLaunchArguments(Data, "[oculto]");
+        MaskedLaunchArgumentsText = ServerConfigGenerator.MaskSensitiveArguments(args);
+
+        string safeOpts = string.IsNullOrWhiteSpace(customOptions)
+            ? "Nenhuma opção adicional."
+            : App.SanitizeDiagnosticText(customOptions.Trim());
+        SanitizedCustomOptionsText = safeOpts;
+    }
+
+    private void NotifyCardProperties()
+    {
+        Notify(nameof(IsOnlineState));
+        Notify(nameof(IsStartingState));
+        Notify(nameof(IsAttentionState));
+        Notify(nameof(IsReconciledWithoutStdio));
+        Notify(nameof(DisplayMapName));
+        Notify(nameof(IsCurrentMapConfirmed));
+        Notify(nameof(CpuCompactText));
+        Notify(nameof(MemoryCompactText));
+        Notify(nameof(WorkingSetSubtitleText));
+        Notify(nameof(HumanPlayersCountText));
+        Notify(nameof(BotPlayersCountText));
+        Notify(nameof(PlayersCompactText));
+        Notify(nameof(HasConfirmedOccupancy));
+        Notify(nameof(OccupancyRatio));
+        Notify(nameof(UptimeCompactText));
+        Notify(nameof(ShowStartAction));
+        Notify(nameof(ShowStopAction));
+        Notify(nameof(ShowRestartAction));
+    }
+
     public void ApplyLifecycleSnapshot(InstanceRuntimeSnapshot snapshot)
     {
         IsProfileMode = true;
@@ -177,16 +415,33 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
         Status = snapshot.StatusLabel;
         StateMessage = snapshot.Message;
         ProcessId = snapshot.ProcessId;
+        HasSlotMismatch = snapshot.HasSlotMismatch;
+        RuntimeAlertText = snapshot.HasSlotMismatch
+            ? $"Lotação confirmada ({snapshot.ConfirmedSlots}) difere da configuração ({Data.MaxPlayers})."
+            : (snapshot.ErrorMessage ?? "");
+
         if (!IsRconAvailable)
         {
             ConfirmedMapId = null;
+            ConfirmedPlayersCount = null;
+            confirmedUptime = null;
+            confirmedCpu = null;
+            confirmedMemoryMb = null;
+            confirmedWorkingSetMb = null;
+            hasPlayerQueryResult = false;
+            cpuHistoryBuffer.Clear();
+            ramHistoryBuffer.Clear();
+            CpuHistory = [];
+            RamHistory = [];
             ConnectedPlayers = [];
             PlayersQueryStatus = "Instância inativa — sem consulta RCON.";
         }
+        NotifyCardProperties();
     }
 
     public void ApplyPlayerQueryResult(PlayerQueryResult result)
     {
+        hasPlayerQueryResult = true;
         ConnectedPlayers = result.Players;
         PlayersQueryStatus = result.Message;
     }
@@ -198,19 +453,46 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
 
     public void ApplyObservation(InstanceObservationSnapshot obs)
     {
-        UptimeText = obs.Uptime is TimeSpan span && obs.UptimeConfidence == ObservationConfidence.Confirmed
-            ? $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00} (confirmado)"
-            : "Desconhecido";
+        if (obs.Uptime is TimeSpan span && obs.UptimeConfidence == ObservationConfidence.Confirmed)
+        {
+            confirmedUptime = span;
+            UptimeText = $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00} (confirmado)";
+        }
+        else
+        {
+            confirmedUptime = null;
+            UptimeText = "Desconhecido";
+        }
 
-        CpuText = obs.CpuPercent is double cpu && obs.CpuConfidence == ObservationConfidence.Confirmed
-            ? $"{cpu:F1}% (confirmado)"
-            : (obs.UptimeConfidence == ObservationConfidence.Confirmed ? "A medir…" : "Desconhecido");
+        if (obs.CpuPercent is double cpu && obs.CpuConfidence == ObservationConfidence.Confirmed)
+        {
+            confirmedCpu = cpu;
+            CpuText = $"{cpu:F1}% (confirmado)";
+            AppendBoundedSample(cpuHistoryBuffer, cpu);
+            CpuHistory = cpuHistoryBuffer.ToArray();
+        }
+        else
+        {
+            confirmedCpu = null;
+            CpuText = obs.UptimeConfidence == ObservationConfidence.Confirmed ? "A medir…" : "Desconhecido";
+        }
 
-        MemoryText = obs.MemoryMb is double mem && obs.MemoryConfidence == ObservationConfidence.Confirmed
-            ? (obs.WorkingSetMb is double ws
+        if (obs.MemoryMb is double mem && obs.MemoryConfidence == ObservationConfidence.Confirmed)
+        {
+            confirmedMemoryMb = mem;
+            confirmedWorkingSetMb = obs.WorkingSetMb;
+            MemoryText = obs.WorkingSetMb is double ws
                 ? $"{mem:F1} MiB priv. / {ws:F1} MiB WS (confirmado)"
-                : $"{mem:F1} MiB (confirmado)")
-            : "Desconhecido";
+                : $"{mem:F1} MiB (confirmado)";
+            AppendBoundedSample(ramHistoryBuffer, mem);
+            RamHistory = ramHistoryBuffer.ToArray();
+        }
+        else
+        {
+            confirmedMemoryMb = null;
+            confirmedWorkingSetMb = null;
+            MemoryText = "Desconhecido";
+        }
 
         ConfirmedMapId = obs.CurrentMapConfidence == ObservationConfidence.Confirmed && !string.IsNullOrWhiteSpace(obs.CurrentMap)
             ? obs.CurrentMap
@@ -223,7 +505,18 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
             ? "Desconhecido"
             : obs.RconStatusText;
 
+        ConfirmedPlayersCount = obs.Players.Confidence == ObservationConfidence.Confirmed
+            ? obs.Players.Count
+            : null;
         PlayersText = obs.Players.DisplayText;
+        NotifyCardProperties();
+    }
+
+    private static void AppendBoundedSample(List<double> buffer, double value)
+    {
+        buffer.Add(value);
+        if (buffer.Count > MaxResourceHistorySamples)
+            buffer.RemoveRange(0, buffer.Count - MaxResourceHistorySamples);
     }
 
     public void ApplyLocalConnection(LocalConnectionInfo info)
@@ -249,8 +542,14 @@ public sealed class InstanceViewModel(CatalogInstance instance) : ObservableObje
         _ => Data.GameMode
     };
 
-    internal bool Matches(string term) =>
+    public bool Matches(string term) =>
         Data.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         Data.Id.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         Data.Map.Contains(term, StringComparison.OrdinalIgnoreCase);
+
+    public bool MatchesDashboardQuery(string term) =>
+        Matches(term) ||
+        Data.Hostname.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        Data.Port.ToString().Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        (ConfirmedMapId is not null && ConfirmedMapId.Contains(term, StringComparison.OrdinalIgnoreCase));
 }

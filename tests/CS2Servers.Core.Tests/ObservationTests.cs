@@ -219,6 +219,37 @@ public sealed class ObservationTests : IDisposable
         Assert.Equal(0, store.GetPlayerObservation(10, true).Count);
     }
 
+    [Fact]
+    public async Task FlushLogNotifications_OnlyEmitsSelectedInstanceWhenSpecified()
+    {
+        var install = new Installation(Path.Combine(dir, "install"));
+        install.PrepareRoot();
+        await using var lifecycle = new InstanceLifecycleManager(() => install);
+        await using var obs = new InstanceObservationService(lifecycle, () => install.Root);
+
+        var emitted = new List<string>();
+        obs.LogBatchReady += (id, _) => emitted.Add(id);
+
+        obs.GetOrCreateLogStore("srv-a").Append("linha A1", false);
+        obs.GetOrCreateLogStore("srv-b").Append("linha B1", false);
+
+        // Selected srv-a: must emit only srv-a and avoid building snapshot for srv-b
+        obs.FlushLogNotifications(null, "srv-a");
+        Assert.Equal(["srv-a"], emitted);
+
+        // Selecting srv-b later still consumes pending change flag on srv-b
+        obs.FlushLogNotifications(null, "srv-b");
+        Assert.Equal(["srv-a", "srv-b"], emitted);
+
+        // Null selected instance preserves broadcast behavior for any pending stores
+        obs.GetOrCreateLogStore("srv-a").Append("linha A2", false);
+        obs.GetOrCreateLogStore("srv-b").Append("linha B2", false);
+        emitted.Clear();
+        obs.FlushLogNotifications(null, null);
+        Assert.Contains("srv-a", emitted);
+        Assert.Contains("srv-b", emitted);
+    }
+
     private sealed class BurstPowershellLauncher : IManagedProcessLauncher
     {
         private readonly SystemManagedProcessLauncher inner = new();

@@ -1,0 +1,222 @@
+<UserControl x:Class="CS2Servers.Desktop.Views.Cs2BaseView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:CS2Servers.Desktop.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,2,8">
+            <!-- 4 KPIs da Base CS2 -->
+            <UniformGrid x:Name="BaseKpiGrid" Columns="4" Margin="0,0,0,12">
+                <controls:KpiMetricCard x:Name="StatusKpiCard"
+                                        Title="Estado da instalação"
+                                        Value="A verificar…"
+                                        Subtitle="Raiz V2 e executáveis"
+                                        IconGlyph="&#xE9D9;"
+                                        AccentBrush="{StaticResource AccentPrimary}"
+                                        ValueAutomationId="BaseStatusKpi"
+                                        Margin="0,0,10,8"/>
+                <controls:KpiMetricCard x:Name="BuildKpiCard"
+                                        Title="Build instalada"
+                                        Value="Desconhecido"
+                                        Subtitle="Manifesto AppID 730"
+                                        IconGlyph="&#xE943;"
+                                        AccentBrush="{StaticResource StatusInfo}"
+                                        ValueAutomationId="BaseBuildKpi"
+                                        Margin="0,0,10,8"/>
+                <controls:KpiMetricCard x:Name="SizeKpiCard"
+                                        Title="Tamanho da base"
+                                        Value="Desconhecido"
+                                        Subtitle="Diretório partilhado V2"
+                                        IconGlyph="&#xEDA2;"
+                                        AccentBrush="{StaticResource TextPrimary}"
+                                        ValueAutomationId="BaseSizeKpi"
+                                        Margin="0,0,10,8"/>
+                <controls:KpiMetricCard x:Name="FreeSpaceKpiCard"
+                                        Title="Espaço disponível"
+                                        Value="Desconhecido"
+                                        Subtitle="Capacidade no disco"
+                                        IconGlyph="&#xE7F4;"
+                                        AccentBrush="{StaticResource StatusSuccess}"
+                                        ValueAutomationId="BaseFreeSpaceKpi"
+                                        Margin="0,0,0,8"/>
+            </UniformGrid>
+
+            <!-- Diretório e ações -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="Diretório da instalação V2 e SteamCMD" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                    <TextBlock Text="Selecione uma pasta vazia ou uma base marcada da V2. O SteamCMD e o AppID 730 são geridos em separado da V1 (C:\CS2Manager)."
+                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                    <TextBox x:Name="PathBox"
+                             FontFamily="Consolas" Padding="10,7" Margin="0,0,0,10"
+                             AutomationProperties.Name="Diretório da base CS2"
+                             AutomationProperties.AutomationId="InstallPathBox"/>
+
+                    <WrapPanel>
+                        <Button x:Name="ChoosePathBtn" Content="Escolher pasta" Click="ChoosePathClick"
+                                Padding="12,6" Margin="0,0,8,6"
+                                AutomationProperties.AutomationId="ChooseInstallPath"/>
+                        <Button x:Name="InspectPathBtn" Content="Verificar caminho" Click="InspectPathClick"
+                                Padding="12,6" Margin="0,0,8,6"
+                                AutomationProperties.AutomationId="InspectInstallPath"/>
+                        <Button x:Name="StartInstallBtn" Content="Instalar / atualizar e verificar" Click="StartInstallClick"
+                                Style="{StaticResource PrimaryButton}" Padding="14,6" Margin="0,0,8,6"
+                                AutomationProperties.AutomationId="StartInstall"/>
+                        <Button x:Name="CancelInstallBtn" Content="Cancelar operação" Click="CancelInstallClick"
+                                Style="{StaticResource DangerButton}" Padding="12,6" Margin="0,0,8,6" IsEnabled="False"
+                                AutomationProperties.AutomationId="CancelInstall"/>
+                        <Button x:Name="OpenFolderBtn" Content="Abrir pasta" Click="OpenFolderClick"
+                                Padding="12,6" Margin="0,0,0,6"
+                                AutomationProperties.AutomationId="OpenBaseFolderBtn"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Integridade e Componentes Instalados (2 colunas responsivas) -->
+            <UniformGrid x:Name="IntegrityComponentsGrid" Columns="2" Margin="0,0,0,12">
+                <Border Style="{StaticResource CardBorder}" Margin="0,0,10,8">
+                    <StackPanel>
+                        <TextBlock Text="Integridade da base" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,10"/>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="Marca raiz V2 (.cs2servers-v2)" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border x:Name="RootBadge" Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="RootBadgeText" Text="Desconhecido" FontSize="11.5" FontWeight="SemiBold"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="Executável dedicado (cs2.exe)" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border x:Name="ExeBadge" Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="ExeBadgeText" Text="Desconhecido" FontSize="11.5" FontWeight="SemiBold"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock Text="Manifesto AppID 730 (ACF)" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border x:Name="ManifestBadge" Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="ManifestBadgeText" Text="Desconhecido" FontSize="11.5" FontWeight="SemiBold"/>
+                            </Border>
+                        </DockPanel>
+                        <TextBlock x:Name="InstallDetailsText"
+                                   Style="{StaticResource CaptionText}"
+                                   TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="InstallDetails"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,8">
+                    <StackPanel>
+                        <TextBlock Text="Componentes instalados" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,10"/>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="SteamCMD" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border x:Name="SteamCmdBadge" Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="SteamCmdBadgeText" Text="Desconhecido" FontSize="11.5" FontWeight="SemiBold"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="Metamod:Source" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="MetamodComponentText" Text="A verificar…" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="CounterStrikeSharp" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="CssComponentText" Text="A verificar…" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel>
+                            <TextBlock Text="CS2Fixes" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                            <Border Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Right" Padding="8,2">
+                                <TextBlock x:Name="Cs2FixesComponentText" Text="A verificar…" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            </Border>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="Progresso e consola SteamCMD" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,8"/>
+                    <DockPanel Margin="0,0,0,8" LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Copiar" Click="CopyConsoleClick" Padding="10,4" Margin="0,0,6,0"
+                                    AutomationProperties.AutomationId="CopySteamConsoleBtn"/>
+                            <Button Content="Limpar" Click="ClearConsoleClick" Padding="10,4"
+                                    AutomationProperties.AutomationId="ClearSteamConsoleBtn"/>
+                        </StackPanel>
+                        <TextBlock Text="Progresso e consola SteamCMD" Style="{StaticResource SectionHeadingText}" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <TextBlock x:Name="InstallStateText"
+                               Text="Pronto."
+                               FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"
+                               TextWrapping="Wrap" Margin="0,0,0,6"
+                               AutomationProperties.AutomationId="InstallState"/>
+                    <ProgressBar x:Name="InstallProgressBar" Height="6" Minimum="0" Maximum="100" Value="0" Margin="0,0,0,10"/>
+
+                    <ListBox x:Name="SteamCmdConsoleList"
+                             Height="170"
+                             Style="{StaticResource ConsoleSurfaceListBox}"
+                             AutomationProperties.Name="Consola de saída do SteamCMD"
+                             AutomationProperties.AutomationId="SteamCmdConsoleList">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="2,1"/>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </Border>
+
+            <!-- Histórico de manutenção -->
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="Histórico de manutenção" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,8"/>
+                    <Grid>
+                        <ListBox x:Name="InstallHistoryList"
+                                 MinHeight="120" MaxHeight="220"
+                                 Background="{StaticResource BgInput}"
+                                 BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
+                                 FontFamily="Consolas" FontSize="12" Padding="4"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 VirtualizingPanel.VirtualizationMode="Recycling"
+                                 ScrollViewer.CanContentScroll="True"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="Histórico de operações SteamCMD"
+                                 AutomationProperties.AutomationId="InstallHistory">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="2,1"/>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Border IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="14,10">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource EmptyStateBorder}">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Items.Count, ElementName=InstallHistoryList}" Value="0">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="Ainda não existem operações SteamCMD registadas nesta raiz V2." Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

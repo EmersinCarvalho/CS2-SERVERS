@@ -1,7 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.ViewModels;
+using CS2Servers.Desktop.Views;
 using Microsoft.Win32;
 
 namespace CS2Servers.Desktop;
@@ -9,17 +12,40 @@ namespace CS2Servers.Desktop;
 public partial class MainWindow : Window
 {
     private readonly PanelViewModel panel = new();
+    private readonly UiPreferencesStore uiPreferencesStore = new();
+    private readonly Services.ModuleUiStateCache moduleUiStateCache = new();
+    private bool userWantsSidebarCollapsed;
+    private bool userWantsRightPanel = true;
+    private bool? sidebarOverride;
+    private bool? rightPanelOverride;
 
     public MainWindow()
     {
+        var prefs = UiPreferences.ClampToBounds(uiPreferencesStore.Load(), SystemParameters.WorkArea);
+        Width = prefs.Width;
+        Height = prefs.Height;
+        if (prefs.IsMaximized)
+            WindowState = WindowState.Maximized;
+
+        userWantsSidebarCollapsed = prefs.IsSidebarCollapsed;
+        userWantsRightPanel = prefs.IsRightPanelVisible;
+        panel.ActiveSection = prefs.ActiveSection;
+        panel.DashboardViewMode = prefs.DashboardViewMode;
+        panel.DashboardStatusFilter = prefs.DashboardStatusFilter;
+        panel.DashboardSortMode = prefs.DashboardSortMode;
+
         InitializeComponent();
         InitializeLifecycle();
         DataContext = panel;
+        ArrangePanel();
         SizeChanged += (_, _) => ArrangePanel();
+        ContentHost.SizeChanged += (_, _) => UpdateServerDetailGridHeight();
         ContentRendered += FirstRender;
         Closing += OnWindowClosing;
         Closed += (_, _) =>
         {
+            SaveUiPreferences();
+            DisposeModuleViews();
             panel.Dispose();
             DisposeLifecycle();
         };
@@ -28,6 +54,8 @@ public partial class MainWindow : Window
     private async void FirstRender(object? sender, EventArgs e)
     {
         ContentRendered -= FirstRender;
+        EnsureModuleForSection(panel.ActiveSection)?.OnNavigatedTo();
+        _ = RefreshCs2BaseSummaryAsync();
         await RunProfile(async () => { snapshot = await store.ReadAsync(); ShowProfile(); });
     }
 
@@ -35,9 +63,13 @@ public partial class MainWindow : Window
     {
         ContentRendered -= FirstRender;
         editingProfile = false;
-        AccessLabel.Text = "Só de leitura";
+        panel.AccessModeText = "Só de leitura · Demonstração";
+        panel.SystemHealthSummaryText = "Demonstração";
         InstanceTabs.SelectedIndex = 0;
         await panel.UseDemoAsync();
+        panel.AddActivity("Modo demonstração carregado.", "Sistema");
+        if (panel.ActiveSection == NavSection.Settings)
+            panel.ActiveSection = NavSection.Dashboard;
     }
 
     private async void OpenCatalog(object sender, RoutedEventArgs e)
@@ -52,9 +84,13 @@ public partial class MainWindow : Window
         {
             ContentRendered -= FirstRender;
             editingProfile = false;
-            AccessLabel.Text = "Só de leitura · importar para editar";
+            panel.AccessModeText = "Só de leitura · importar para editar";
+            panel.SystemHealthSummaryText = "Só de leitura";
             InstanceTabs.SelectedIndex = 0;
             await panel.OpenAsync(dialog.FileName);
+            panel.AddActivity($"Catálogo aberto: {System.IO.Path.GetFileName(dialog.FileName)}.", "Catálogo");
+            panel.ActiveSection = NavSection.Servers;
+            ArrangePanel();
         }
     }
 
@@ -63,18 +99,433 @@ public partial class MainWindow : Window
         new DiagnosticsWindow { Owner = this, DataContext = panel }.ShowDialog();
     }
 
+    private void NavigateToDashboard(object sender, RoutedEventArgs e) => NavigateToSection(NavSection.Dashboard);
+
+    private void NavigateToServers(object sender, RoutedEventArgs e) => NavigateToSection(NavSection.Servers);
+
+    private void NavigateToSettings(object sender, RoutedEventArgs e)
+    {
+        NavigateToSection(NavSection.Settings);
+        _ = RefreshCs2BaseSummaryAsync();
+    }
+
+    internal void NavigateToSection(NavSection target)
+    {
+        var previousSection = panel.ActiveSection;
+        var previous = GetModuleViewForSection(previousSection);
+        panel.ActiveSection = target;
+        var next = EnsureModuleForSection(target);
+        if (!ReferenceEquals(previous, next))
+        {
+            if (previous is not null)
+            {
+                previous.SaveUiState(moduleUiStateCache);
+                previous.OnNavigatedFrom();
+                if (!previous.HasActiveOperation)
+                    ReleaseModuleSection(previousSection);
+            }
+            next?.OnNavigatedTo();
+        }
+        else if (next is not null)
+        {
+            next.OnNavigatedTo();
+        }
+        ArrangePanel();
+    }
+
+    private void ReleaseModuleSection(NavSection section)
+    {
+        var view = GetModuleViewForSection(section);
+        view?.Dispose();
+        switch (section)
+        {
+            case NavSection.Cs2Base: Cs2BaseHost.Content = null; break;
+            case NavSection.MapsWorkshop: MapsWorkshopHost.Content = null; break;
+            case NavSection.Extensions: ExtensionsHost.Content = null; break;
+            case NavSection.Automations: AutomationsHost.Content = null; break;
+            case NavSection.Backups: BackupsHost.Content = null; break;
+        }
+    }
+
+    private void TryReleaseInactiveModule(NavSection section)
+    {
+        if (panel.ActiveSection == section) return;
+        var view = GetModuleViewForSection(section);
+        if (view is null || view.HasActiveOperation) return;
+        view.SaveUiState(moduleUiStateCache);
+        ReleaseModuleSection(section);
+    }
+
+    private T AttachModuleLifecycle<T>(NavSection section, T view) where T : class, IModuleView
+    {
+        view.RestoreUiState(moduleUiStateCache);
+        view.ActiveOperationCompleted += () => Dispatcher.BeginInvoke(() => TryReleaseInactiveModule(section));
+        return view;
+    }
+
+    private IEnumerable<IModuleView> EnumerateInstantiatedModuleViews()
+    {
+        if (Cs2BaseHost.Content is IModuleView b) yield return b;
+        if (MapsWorkshopHost.Content is IModuleView m) yield return m;
+        if (ExtensionsHost.Content is IModuleView ext) yield return ext;
+        if (AutomationsHost.Content is IModuleView auto) yield return auto;
+        if (BackupsHost.Content is IModuleView bk) yield return bk;
+    }
+
+    private IModuleView? GetModuleViewForSection(NavSection section) => section switch
+    {
+        NavSection.Cs2Base => Cs2BaseHost.Content as IModuleView,
+        NavSection.MapsWorkshop => MapsWorkshopHost.Content as IModuleView,
+        NavSection.Extensions => ExtensionsHost.Content as IModuleView,
+        NavSection.Automations => AutomationsHost.Content as IModuleView,
+        NavSection.Backups => BackupsHost.Content as IModuleView,
+        _ => null
+    };
+
+    private IModuleView? EnsureModuleForSection(NavSection section)
+    {
+        switch (section)
+        {
+            case NavSection.Cs2Base:
+                if (Cs2BaseHost.Content is not Cs2BaseView baseView)
+                {
+                    baseView = AttachModuleLifecycle(NavSection.Cs2Base, new Cs2BaseView(
+                        () => sharedAutomationHttp,
+                        () =>
+                        {
+                            _ = RefreshCs2BaseSummaryAsync();
+                            _ = RefreshPersistedActivityFeedAsync();
+                        }));
+                    Cs2BaseHost.Content = baseView;
+                }
+                return baseView;
+            case NavSection.MapsWorkshop:
+                if (MapsWorkshopHost.Content is not MapsWorkshopView mapsView)
+                {
+                    mapsView = AttachModuleLifecycle(NavSection.MapsWorkshop, new MapsWorkshopView(
+                        panel,
+                        () => CS2Servers.Core.Operations.Installation.TryCreate(Services.InstallationPathStore.SelectedRoot, out _),
+                        rotationStore,
+                        rconService,
+                        sharedWorkshopService!,
+                        panel.ArtworkService,
+                        SetInitialMapForInstanceAsync,
+                        GetActiveInstanceMaps,
+                        saved => lifecycle?.RefreshRotation(saved.InstanceId, saved),
+                        () => _ = RefreshWorkshopArtworkListAsync()));
+                    MapsWorkshopHost.Content = mapsView;
+                }
+                return mapsView;
+            case NavSection.Extensions:
+                if (ExtensionsHost.Content is not ExtensionsView extView)
+                {
+                    extView = AttachModuleLifecycle(NavSection.Extensions, new ExtensionsView(
+                        panel,
+                        () => CS2Servers.Core.Operations.Installation.TryCreate(Services.InstallationPathStore.SelectedRoot, out _),
+                        rconService,
+                        () => sharedAutomationHttp,
+                        () => panel.VisibleInstances.Any(v => v.IsProfileMode && v.LifecycleState is
+                            CS2Servers.Core.Operations.InstanceLifecycleState.StartRequested or
+                            CS2Servers.Core.Operations.InstanceLifecycleState.ProcessCreated or
+                            CS2Servers.Core.Operations.InstanceLifecycleState.Ready or
+                            CS2Servers.Core.Operations.InstanceLifecycleState.Stopping),
+                        async (trigger, comps) =>
+                        {
+                            if (backupService is not null)
+                                await backupService.CreateRecoveryPointAsync(trigger, comps);
+                        },
+                        () => _ = RefreshPersistedActivityFeedAsync()));
+                    ExtensionsHost.Content = extView;
+                }
+                return extView;
+            case NavSection.Automations:
+                if (AutomationsHost.Content is not AutomationsView autoView &&
+                    automationScheduler is not null && autoRecovery is not null)
+                {
+                    autoView = AttachModuleLifecycle(NavSection.Automations, new AutomationsView(
+                        automationScheduler,
+                        autoRecovery,
+                        lifecycle,
+                        () => panel.VisibleInstances
+                            .Where(v => v.IsProfileMode)
+                            .Select(v => (v.Data.Id, v.Data.Name))
+                            .ToArray(),
+                        () => editingProfile,
+                        () =>
+                        {
+                            _ = RefreshPersistedActivityFeedAsync();
+                            _ = RefreshSelectedInstanceContextAsync();
+                        }));
+                    AutomationsHost.Content = autoView;
+                }
+                return AutomationsHost.Content as IModuleView;
+            case NavSection.Backups:
+                if (BackupsHost.Content is not BackupsView bkView && backupService is not null)
+                {
+                    bkView = AttachModuleLifecycle(NavSection.Backups, new BackupsView(
+                        backupService,
+                        automationScheduler,
+                        () => panel.VisibleInstances
+                            .Where(v => v.IsProfileMode)
+                            .Select(v => (v.Data.Id, v.Data.Name))
+                            .ToArray(),
+                        () => editingProfile,
+                        async () =>
+                        {
+                            if (editingProfile)
+                            {
+                                snapshot = await store.ReadAsync();
+                                ShowProfile();
+                            }
+                        },
+                        () =>
+                        {
+                            _ = RefreshPersistedActivityFeedAsync();
+                            _ = RefreshSelectedInstanceContextAsync();
+                        }));
+                    BackupsHost.Content = bkView;
+                }
+                return BackupsHost.Content as IModuleView;
+            default:
+                return null;
+        }
+    }
+
+    private void DisposeModuleViews()
+    {
+        foreach (var view in EnumerateInstantiatedModuleViews())
+            view.Dispose();
+        Cs2BaseHost.Content = null;
+        MapsWorkshopHost.Content = null;
+        ExtensionsHost.Content = null;
+        AutomationsHost.Content = null;
+        BackupsHost.Content = null;
+    }
+
+    private void BackFromServerDetail(object sender, RoutedEventArgs e)
+    {
+        panel.ReturnFromServerDetail();
+        ArrangePanel();
+    }
+
+    private void ManageInstanceFromDashboard(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: InstanceViewModel instance })
+            OpenDetailForInstance(instance);
+    }
+
+    private void ManageSelectedFromServers(object sender, RoutedEventArgs e)
+    {
+        if (panel.Selected is not null)
+            OpenDetailForInstance(panel.Selected);
+    }
+
+    private void InstancesDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (Instances.SelectedItem is InstanceViewModel vm)
+            OpenDetailForInstance(vm);
+    }
+
+    private void OpenDetailForInstance(InstanceViewModel instance)
+    {
+        var origin = panel.ActiveSection == NavSection.ServerDetail
+            ? panel.ServerDetailReturnSection
+            : panel.ActiveSection;
+        if (origin == NavSection.Settings)
+            origin = NavSection.Servers;
+        panel.OpenServerDetail(instance, origin);
+        _ = RefreshSelectedInstanceContextAsync();
+        ArrangePanel();
+    }
+
+    private void OpenDetailMoreMenu(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.ContextMenu is not null)
+        {
+            btn.ContextMenu.DataContext = panel.Selected;
+            btn.ContextMenu.PlacementTarget = btn;
+            btn.ContextMenu.Placement = PlacementMode.Bottom;
+            btn.ContextMenu.IsOpen = true;
+        }
+    }
+
+    private void CreateInstanceFromDashboard(object sender, RoutedEventArgs e)
+    {
+        CreateInstance(sender, e);
+    }
+
+    private void SetDashboardGridView(object sender, RoutedEventArgs e) =>
+        panel.DashboardViewMode = DashboardViewMode.Grid;
+
+    private void SetDashboardListView(object sender, RoutedEventArgs e) =>
+        panel.DashboardViewMode = DashboardViewMode.List;
+
+    private void ClearDashboardFilters(object sender, RoutedEventArgs e)
+    {
+        panel.DashboardQuery = "";
+        panel.DashboardStatusFilter = DashboardStatusFilter.All;
+        panel.DashboardSortMode = DashboardSortMode.Name;
+    }
+
+    private void CardManageRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            OpenDetailForInstance(vm);
+    }
+
+    private async void CardStartRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            await StartInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void CardStopRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            await StopInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void CardRestartRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            await RestartInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void CardEditRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            await EditInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private void CardCopyConnectRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            CopyLocalConnectionFor(vm);
+    }
+
+    private void CardMapsRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            OpenMapsWorkshopFor(vm);
+    }
+
+    private async void CardArchiveRequested(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is InstanceViewModel vm)
+            await ArchiveInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void ListCardStartClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: InstanceViewModel vm })
+            await StartInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void ListCardStopClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: InstanceViewModel vm })
+            await StopInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void ListCardRestartClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: InstanceViewModel vm })
+            await RestartInstanceByIdAsync(vm.Data.Id);
+    }
+
+    private async void CheckUpdatesNowClick(object sender, RoutedEventArgs e) =>
+        await CheckUpdatesNowAsync();
+
+    private void ToggleSidebar(object sender, RoutedEventArgs e)
+    {
+        userWantsSidebarCollapsed = !panel.IsSidebarCollapsed;
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        sidebarOverride = w < 920 ? userWantsSidebarCollapsed : null;
+        ArrangePanel();
+    }
+
+    private void ToggleRightPanel(object sender, RoutedEventArgs e)
+    {
+        userWantsRightPanel = !panel.IsRightPanelVisible;
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        rightPanelOverride = w < 1100 ? userWantsRightPanel : null;
+        ArrangePanel();
+    }
+
+    private void ResetUiLayout(object sender, RoutedEventArgs e)
+    {
+        userWantsSidebarCollapsed = false;
+        userWantsRightPanel = true;
+        sidebarOverride = null;
+        rightPanelOverride = null;
+        panel.DashboardViewMode = DashboardViewMode.Grid;
+        panel.DashboardStatusFilter = DashboardStatusFilter.All;
+        panel.DashboardSortMode = DashboardSortMode.Name;
+        if (WindowState == WindowState.Maximized)
+            WindowState = WindowState.Normal;
+        var clamped = UiPreferences.ClampToBounds(
+            UiPreferences.Default with { ActiveSection = panel.ActiveSection },
+            SystemParameters.WorkArea);
+        Width = clamped.Width;
+        Height = clamped.Height;
+        ArrangePanel();
+        panel.AddActivity("Layout da interface reposto para os valores predefinidos.", "Interface");
+    }
+
+    private void SaveUiPreferences()
+    {
+        bool maximized = WindowState == WindowState.Maximized;
+        double w = maximized && RestoreBounds.Width > 0 ? RestoreBounds.Width : (ActualWidth > 0 ? ActualWidth : Width);
+        double h = maximized && RestoreBounds.Height > 0 ? RestoreBounds.Height : (ActualHeight > 0 ? ActualHeight : Height);
+        var sectionToSave = panel.ActiveSection == NavSection.ServerDetail
+            ? panel.ServerDetailReturnSection
+            : panel.ActiveSection;
+        var prefs = UiPreferences.ClampToBounds(
+            new UiPreferences(
+                w,
+                h,
+                maximized,
+                userWantsSidebarCollapsed,
+                userWantsRightPanel,
+                sectionToSave,
+                panel.DashboardViewMode,
+                panel.DashboardStatusFilter,
+                panel.DashboardSortMode),
+            SystemParameters.WorkArea);
+        uiPreferencesStore.Save(prefs);
+    }
+
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
         if (busy) { e.Handled = true; return; }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
         {
-            Search.Focus();
-            Search.SelectAll();
+            if (panel.IsDashboardActive)
+            {
+                DashSearchBox.Focus();
+                DashSearchBox.SelectAll();
+            }
+            else if (panel.IsServerDetailActive)
+            {
+                InstanceTabs.SelectedIndex = 1;
+            }
+            else
+            {
+                if (!panel.IsServersActive)
+                {
+                    panel.ActiveSection = NavSection.Servers;
+                    ArrangePanel();
+                }
+                Search.Focus();
+                Search.SelectAll();
+            }
         }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.O)
             OpenCatalog(sender, e);
         else if (e.Key == Key.Escape && Search.IsKeyboardFocused)
             Search.Clear();
+        else if (e.Key == Key.Escape && DashSearchBox.IsKeyboardFocused)
+            DashSearchBox.Clear();
         else if (e.Key == Key.Down && Search.IsKeyboardFocused && panel.Selected is not null)
         {
             Instances.ScrollIntoView(panel.Selected);
@@ -89,34 +540,60 @@ public partial class MainWindow : Window
 
     private void ArrangePanel()
     {
-        bool stacked = ActualWidth < 880;
-        bool shortWindow = ActualHeight < 515;
-        bool compact = stacked || shortWindow;
-        Shell.Margin = compact ? new Thickness(14, 10, 14, 8) : new Thickness(28, 22, 28, 22);
-        Brand.Visibility = ActualWidth < 650 ? Visibility.Collapsed : Visibility.Visible;
-        SourceBar.Padding = compact ? new Thickness(0, 7, 0, 7) : new Thickness(0, 20, 0, 18);
-        SourceBar.Margin = new Thickness(0, 0, 0, compact ? 8 : 22);
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(w) || w <= 0) w = UiPreferences.DefaultWidth;
+        if (double.IsNaN(h) || h <= 0) h = UiPreferences.DefaultHeight;
 
-        ListWidth.Width = stacked ? new GridLength(0) : new GridLength(0.62, GridUnitType.Star);
-        ListHeight.Height = new GridLength(stacked ? 1.12 : 1, GridUnitType.Star);
-        DetailsHeight.Height = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        Grid.SetColumnSpan(Sidebar, stacked ? 2 : 1);
-        Grid.SetRow(Details, stacked ? 1 : 0);
-        Sidebar.Margin = stacked ? new Thickness(0, 0, 0, 4) : new Thickness(0, 0, 22, 0);
-        Grid.SetRow(SearchBox, stacked ? 0 : 1);
-        SearchBox.Margin = stacked ? new Thickness(165, 0, 4, 6) : new Thickness(0, 16, 4, 16);
-        SearchBox.Height = shortWindow ? 32 : 40;
-        Instances.Tag = compact ? "Compact" : null;
+        if (w >= 920) sidebarOverride = null;
+        if (w >= 1100) rightPanelOverride = null;
 
-        ConfigHeading.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        Info.Margin = compact ? new Thickness(12, 8, 12, 8) : new Thickness(24, 14, 24, 14);
-        Fields.Columns = compact ? 2 : 4;
-        Divider.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
-        BannerHeight.Height = GridLength.Auto;
-        InstanceName.FontSize = compact ? 21 : 30;
-        InstanceName.MaxWidth = Math.Max(170, ActualWidth * (stacked ? 0.5 : 0.27));
-        InstanceId.MaxWidth = InstanceName.MaxWidth;
-        InstanceId.HorizontalAlignment = HorizontalAlignment.Left;
-        InstanceId.Visibility = shortWindow ? Visibility.Collapsed : Visibility.Visible;
+        bool collapseSidebar = sidebarOverride ?? (userWantsSidebarCollapsed || w < 920);
+        bool showRight = rightPanelOverride ?? (userWantsRightPanel && w >= 1100);
+
+        panel.IsSidebarCollapsed = collapseSidebar;
+        SidebarColumn.Width = collapseSidebar ? new GridLength(64) : new GridLength(228);
+
+        panel.IsRightPanelVisible = showRight;
+        RightContextPanel.Visibility = showRight ? Visibility.Visible : Visibility.Collapsed;
+        RightPanelColumn.Width = showRight ? new GridLength(272) : new GridLength(0);
+
+        double centralWidth = Math.Max(320, w - (collapseSidebar ? 64 : 228) - (showRight ? 272 : 0));
+        bool compactCentral = centralWidth < 720 || h < 620;
+
+        TopHeaderBar.Padding = compactCentral ? new Thickness(14, 0, 14, 0) : new Thickness(20, 0, 20, 0);
+        HeaderAccessBadge.Visibility = centralWidth < 600 ? Visibility.Collapsed : Visibility.Visible;
+        HeaderSubtitle.Visibility = h < 640 || centralWidth < 580 ? Visibility.Collapsed : Visibility.Visible;
+        HeaderArchiveBtn.Visibility = centralWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
+        HeaderRestoreBtn.Visibility = centralWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
+        ContentHost.Margin = compactCentral ? new Thickness(12, 10, 12, 10) : new Thickness(18, 16, 18, 16);
+
+        DashboardKpiGrid.Columns = centralWidth < 540 ? 1 : (centralWidth < 860 ? 2 : 4);
+        panel.DashboardColumns = centralWidth >= 1220 ? 4 : (centralWidth >= 820 ? 3 : (centralWidth >= 540 ? 2 : 1));
+        DashSearchBox.Width = compactCentral ? 190 : 250;
+
+        panel.DetailKpiColumns = centralWidth < 460 ? 1 : (centralWidth < 660 ? 2 : 4);
+        panel.DetailOverviewColumns = centralWidth < 760 ? 1 : 2;
+        panel.DetailSettingsColumns = centralWidth < 760 ? 1 : 2;
+        SettingsCardsGrid.Columns = centralWidth < 760 ? 1 : 2;
+
+        SearchBox.Height = compactCentral ? 34 : 38;
+        InstanceName.FontSize = compactCentral ? 19 : 24;
+        UpdateServerDetailGridHeight();
+
+        double hostH = ContentHost.ActualHeight > 0
+            ? ContentHost.ActualHeight
+            : Math.Max(420, h - TopHeaderBar.Height - ContentHost.Margin.Top - ContentHost.Margin.Bottom - 36);
+        GetModuleViewForSection(panel.ActiveSection)?.ApplyResponsiveLayout(centralWidth, hostH);
+    }
+
+    private void UpdateServerDetailGridHeight()
+    {
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(h) || h <= 0) h = UiPreferences.DefaultHeight;
+        double hostH = ContentHost.ActualHeight > 0
+            ? ContentHost.ActualHeight
+            : Math.Max(420, h - TopHeaderBar.Height - ContentHost.Margin.Top - ContentHost.Margin.Bottom - 36);
+        ServerDetailGrid.Height = Math.Max(620, hostH);
     }
 }

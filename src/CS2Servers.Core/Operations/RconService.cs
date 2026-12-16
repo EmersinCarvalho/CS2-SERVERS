@@ -37,6 +37,9 @@ public static partial class RconCommandBuilder
     [GeneratedRegex(@"^[a-zA-Z0-9_/-]{1,128}$")]
     private static partial Regex SafeMapRegex();
 
+    [GeneratedRegex(@"^[0-9]{1,20}$")]
+    private static partial Regex SafeWorkshopIdRegex();
+
     [GeneratedRegex(@"^[a-zA-Z0-9_.-]{1,128}\.cfg$", RegexOptions.IgnoreCase)]
     private static partial Regex SafeCfgRegex();
 
@@ -46,6 +49,19 @@ public static partial class RconCommandBuilder
         if (!SafeMapRegex().IsMatch(trimmed) || trimmed.Contains("..", StringComparison.Ordinal))
             throw new ArgumentException("Nome de mapa inválido para changelevel.");
         return $"changelevel {trimmed}";
+    }
+
+    public static string BuildChangeMapOrWorkshop(string mapOrWorkshop)
+    {
+        string trimmed = (mapOrWorkshop ?? "").Trim();
+        if (trimmed.StartsWith("workshop:", StringComparison.OrdinalIgnoreCase))
+        {
+            string id = trimmed["workshop:".Length..].Trim();
+            if (!SafeWorkshopIdRegex().IsMatch(id))
+                throw new ArgumentException("ID de mapa Workshop inválido (esperado workshop:<id numérico>).");
+            return $"host_workshop_map {id}";
+        }
+        return BuildChangeLevel(trimmed);
     }
 
     public static string BuildRestartMatch() => "mp_restartgame 1";
@@ -97,6 +113,10 @@ public static partial class RconCommandBuilder
     }
 }
 
+public sealed class RconBusyException(string message) : InvalidOperationException(message);
+
+public sealed class RconStaleExecutionException(string message) : InvalidOperationException(message);
+
 public sealed class RconService : IDisposable
 {
     private sealed class InstanceConsoleSession
@@ -105,6 +125,7 @@ public sealed class RconService : IDisposable
         public readonly SemaphoreSlim Gate = new(1, 1);
         public readonly Queue<ConsoleEntry> Entries = new();
         public readonly List<string> History = new();
+        public int WaitingCount;
         public bool IsBusy;
     }
 
@@ -196,7 +217,27 @@ public sealed class RconService : IDisposable
         int expectedPort,
         string rawCommand,
         CancellationToken cancellationToken = default) =>
-        SendInternalAsync(instanceId, expectedPort, rawCommand, recordInConsole: true, cancellationToken);
+        SendInternalAsync(instanceId, expectedPort, rawCommand, recordInConsole: true, TimeSpan.Zero, 0, null, null, cancellationToken);
+
+    public Task<IReadOnlyList<string>> SendQueuedCommandAsync(
+        string instanceId,
+        int expectedPort,
+        string rawCommand,
+        TimeSpan queueWaitTimeout,
+        int maxQueuedWaiters = 8,
+        Guid? expectedRunId = null,
+        long? expectedGeneration = null,
+        CancellationToken cancellationToken = default) =>
+        SendInternalAsync(
+            instanceId,
+            expectedPort,
+            rawCommand,
+            recordInConsole: true,
+            queueWaitTimeout,
+            Math.Max(1, maxQueuedWaiters),
+            expectedRunId,
+            expectedGeneration,
+            cancellationToken);
 
     public async Task<PlayerQueryResult> QueryPlayersAsync(
         string instanceId,
@@ -206,7 +247,7 @@ public sealed class RconService : IDisposable
         // Try status_json first for richer SteamID data; fall back to status if unsupported or non-JSON.
         try
         {
-            var jsonLines = await SendInternalAsync(instanceId, expectedPort, "status_json", recordInConsole: false, cancellationToken);
+            var jsonLines = await SendInternalAsync(instanceId, expectedPort, "status_json", recordInConsole: false, TimeSpan.Zero, 0, null, null, cancellationToken);
             var parsedJson = PlayerStatusParser.Parse(jsonLines);
             if (parsedJson.IsParsed && parsedJson.Format == "status_json")
             {
@@ -225,7 +266,7 @@ public sealed class RconService : IDisposable
                 throw;
         }
 
-        var statusLines = await SendInternalAsync(instanceId, expectedPort, "status", recordInConsole: false, cancellationToken);
+        var statusLines = await SendInternalAsync(instanceId, expectedPort, "status", recordInConsole: false, TimeSpan.Zero, 0, null, null, cancellationToken);
         var parsedText = PlayerStatusParser.Parse(statusLines);
         AppendEntry(instanceId, parsedText.IsParsed ? ConsoleEntryKind.Info : ConsoleEntryKind.Error, parsedText.Message);
         return parsedText;
@@ -236,6 +277,10 @@ public sealed class RconService : IDisposable
         int expectedPort,
         string rawCommand,
         bool recordInConsole,
+        TimeSpan queueWaitTimeout,
+        int maxQueuedWaiters,
+        Guid? expectedRunId,
+        long? expectedGeneration,
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -249,9 +294,45 @@ public sealed class RconService : IDisposable
         if (ContainsBlockedCredentialMutation(normalized))
             throw new InvalidOperationException("Alterar rcon_password, sv_password ou sv_setsteamaccount diretamente pela consola não é permitido.");
 
+        if (expectedRunId.HasValue || expectedGeneration.HasValue)
+        {
+            var (_, preSnap) = ValidateTargetInstance(instanceId, expectedPort);
+            if ((expectedRunId.HasValue && preSnap.RunId != expectedRunId.Value)
+                || (expectedGeneration.HasValue && preSnap.Generation != expectedGeneration.Value))
+            {
+                throw new RconStaleExecutionException("A execução do servidor mudou antes do envio RCON; comando obsoleto cancelado.");
+            }
+        }
+
         var session = sessions.GetOrAdd(instanceId, _ => new InstanceConsoleSession());
-        if (!await session.Gate.WaitAsync(0, cancellationToken))
-            throw new InvalidOperationException("Já existe um comando RCON em execução para esta instância.");
+        if (queueWaitTimeout <= TimeSpan.Zero)
+        {
+            if (!await session.Gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Já existe um comando RCON em execução para esta instância.");
+        }
+        else
+        {
+            lock (session.Sync)
+            {
+                if (session.WaitingCount >= maxQueuedWaiters)
+                    throw new RconBusyException($"Fila de comandos RCON cheia ({maxQueuedWaiters}) para a instância '{instanceId}'.");
+                session.WaitingCount++;
+            }
+
+            bool acquired;
+            try
+            {
+                acquired = await session.Gate.WaitAsync(queueWaitTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (session.Sync)
+                    session.WaitingCount = Math.Max(0, session.WaitingCount - 1);
+            }
+
+            if (!acquired)
+                throw new RconBusyException($"Tempo limite de espera na fila RCON excedido ({queueWaitTimeout.TotalSeconds:0}s) para a instância '{instanceId}'.");
+        }
 
         try
         {
@@ -259,6 +340,11 @@ public sealed class RconService : IDisposable
             ConsoleUpdated?.Invoke(instanceId);
 
             var (installation, snapshot) = ValidateTargetInstance(instanceId, expectedPort);
+            if ((expectedRunId.HasValue && snapshot.RunId != expectedRunId.Value)
+                || (expectedGeneration.HasValue && snapshot.Generation != expectedGeneration.Value))
+            {
+                throw new RconStaleExecutionException("A execução ou Generation do servidor mudou durante a espera na fila RCON; comando obsoleto ignorado.");
+            }
             Guid? boundRunId = snapshot.RunId;
             long boundGeneration = snapshot.Generation;
             int? boundPid = snapshot.ProcessId;

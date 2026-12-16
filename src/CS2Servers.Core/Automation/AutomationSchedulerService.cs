@@ -32,8 +32,13 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
 
     private readonly SemaphoreSlim stateGate = new(1, 1);
     private readonly SemaphoreSlim maintenanceGate = new(1, 1);
+    private readonly object snapshotSync = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> instanceActionGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> runningCts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Task> runningExecutions = new(StringComparer.Ordinal);
+
+    private SemaphoreSlim GetInstanceActionGate(string instanceId) =>
+        instanceActionGates.GetOrAdd(instanceId, _ => new SemaphoreSlim(1, 1));
     private readonly List<AutomationTaskDefinition> tasks = [];
     private readonly List<AutomationHistoryEntry> history = [];
 
@@ -41,6 +46,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     private DateTimeOffset lastTickUtc;
     private bool initialized;
     private bool disposed;
+
+    public bool IsInitialized => initialized;
 
     public event Action? TasksChanged;
     public event Action? HistoryChanged;
@@ -86,24 +93,27 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        await stateGate.WaitAsync(token);
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (initialized) return;
-            var doc = await store.LoadAsync(token);
-            tasks.Clear();
-            tasks.AddRange(doc.Tasks);
-            history.Clear();
-            history.AddRange(doc.History.TakeLast(AutomationStore.MaxHistoryEntries));
-            autoRecovery.LoadPolicies(doc.RecoveryPolicies);
-
-            for (int i = 0; i < tasks.Count; i++)
+            var doc = await store.LoadAsync(token).ConfigureAwait(false);
+            lock (snapshotSync)
             {
-                if (tasks[i].IsEnabled && tasks[i].NextRunUtc is null)
-                    tasks[i] = tasks[i] with { NextRunUtc = ScheduleCalculator.ComputeNextRunUtc(tasks[i], now, timeZone) };
+                tasks.Clear();
+                tasks.AddRange(doc.Tasks);
+                history.Clear();
+                history.AddRange(doc.History.TakeLast(AutomationStore.MaxHistoryEntries));
+                autoRecovery.LoadPolicies(doc.RecoveryPolicies);
+
+                for (int i = 0; i < tasks.Count; i++)
+                {
+                    if (tasks[i].IsEnabled && tasks[i].NextRunUtc is null)
+                        tasks[i] = tasks[i] with { NextRunUtc = ScheduleCalculator.ComputeNextRunUtc(tasks[i], now, timeZone) };
+                }
             }
 
-            await PersistLockedAsync(token);
+            await PersistLockedAsync(token).ConfigureAwait(false);
             lastTickUtc = now;
             initialized = true;
         }
@@ -115,7 +125,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         TasksChanged?.Invoke();
         HistoryChanged?.Invoke();
 
-        await EvaluateDueTasksAsync(isStartupOrTimeJump: true, token);
+        if (isProfileModeActive())
+            await EvaluateDueTasksAsync(isStartupOrTimeJump: true, token).ConfigureAwait(false);
 
         if (startTimer && !disposed)
             centralTimer ??= timeProvider.CreateTimer(_ => _ = OnTimerTickAsync(), null, DefaultTickInterval, DefaultTickInterval);
@@ -123,16 +134,12 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
 
     public IReadOnlyList<AutomationTaskDefinition> GetTasksSnapshot()
     {
-        stateGate.Wait();
-        try { return tasks.ToArray(); }
-        finally { stateGate.Release(); }
+        lock (snapshotSync) return tasks.ToArray();
     }
 
     public IReadOnlyList<AutomationHistoryEntry> GetHistorySnapshot()
     {
-        stateGate.Wait();
-        try { return history.ToArray(); }
-        finally { stateGate.Release(); }
+        lock (snapshotSync) return history.ToArray();
     }
 
     public IReadOnlySet<string> GetRunningTaskIdsSnapshot() =>
@@ -153,15 +160,18 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             NextRunUtc = task.IsEnabled ? ScheduleCalculator.ComputeNextRunUtc(task, now, timeZone) : null
         };
 
-        await stateGate.WaitAsync(token);
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            int idx = tasks.FindIndex(t => t.Id == normalized.Id);
-            if (idx >= 0)
-                tasks[idx] = normalized;
-            else
-                tasks.Add(normalized);
-            await PersistLockedAsync(token);
+            lock (snapshotSync)
+            {
+                int idx = tasks.FindIndex(t => t.Id == normalized.Id);
+                if (idx >= 0)
+                    tasks[idx] = normalized;
+                else
+                    tasks.Add(normalized);
+            }
+            await PersistLockedAsync(token).ConfigureAwait(false);
         }
         finally
         {
@@ -175,9 +185,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     public async Task<AutomationTaskDefinition?> DuplicateTaskAsync(string taskId, CancellationToken token = default)
     {
         AutomationTaskDefinition? existing;
-        await stateGate.WaitAsync(token);
-        try { existing = tasks.FirstOrDefault(t => t.Id == taskId); }
-        finally { stateGate.Release(); }
+        lock (snapshotSync) existing = tasks.FirstOrDefault(t => t.Id == taskId);
 
         if (existing is null) return null;
 
@@ -191,18 +199,18 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             LastStatus = null,
             LastMessage = null
         };
-        return await UpsertTaskAsync(copy, token);
+        return await UpsertTaskAsync(copy, token).ConfigureAwait(false);
     }
 
     public async Task<bool> DeleteTaskAsync(string taskId, CancellationToken token = default)
     {
         CancelTaskExecution(taskId);
         bool removed;
-        await stateGate.WaitAsync(token);
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            removed = tasks.RemoveAll(t => t.Id == taskId) > 0;
-            if (removed) await PersistLockedAsync(token);
+            lock (snapshotSync) removed = tasks.RemoveAll(t => t.Id == taskId) > 0;
+            if (removed) await PersistLockedAsync(token).ConfigureAwait(false);
         }
         finally
         {
@@ -216,19 +224,22 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         AutomationTaskDefinition? updated = null;
-        await stateGate.WaitAsync(token);
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            int idx = tasks.FindIndex(t => t.Id == taskId);
-            if (idx < 0) return null;
-            var current = tasks[idx];
-            updated = current with
+            lock (snapshotSync)
             {
-                IsEnabled = enabled,
-                NextRunUtc = enabled ? ScheduleCalculator.ComputeNextRunUtc(current with { IsEnabled = true }, now, timeZone) : null
-            };
-            tasks[idx] = updated;
-            await PersistLockedAsync(token);
+                int idx = tasks.FindIndex(t => t.Id == taskId);
+                if (idx < 0) return null;
+                var current = tasks[idx];
+                updated = current with
+                {
+                    IsEnabled = enabled,
+                    NextRunUtc = enabled ? ScheduleCalculator.ComputeNextRunUtc(current with { IsEnabled = true }, now, timeZone) : null
+                };
+                tasks[idx] = updated;
+            }
+            await PersistLockedAsync(token).ConfigureAwait(false);
         }
         finally
         {
@@ -241,16 +252,16 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     public async Task SetRecoveryPolicyAsync(AutoRecoveryPolicy policy, CancellationToken token = default)
     {
         autoRecovery.SetPolicy(policy);
-        await stateGate.WaitAsync(token);
-        try { await PersistLockedAsync(token); }
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
+        try { await PersistLockedAsync(token).ConfigureAwait(false); }
         finally { stateGate.Release(); }
     }
 
     public async Task ResetRecoveryCircuitBreakerAsync(string instanceId, CancellationToken token = default)
     {
         autoRecovery.ResetCircuitBreaker(instanceId);
-        await stateGate.WaitAsync(token);
-        try { await PersistLockedAsync(token); }
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
+        try { await PersistLockedAsync(token).ConfigureAwait(false); }
         finally { stateGate.Release(); }
     }
 
@@ -274,14 +285,12 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         AutomationTaskDefinition? task;
-        await stateGate.WaitAsync(token);
-        try { task = tasks.FirstOrDefault(t => t.Id == taskId); }
-        finally { stateGate.Release(); }
+        lock (snapshotSync) task = tasks.FirstOrDefault(t => t.Id == taskId);
 
         if (task is null)
             throw new InvalidOperationException("Tarefa não encontrada.");
 
-        return await ExecuteTaskInternalAsync(task, isScheduledRun: false, token);
+        return await ExecuteTaskInternalAsync(task, isScheduledRun: false, token).ConfigureAwait(false);
     }
 
     public async Task EvaluateDueTasksAsync(bool isStartupOrTimeJump = false, CancellationToken token = default)
@@ -296,62 +305,65 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         List<(AutomationTaskDefinition Task, bool WasMissed)> toRun = [];
         List<(string TaskId, string Name, AutomationKind Kind, DateTimeOffset DueAt, string Target)> missedLogs = [];
 
-        await stateGate.WaitAsync(token);
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             bool modified = false;
-            for (int i = 0; i < tasks.Count; i++)
+            lock (snapshotSync)
             {
-                var task = tasks[i];
-                if (!task.IsEnabled) continue;
-
-                var eval = ScheduleCalculator.EvaluateDue(task, now, timeJumpDetected, timeZone);
-                if (eval.NextRunUtc != task.NextRunUtc)
+                for (int i = 0; i < tasks.Count; i++)
                 {
-                    tasks[i] = task with { NextRunUtc = eval.NextRunUtc };
-                    task = tasks[i];
-                    modified = true;
-                }
+                    var task = tasks[i];
+                    if (!task.IsEnabled) continue;
 
-                if (eval.ShouldRunNow)
-                {
-                    if (runningCts.ContainsKey(task.Id))
-                        continue;
-
-                    if (tasks[i].LastRunUtc is DateTimeOffset lastRun && Math.Abs((now - lastRun).TotalSeconds) < 1)
-                        continue;
-
-                    toRun.Add((task, eval.WasMissed));
-                }
-                else if (eval.WasMissed)
-                {
-                    missedLogs.Add((task.Id, task.Name, task.Kind, now, DescribeTarget(task)));
-                    tasks[i] = task with
+                    var eval = ScheduleCalculator.EvaluateDue(task, now, timeJumpDetected, timeZone);
+                    if (eval.NextRunUtc != task.NextRunUtc)
                     {
-                        LastStatus = AutomationExecutionStatus.SkippedOrDeferred,
-                        LastMessage = "Execução perdida durante indisponibilidade e ignorada conforme política."
-                    };
+                        tasks[i] = task with { NextRunUtc = eval.NextRunUtc };
+                        task = tasks[i];
+                        modified = true;
+                    }
+
+                    if (eval.ShouldRunNow)
+                    {
+                        if (runningCts.ContainsKey(task.Id))
+                            continue;
+
+                        if (tasks[i].LastRunUtc is DateTimeOffset lastRun && Math.Abs((now - lastRun).TotalSeconds) < 1)
+                            continue;
+
+                        toRun.Add((task, eval.WasMissed));
+                    }
+                    else if (eval.WasMissed)
+                    {
+                        missedLogs.Add((task.Id, task.Name, task.Kind, now, DescribeTarget(task)));
+                        tasks[i] = task with
+                        {
+                            LastStatus = AutomationExecutionStatus.SkippedOrDeferred,
+                            LastMessage = "Execução perdida durante indisponibilidade e ignorada conforme política."
+                        };
+                        modified = true;
+                    }
+                }
+
+                foreach (var m in missedLogs)
+                {
+                    AppendHistoryLocked(new AutomationHistoryEntry(
+                        Guid.NewGuid().ToString("N"),
+                        m.TaskId,
+                        m.Name,
+                        m.Kind,
+                        m.Target,
+                        m.DueAt,
+                        m.DueAt,
+                        AutomationExecutionStatus.SkippedOrDeferred,
+                        "Execução perdida durante indisponibilidade e ignorada conforme política."));
                     modified = true;
                 }
-            }
-
-            foreach (var m in missedLogs)
-            {
-                AppendHistoryLocked(new AutomationHistoryEntry(
-                    Guid.NewGuid().ToString("N"),
-                    m.TaskId,
-                    m.Name,
-                    m.Kind,
-                    m.Target,
-                    m.DueAt,
-                    m.DueAt,
-                    AutomationExecutionStatus.SkippedOrDeferred,
-                    "Execução perdida durante indisponibilidade e ignorada conforme política."));
-                modified = true;
             }
 
             if (modified)
-                await PersistLockedAsync(token);
+                await PersistLockedAsync(token).ConfigureAwait(false);
         }
         finally
         {
@@ -509,67 +521,91 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             return (AutomationExecutionStatus.SkippedOrDeferred, "Nenhuma instância válida selecionada.");
 
         int ok = 0;
+        int deferred = 0;
+        int failed = 0;
         var notes = new List<string>();
         foreach (var profile in targets)
         {
             token.ThrowIfCancellationRequested();
             string id = profile.Instance.Id;
-            var snap = lifecycle.GetSnapshot(id);
-            if (snap.State == InstanceLifecycleState.ExternalConflict)
+            var actionGate = GetInstanceActionGate(id);
+            if (!await actionGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
             {
-                notes.Add($"{id}: conflito externo (não assumido)");
+                deferred++;
+                notes.Add($"{id}: operação anterior ainda em curso (adiado)");
                 continue;
             }
 
-            switch (action)
+            try
             {
-                case ServerAction.Start:
-                    if (snap.State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated)
-                    {
-                        ok++;
-                        notes.Add($"{id}: já ativo");
-                    }
-                    else
-                    {
-                        var res = await lifecycle.StartAsync(profile, token);
-                        if (res.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                var snap = lifecycle.GetSnapshot(id);
+                if (snap.State == InstanceLifecycleState.ExternalConflict)
+                {
+                    failed++;
+                    notes.Add($"{id}: conflito externo (não assumido)");
+                    continue;
+                }
+
+                switch (action)
+                {
+                    case ServerAction.Start:
+                        if (snap.State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated)
                         {
                             ok++;
-                            notes.Add($"{id}: arrancado");
+                            notes.Add($"{id}: já ativo");
                         }
                         else
                         {
-                            notes.Add($"{id}: falha ({res.Message})");
+                            var res = await lifecycle.StartAsync(profile, token).ConfigureAwait(false);
+                            if (res.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                            {
+                                ok++;
+                                notes.Add($"{id}: arrancado");
+                            }
+                            else
+                            {
+                                failed++;
+                                notes.Add($"{id}: falha ({res.Message})");
+                            }
                         }
-                    }
-                    break;
+                        break;
 
-                case ServerAction.Stop:
-                    autoRecovery.MarkIntentionalStop(id);
-                    await lifecycle.StopAsync(id, token);
-                    ok++;
-                    notes.Add($"{id}: parado");
-                    break;
-
-                case ServerAction.Restart:
-                    autoRecovery.MarkIntentionalStop(id);
-                    var r = await lifecycle.RestartAsync(profile, token);
-                    if (r.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
-                    {
+                    case ServerAction.Stop:
+                        autoRecovery.MarkIntentionalStop(id);
+                        await lifecycle.StopAsync(id, token).ConfigureAwait(false);
                         ok++;
-                        notes.Add($"{id}: reiniciado");
-                    }
-                    else
-                    {
-                        notes.Add($"{id}: falha ({r.Message})");
-                    }
-                    break;
+                        notes.Add($"{id}: parado");
+                        break;
+
+                    case ServerAction.Restart:
+                        autoRecovery.MarkIntentionalStop(id);
+                        var r = await lifecycle.RestartAsync(profile, token).ConfigureAwait(false);
+                        if (r.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                        {
+                            ok++;
+                            notes.Add($"{id}: reiniciado");
+                        }
+                        else
+                        {
+                            failed++;
+                            notes.Add($"{id}: falha ({r.Message})");
+                        }
+                        break;
+                }
+            }
+            finally
+            {
+                actionGate.Release();
             }
         }
 
         var status = ok == targets.Count
             ? AutomationExecutionStatus.Succeeded
-            : ok > 0 ? AutomationExecutionStatus.Failed : AutomationExecutionStatus.Failed;
+            : ok == 0 && deferred > 0 && failed == 0
+                ? AutomationExecutionStatus.SkippedOrDeferred
+                : ok > 0 && failed == 0
+                    ? AutomationExecutionStatus.Succeeded
+                    : AutomationExecutionStatus.Failed;
         return (status, string.Join(" | ", notes));
     }
 
@@ -591,17 +627,28 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         {
             token.ThrowIfCancellationRequested();
             string id = profile.Instance.Id;
-            var snap = lifecycle.GetSnapshot(id);
-            if (snap.State != InstanceLifecycleState.Ready)
+            var actionGate = GetInstanceActionGate(id);
+            if (!await actionGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
             {
                 deferred++;
-                notes.Add($"{id}: estado {snap.State} (adiado)");
+                notes.Add($"{id}: operação anterior ainda em curso (adiado)");
                 continue;
             }
 
             try
             {
-                var query = await rconService.QueryPlayersAsync(id, profile.Instance.Port, token);
+                var snap = lifecycle.GetSnapshot(id);
+                if (snap.State != InstanceLifecycleState.Ready)
+                {
+                    deferred++;
+                    notes.Add($"{id}: estado {snap.State} (adiado)");
+                    continue;
+                }
+
+                Guid? initialRunId = snap.RunId;
+                long initialGeneration = snap.Generation;
+
+                var query = await rconService.QueryPlayersAsync(id, profile.Instance.Port, token).ConfigureAwait(false);
                 if (!query.IsParsed)
                 {
                     deferred++;
@@ -609,15 +656,24 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
                     continue;
                 }
 
-                if (query.Players.Count > 0)
+                int humanCount = query.Players.Count(p => !p.IsBot);
+                if (humanCount > 0)
                 {
                     deferred++;
-                    notes.Add($"{id}: {query.Players.Count} jogador(es) ligado(s) (adiado)");
+                    notes.Add($"{id}: {humanCount} jogador(es) humano(s) ligado(s) (adiado)");
+                    continue;
+                }
+
+                var recheck = lifecycle.GetSnapshot(id);
+                if (recheck.State != InstanceLifecycleState.Ready || recheck.RunId != initialRunId || recheck.Generation != initialGeneration)
+                {
+                    deferred++;
+                    notes.Add($"{id}: execução alterada durante verificação (adiado)");
                     continue;
                 }
 
                 autoRecovery.MarkIntentionalStop(id);
-                var restartedSnap = await lifecycle.RestartAsync(profile, token);
+                var restartedSnap = await lifecycle.RestartAsync(profile, token).ConfigureAwait(false);
                 if (restartedSnap.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
                 {
                     restarted++;
@@ -633,6 +689,10 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             {
                 deferred++;
                 notes.Add($"{id}: falha ao consultar jogadores ({ex.Message})");
+            }
+            finally
+            {
+                actionGate.Release();
             }
         }
 
@@ -714,11 +774,12 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
                     try
                     {
                         var players = await rconService.QueryPlayersAsync(p.Instance.Id, p.Instance.Port, token);
-                        if (!players.IsParsed || players.Players.Count > 0)
+                        int humanCount = players.Players.Count(pl => !pl.IsBot);
+                        if (!players.IsParsed || humanCount > 0)
                         {
                             string why = !players.IsParsed
                                 ? "estado de jogadores não confirmado"
-                                : $"{players.Players.Count} jogador(es) ligado(s)";
+                                : $"{humanCount} jogador(es) humano(s) ligado(s)";
                             return (AutomationExecutionStatus.SkippedOrDeferred, $"Atualização adiada: {p.Instance.Id} tem {why}.");
                         }
                     }
@@ -730,6 +791,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
                 }
             }
 
+            int warnedCount = 0;
             if (activeProfiles.Length > 0 && task.WarnBeforeRestartSeconds > 0 && rconService is not null)
             {
                 foreach (var p in activeProfiles)
@@ -738,25 +800,14 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
                     try
                     {
                         string warn = RconCommandBuilder.BuildSay($"Manutenção CS2 em {task.WarnBeforeRestartSeconds}s: servidor será reiniciado.");
-                        await rconService.SendCommandAsync(p.Instance.Id, p.Instance.Port, warn, token);
+                        await rconService.SendCommandAsync(p.Instance.Id, p.Instance.Port, warn, token).ConfigureAwait(false);
+                        warnedCount++;
                     }
                     catch (OperationCanceledException) { throw; }
                     catch { }
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(task.WarnBeforeRestartSeconds, 1, 300)), timeProvider, token);
-            }
-
-            if (backupService is not null)
-            {
-                try
-                {
-                    await backupService.CreateRecoveryPointAsync("Pré-atualização CS2", BackupComponents.DefaultFull, null, token);
-                }
-                catch (IOException ex)
-                {
-                    return (AutomationExecutionStatus.SkippedOrDeferred, $"Atualização adiada: falha ao criar ponto de recuperação pré-atualização ({ex.Message}).");
-                }
+                await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(task.WarnBeforeRestartSeconds, 1, 300)), timeProvider, token).ConfigureAwait(false);
             }
 
             var stoppedProfiles = new List<InstanceLaunchProfile>();
@@ -764,9 +815,32 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             {
                 token.ThrowIfCancellationRequested();
                 autoRecovery.MarkIntentionalStop(p.Instance.Id);
-                await lifecycle.StopAsync(p.Instance.Id, token);
+                await lifecycle.StopAsync(p.Instance.Id, token).ConfigureAwait(false);
                 stoppedProfiles.Add(p);
             }
+
+            if (backupService is not null)
+            {
+                try
+                {
+                    await backupService.CreateRecoveryPointAsync("Pré-atualização CS2", BackupComponents.DefaultFull, null, token).ConfigureAwait(false);
+                }
+                catch (IOException ex)
+                {
+                    foreach (var p in stoppedProfiles)
+                    {
+                        try { await lifecycle.StartAsync(p, CancellationToken.None).ConfigureAwait(false); }
+                        catch { }
+                    }
+                    return (AutomationExecutionStatus.SkippedOrDeferred, $"Atualização adiada: falha ao criar ponto de recuperação pré-atualização ({ex.Message}).");
+                }
+            }
+
+            string csgoDir = Path.Combine(installation.BaseDirectory, "game", "csgo");
+            string giPath = Path.Combine(csgoDir, "gameinfo.gi");
+            bool metamodInstalled = FrameworkManagerService.IsGameInfoConfigured(giPath)
+                || File.Exists(Path.Combine(csgoDir, "addons", "metamod.vdf"))
+                || File.Exists(Path.Combine(csgoDir, "addons", "metamod", "bin", "win64", "metamod.2.cs2.dll"));
 
             var installResult = await installation.InstallAsync(null, token);
             if (!string.Equals(installResult.Status, "Concluída", StringComparison.Ordinal))
@@ -775,6 +849,9 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             var postInspect = await installation.InspectAsync(token);
             if (!postInspect.IsBaseVerified)
                 return (AutomationExecutionStatus.Failed, "Atualização terminou, mas a verificação de integridade da base CS2 falhou.");
+
+            if (metamodInstalled && !FrameworkManagerService.IsGameInfoConfigured(giPath))
+                FrameworkManagerService.EnsureGameInfoConfigured(giPath);
 
             int restarted = 0;
             var restartNotes = new List<string>();
@@ -789,9 +866,15 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             }
 
             if (restartNotes.Count > 0)
-                return (AutomationExecutionStatus.Failed, $"Base CS2 atualizada (Build {postInspect.BuildId ?? "?"}), mas falha ao reiniciar instância(s): {string.Join("; ", restartNotes)}");
+                return (AutomationExecutionStatus.Failed, $"Base CS2 verificada (Build {postInspect.BuildId ?? "?"}), mas falha ao reiniciar instância(s): {string.Join("; ", restartNotes)}");
 
-            return (AutomationExecutionStatus.Succeeded, $"Base CS2 atualizada e verificada (Build {postInspect.BuildId ?? "?"}). {restarted}/{stoppedProfiles.Count} instância(s) reiniciada(s).");
+            bool sameBuild = !string.IsNullOrWhiteSpace(preInspect.BuildId)
+                && string.Equals(preInspect.BuildId, postInspect.BuildId, StringComparison.Ordinal);
+            string warnNote = warnedCount > 0 ? $" Aviso RCON enviado a {warnedCount}/{activeProfiles.Length}." : "";
+            string summary = sameBuild
+                ? $"Base CS2 verificada (sem nova build; Build {postInspect.BuildId}). {restarted}/{stoppedProfiles.Count} instância(s) reiniciada(s).{warnNote}"
+                : $"Base CS2 atualizada e verificada (Build {preInspect.BuildId ?? "?"} -> {postInspect.BuildId ?? "?"}). {restarted}/{stoppedProfiles.Count} instância(s) reiniciada(s).{warnNote}";
+            return (AutomationExecutionStatus.Succeeded, summary);
         }
         finally
         {
@@ -959,7 +1042,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         string cmd = action switch
         {
             RconAction.Say => RconCommandBuilder.BuildSay(task.Payload ?? ""),
-            RconAction.ChangeMap => RconCommandBuilder.BuildChangeLevel(task.Payload ?? ""),
+            RconAction.ChangeMap => RconCommandBuilder.BuildChangeMapOrWorkshop(task.Payload ?? ""),
             RconAction.ExecCfg => RconCommandBuilder.BuildExecCfg(task.Payload ?? ""),
             RconAction.Custom => BuildValidatedCustomRconCommand(task.Payload),
             _ => throw new ArgumentException("Ação RCON inválida.")
@@ -970,32 +1053,96 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             return (AutomationExecutionStatus.SkippedOrDeferred, "Nenhuma instância alvo encontrada.");
 
         int sent = 0;
+        int deferred = 0;
+        int failed = 0;
         var notes = new List<string>();
         foreach (var p in targets)
         {
             token.ThrowIfCancellationRequested();
-            var snap = lifecycle.GetSnapshot(p.Instance.Id);
-            if (snap.State != InstanceLifecycleState.Ready)
+            var initialSnap = lifecycle.GetSnapshot(p.Instance.Id);
+            if (initialSnap.State is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Stopping)
             {
-                notes.Add($"{p.Instance.Id}: não pronto ({snap.State})");
+                deferred++;
+                notes.Add($"{p.Instance.Id}: estado transitório ({initialSnap.State}; adiado)");
+                continue;
+            }
+            if (initialSnap.State != InstanceLifecycleState.Ready)
+            {
+                failed++;
+                notes.Add($"{p.Instance.Id}: não pronto ({initialSnap.State})");
+                continue;
+            }
+
+            Guid? initialRunId = initialSnap.RunId;
+            long initialGeneration = initialSnap.Generation;
+            var actionGate = GetInstanceActionGate(p.Instance.Id);
+            if (!await actionGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
+            {
+                deferred++;
+                notes.Add($"{p.Instance.Id}: fila de ações ocupada (adiado)");
                 continue;
             }
 
             try
             {
-                await rconService.SendCommandAsync(p.Instance.Id, p.Instance.Port, cmd, token);
+                var currentSnap = lifecycle.GetSnapshot(p.Instance.Id);
+                if (currentSnap.RunId != initialRunId || currentSnap.Generation != initialGeneration || currentSnap.State != InstanceLifecycleState.Ready)
+                {
+                    deferred++;
+                    notes.Add($"{p.Instance.Id}: instância reiniciou ou mudou de Generation (Generation {initialGeneration} -> {currentSnap.Generation}; comando obsoleto adiado)");
+                    continue;
+                }
+
+                var resp = await rconService.SendQueuedCommandAsync(
+                    p.Instance.Id,
+                    p.Instance.Port,
+                    cmd,
+                    TimeSpan.FromSeconds(10),
+                    maxQueuedWaiters: 8,
+                    expectedRunId: initialRunId,
+                    expectedGeneration: initialGeneration,
+                    cancellationToken: token).ConfigureAwait(false);
                 sent++;
-                notes.Add($"{p.Instance.Id}: enviado");
+                string? firstLine = resp.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim();
+                if (!string.IsNullOrWhiteSpace(firstLine))
+                {
+                    string safeSnippet = SanitizeMessage(firstLine);
+                    if (safeSnippet.Length > 120) safeSnippet = safeSnippet[..120] + "…";
+                    notes.Add($"{p.Instance.Id}: enviado [{safeSnippet}]");
+                }
+                else
+                {
+                    notes.Add($"{p.Instance.Id}: enviado");
+                }
             }
             catch (OperationCanceledException) { throw; }
+            catch (RconBusyException ex)
+            {
+                deferred++;
+                notes.Add($"{p.Instance.Id}: adiado ({ex.Message})");
+            }
+            catch (RconStaleExecutionException ex)
+            {
+                deferred++;
+                notes.Add($"{p.Instance.Id}: adiado ({ex.Message})");
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
+                failed++;
                 notes.Add($"{p.Instance.Id}: erro ({ex.Message})");
+            }
+            finally
+            {
+                actionGate.Release();
             }
         }
 
-        return (sent > 0 ? AutomationExecutionStatus.Succeeded : AutomationExecutionStatus.Failed,
-            $"Comando '{DescribeRconAction(action)}' -> {string.Join(" | ", notes)}");
+        var status = sent > 0
+            ? AutomationExecutionStatus.Succeeded
+            : deferred > 0 && failed == 0
+                ? AutomationExecutionStatus.SkippedOrDeferred
+                : AutomationExecutionStatus.Failed;
+        return (status, $"Comando '{DescribeRconAction(action)}' -> {string.Join(" | ", notes)}");
     }
 
     private async Task<(bool UpdateAvailable, string? LatestBuildId, string Message)> DefaultCheckCs2UpdateAsync(
@@ -1039,7 +1186,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
                 RconCommandBuilder.BuildSay(task.Payload ?? "");
                 break;
             case AutomationKind.RconChangeMap:
-                RconCommandBuilder.BuildChangeLevel(task.Payload ?? "");
+                RconCommandBuilder.BuildChangeMapOrWorkshop(task.Payload ?? "");
                 break;
             case AutomationKind.RconExecCfg:
                 RconCommandBuilder.BuildExecCfg(task.Payload ?? "");
@@ -1072,7 +1219,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         DateTimeOffset now = timeProvider.GetUtcNow();
         try
         {
-            await stateGate.WaitAsync(CancellationToken.None);
+            await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -1081,20 +1228,23 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         try
         {
             if (disposed) return;
-            int idx = tasks.FindIndex(t => t.Id == taskId);
-            if (idx >= 0)
+            lock (snapshotSync)
             {
-                var current = tasks[idx];
-                tasks[idx] = current with
+                int idx = tasks.FindIndex(t => t.Id == taskId);
+                if (idx >= 0)
                 {
-                    LastRunUtc = isScheduledRun ? entry.StartedUtc : current.LastRunUtc ?? entry.StartedUtc,
-                    NextRunUtc = current.IsEnabled ? ScheduleCalculator.ComputeNextRunUtc(current with { LastRunUtc = entry.StartedUtc }, now, timeZone) : null,
-                    LastStatus = entry.Status,
-                    LastMessage = entry.Message
-                };
+                    var current = tasks[idx];
+                    tasks[idx] = current with
+                    {
+                        LastRunUtc = isScheduledRun ? entry.StartedUtc : current.LastRunUtc ?? entry.StartedUtc,
+                        NextRunUtc = current.IsEnabled ? ScheduleCalculator.ComputeNextRunUtc(current with { LastRunUtc = entry.StartedUtc }, now, timeZone) : null,
+                        LastStatus = entry.Status,
+                        LastMessage = entry.Message
+                    };
+                }
+                AppendHistoryLocked(entry);
             }
-            AppendHistoryLocked(entry);
-            await PersistLockedAsync(CancellationToken.None);
+            await PersistLockedAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -1120,18 +1270,19 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
 
     private async Task PersistPoliciesOnlyAsync()
     {
-        await stateGate.WaitAsync(CancellationToken.None);
-        try { await PersistLockedAsync(CancellationToken.None); }
+        await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try { await PersistLockedAsync(CancellationToken.None).ConfigureAwait(false); }
         finally { stateGate.Release(); }
     }
 
     private async Task AppendRecoveryHistoryAsync(AutomationHistoryEntry entry)
     {
-        await stateGate.WaitAsync(CancellationToken.None);
+        await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            AppendHistoryLocked(entry with { Message = SanitizeMessage(entry.Message) });
-            await PersistLockedAsync(CancellationToken.None);
+            lock (snapshotSync)
+                AppendHistoryLocked(entry with { Message = SanitizeMessage(entry.Message) });
+            await PersistLockedAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -1147,8 +1298,13 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             history.RemoveRange(0, history.Count - AutomationStore.MaxHistoryEntries);
     }
 
-    private Task PersistLockedAsync(CancellationToken token) =>
-        store.SaveAsync(new AutomationStoreDocument(1, tasks.ToArray(), autoRecovery.GetPoliciesSnapshot(), history.ToArray()), token);
+    private Task PersistLockedAsync(CancellationToken token)
+    {
+        AutomationStoreDocument doc;
+        lock (snapshotSync)
+            doc = new AutomationStoreDocument(1, tasks.ToArray(), autoRecovery.GetPoliciesSnapshot(), history.ToArray());
+        return store.SaveAsync(doc, token);
+    }
 
     private string DescribeTarget(AutomationTaskDefinition task) =>
         task.TargetScope == AutomationTargetScope.SharedBase || task.TargetInstanceIds.Count == 0

@@ -102,8 +102,6 @@ Executado com 4 tarefas periódicas a cada 1 minuto (`CleanOldLogs`, `RconSayMes
 
 Resultado do soak test: `TotalHistory=32`, `Duplicates=0`, `ResidualProcs=0`, `ActiveLogExists=True`, consumo de CPU ao longo de 10 min inferior a 0,03%.
 
-## Pendências explícitas com CS2 real
+## Pendências explícitas e validação integrada com CS2 real
 
-Preservam-se em aberto todas as validações dependentes do download completo do AppID 730 e execução real do `cs2.exe`:
-- **Etapas 05–10:** descarga/verificação integral AppID 730, ciclo de vida/reconciliação com `cs2.exe` real, métricas/logs/jogadores/RCON reais, carregamento real de mapas/Workshop com jogo ativo e carregamento em runtime de Metamod/CounterStrikeSharp/plugins.
-- **Etapa 11:** execução de `CheckCs2Updates` e `UpdateCs2Base` contra o AppID 730 real instalado via SteamCMD em laboratório V2 (incluindo avisos RCON a jogadores reais, paragem coordenada e reinício após validação real do `cs2.exe`), bem como recuperação automática após crash real de `cs2.exe`.
+Os fluxos agendados, RCON real, políticas de recuperação automática com `cs2.exe` real, manutenção coordenada (`UpdateCs2Base`), limpeza de logs e soak real de `10 minutos` foram validados na [Etapa 13.6](etapa-13-validacao-integrada/13.6-automatizacoes-real.md). A concorrência RCON foi corrigida e revalidada na [Etapa 13.7](etapa-13-validacao-integrada/13.7-backups-recuperacao-real.md) e, na [Etapa 13.8](etapa-13-validacao-integrada/13.8-estabilidade-otimizacao.md), a janela `AutomationsWindow` recebeu brushes congelados, coalescência de eventos de refresh e validação contínua de `31 minutos` com `3` servidores (`42/42` execuções sem falhas nem duplicados, `AutoRecovery` em `11 s`). Permanecem apenas as limitações/pendências externas consolidadas em [limitacoes-conhecidas.md](limitacoes-conhecidas.md).

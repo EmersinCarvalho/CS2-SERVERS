@@ -75,7 +75,8 @@ Suite em [BackupTests.cs](../tests/CS2Servers.Core.Tests/BackupTests.cs) com dir
   - Tarefas de automatização importadas confirmadas desativadas (`ImportedTasksDisabled=True`).
   - `LeftoverTempDirs=0`, `LeftoverTmps=0` e zero processos residuais após conclusão.
 
-## Pendências explícitas com CS2 real
+## Estado de validação com CS2 real
 
-Preservam-se em aberto todas as validações dependentes do download completo do AppID 730 e execução real do `cs2.exe` das **Etapas 05–11** e da **Etapa 12**:
-- Criação e restauro de backup após instalação integral real do AppID 730, confirmando exclusão efetiva da base real (~70 GiB) e re-execução limpa de uma instância `cs2.exe` real previamente restaurada (com reconfiguração de credenciais no caso de importação portátil sem segredos).
+Validado integralmente com base CS2 real, SteamCMD, `Metamod:Source`, `CounterStrikeSharp`, `LabStatusPlugin`, `4` mapas Workshop e arranque simultâneo de `cs2.exe` na [Etapa 13.7](etapa-13-validacao-integrada/13.7-backups-recuperacao-real.md) (`117/117` testes aprovados após correções de streaming até `4 GiB`, scrubbing estendido portátil e preservação do backup íntegro mais recente na retenção). Na [Etapa 13.8](etapa-13-validacao-integrada/13.8-estabilidade-otimizacao.md), adicionou-se redação inline de `rcon_password`/`sv_password`/`sv_setsteamaccount` em `BackupCrypto.SanitizeLogOrHistoryForPortableExport`, brushes congelados em `BackupsWindow` e backup em vivo (`Soak138-LiveTriple`, `68 004,1 KiB`) durante `3` servidores ativos (`122/122` testes aprovados).
+
+- **Permanece pendente:** validação da portabilidade entre contas ou computadores Windows distintos ([limitacoes-conhecidas.md](limitacoes-conhecidas.md)).

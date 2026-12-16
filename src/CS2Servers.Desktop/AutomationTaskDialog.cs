@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using CS2Servers.Core.Automation;
+using CS2Servers.Desktop.Services;
 
 namespace CS2Servers.Desktop;
 
@@ -44,21 +46,40 @@ public sealed class AutomationTaskDialog : Window
 
     public AutomationTaskDefinition? Result { get; private set; }
 
+    private static Brush Res(FrameworkElement fe, string key, Brush fallback) =>
+        fe.TryFindResource(key) as Brush ?? fallback;
+
+    private static Brush Freeze(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static readonly Brush FallbackBg = Freeze(0x0B, 0x10, 0x18);
+    private static readonly Brush FallbackCard = Freeze(0x14, 0x1E, 0x2C);
+    private static readonly Brush FallbackInput = Freeze(0x0E, 0x16, 0x22);
+    private static readonly Brush FallbackBorder = Freeze(0x26, 0x33, 0x44);
+    private static readonly Brush FallbackText = Freeze(0xF1, 0xF5, 0xF9);
+
     public AutomationTaskDialog(
-        Window owner,
+        Window? owner,
         IReadOnlyList<(string Id, string Label)> instances,
         AutomationTaskDefinition? existingTask = null)
     {
         existing = existingTask;
-        Owner = owner;
+        if (owner is not null) Owner = owner;
         Title = existingTask is null ? "Nova automatização" : $"Editar automatização · {existingTask.Name}";
-        Width = 500;
-        MaxHeight = 640;
+        Width = 530;
+        MaxHeight = 660;
         SizeToContent = SizeToContent.Height;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (System.Windows.Media.Brush)FindResource("Surface");
-        Foreground = System.Windows.Media.Brushes.White;
+        WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        Background = Res(this, "BgPrimary", FallbackBg);
+        Foreground = Res(this, "TextPrimary", FallbackText);
+        FontFamily = new FontFamily("Segoe UI");
+        FontSize = 13.5;
         ResizeMode = ResizeMode.NoResize;
+        ModalWindowHelper.ApplyStandardModalBehavior(this);
 
         foreach (AutomationKind k in Enum.GetValues<AutomationKind>())
         {
@@ -89,7 +110,8 @@ public sealed class AutomationTaskDialog : Window
 
         var instBox = new Border
         {
-            BorderBrush = (System.Windows.Media.Brush)FindResource("Line"),
+            Background = Res(this, "BgInput", FallbackInput),
+            BorderBrush = Res(this, "BorderDefault", FallbackBorder),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(8),
@@ -130,31 +152,43 @@ public sealed class AutomationTaskDialog : Window
         updateOptionsPanel.Children.Add(new TextBlock { Text = "Aviso RCON antes de parar instâncias (segundos):" });
         updateOptionsPanel.Children.Add(warnSecondsBox);
 
-        var okBtn = new Button { Content = "Guardar", Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(8, 0, 0, 0) };
+        var okBtn = new Button { Content = "Guardar", Padding = new Thickness(15, 7, 15, 7), Margin = new Thickness(8, 0, 0, 0) };
+        if (TryFindResource("PrimaryButton") is Style primaryBtnStyle)
+            okBtn.Style = primaryBtnStyle;
         var cancelBtn = new Button { Content = "Cancelar", IsCancel = true, Padding = new Thickness(14, 7, 14, 7) };
         okBtn.Click += SaveClick;
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         buttons.Children.Add(cancelBtn);
         buttons.Children.Add(okBtn);
 
+        Border WrapCard(params UIElement[] children)
+        {
+            var sp = new StackPanel();
+            foreach (var c in children) sp.Children.Add(c);
+            return new Border
+            {
+                Background = Res(this, "BgCard", FallbackCard),
+                BorderBrush = Res(this, "BorderDefault", FallbackBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10),
+                Child = sp
+            };
+        }
+
         var form = new StackPanel { Margin = new Thickness(18) };
-        form.Children.Add(new TextBlock { Text = "Nome da tarefa:" });
-        form.Children.Add(nameBox);
-        form.Children.Add(new TextBlock { Text = "Tipo de automatização:" });
-        form.Children.Add(kindCombo);
-        form.Children.Add(enabledCheck);
-        form.Children.Add(new TextBlock { Text = "Alvo:" });
-        form.Children.Add(scopeCombo);
-        form.Children.Add(instancesPanel);
-        form.Children.Add(new TextBlock { Text = "Frequência:" });
-        form.Children.Add(scheduleModeCombo);
-        form.Children.Add(dailyPanel);
-        form.Children.Add(intervalPanel);
-        form.Children.Add(new TextBlock { Text = "Se o gestor estava fechado:" });
-        form.Children.Add(missedPolicyCombo);
-        form.Children.Add(payloadPanel);
-        form.Children.Add(updateOptionsPanel);
+        form.Children.Add(WrapCard(
+            new TextBlock { Text = "Nome da tarefa:" }, nameBox,
+            new TextBlock { Text = "Tipo de automatização:" }, kindCombo,
+            enabledCheck));
+        form.Children.Add(WrapCard(
+            new TextBlock { Text = "Alvo:" }, scopeCombo, instancesPanel));
+        form.Children.Add(WrapCard(
+            new TextBlock { Text = "Frequência:" }, scheduleModeCombo, dailyPanel, intervalPanel,
+            new TextBlock { Text = "Se o gestor estava fechado:" }, missedPolicyCombo));
+        form.Children.Add(WrapCard(payloadPanel, updateOptionsPanel));
         form.Children.Add(buttons);
 
         Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -229,7 +263,7 @@ public sealed class AutomationTaskDialog : Window
         {
             AutomationKind.RconCommand => "Comando RCON personalizado:",
             AutomationKind.RconSayMessage => "Mensagem say a enviar:",
-            AutomationKind.RconChangeMap => "Mapa alvo (ex. de_mirage):",
+            AutomationKind.RconChangeMap => "Mapa alvo (ex. de_mirage ou workshop:3070452391):",
             AutomationKind.RconExecCfg => "Ficheiro CFG (ex. server.cfg):",
             AutomationKind.CleanOldLogs => "Retenção de logs antigos (dias, ex. 14):",
             _ => "Parâmetro:"

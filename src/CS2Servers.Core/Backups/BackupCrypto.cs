@@ -20,8 +20,14 @@ public static partial class BackupCrypto
     private const int Iterations = 600_000;
     public const int MinPassphraseLength = 8;
 
-    [GeneratedRegex(@"^\s*(?:rcon_password|sv_password)\b.*$", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    [GeneratedRegex(@"^\s*(?:rcon_password|sv_password|sv_setsteamaccount)\b.*$", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex SensitiveCfgLineRegex();
+
+    [GeneratedRegex(@"(\+?(?:rcon_password|sv_password|sv_setsteamaccount)\s+)(?:""[^""]*""|\S+)", RegexOptions.IgnoreCase)]
+    private static partial Regex SensitiveCliArgRegex();
+
+    [GeneratedRegex(@"((?:""|\b)(?:[a-zA-Z0-9_]*(?:password|passwd|secret|token|api_?key|connectionstring|db_pass|gslt|steamaccount)[a-zA-Z0-9_]*)(?:""\s*:\s*|\s*=\s*))(""[^""\r\n]*""|[^\r\n,}\]]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex SensitiveKeyValueRegex();
 
     public static byte[] EncryptWithPassphrase(byte[] plaintext, string? passphrase)
     {
@@ -90,17 +96,78 @@ public static partial class BackupCrypto
         }
     }
 
-    public static string SanitizeCfgForPortableExport(string cfgContent) =>
-        SensitiveCfgLineRegex().Replace(
+    public static string SanitizeCfgForPortableExport(string cfgContent)
+    {
+        string cleaned = SensitiveCfgLineRegex().Replace(
             cfgContent,
             m =>
             {
                 string trimmed = m.Value.TrimStart();
                 string key = trimmed.StartsWith("rcon_password", StringComparison.OrdinalIgnoreCase)
                     ? "rcon_password"
-                    : "sv_password";
+                    : trimmed.StartsWith("sv_setsteamaccount", StringComparison.OrdinalIgnoreCase)
+                        ? "sv_setsteamaccount"
+                        : "sv_password";
                 return $"// {key} removido na exportação portátil";
             });
+        return SensitiveCliArgRegex().Replace(cleaned, "$1\"[removido]\"");
+    }
+
+    public static string SanitizePluginConfigForPortableExport(string content, string extension, out bool redacted)
+    {
+        if (string.Equals(extension, ".cfg", StringComparison.OrdinalIgnoreCase))
+        {
+            string sanitized = SanitizeCfgForPortableExport(content);
+            redacted = !string.Equals(sanitized, content, StringComparison.Ordinal);
+            return sanitized;
+        }
+
+        string updated = SensitiveKeyValueRegex().Replace(
+            content,
+            m =>
+            {
+                string prefix = m.Groups[1].Value;
+                string rawVal = m.Groups[2].Value.Trim();
+                if (rawVal is "\"\"" or "null" or "true" or "false" or "")
+                    return m.Value;
+                return rawVal.StartsWith('"')
+                    ? $"{prefix}\"\" /* removido na exportação portátil */"
+                    : $"{prefix}\"\"";
+            });
+
+        // For strict JSON files keep valid JSON without block comments if quotes matched:
+        if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+        {
+            updated = SensitiveKeyValueRegex().Replace(
+                content,
+                m =>
+                {
+                    string prefix = m.Groups[1].Value;
+                    string rawVal = m.Groups[2].Value.Trim();
+                    if (rawVal is "\"\"" or "null" or "true" or "false" or "")
+                        return m.Value;
+                    return $"{prefix}\"\"";
+                });
+        }
+
+        redacted = !string.Equals(updated, content, StringComparison.Ordinal);
+        return updated;
+    }
+
+    public static string SanitizeLogOrHistoryForPortableExport(string content)
+    {
+        string cleaned = SanitizeCfgForPortableExport(content);
+        return SensitiveKeyValueRegex().Replace(
+            cleaned,
+            m =>
+            {
+                string prefix = m.Groups[1].Value;
+                string rawVal = m.Groups[2].Value.Trim();
+                if (rawVal is "\"\"" or "null" or "")
+                    return m.Value;
+                return $"{prefix}\"[oculto]\"";
+            });
+    }
 
     public static JsonObject StripPasswordsFromInstancesDocument(
         JsonObject sourceDoc,
@@ -122,9 +189,19 @@ public static partial class BackupCrypto
                 strippedCredentials.Add($"{id}: password do servidor (sv_password)");
             }
 
+            foreach (string tokenKey in new[] { "gslt", "steamAccountToken", "rconPassword" })
+            {
+                if (cfg[tokenKey]?.GetValue<string>() is string secret && !string.IsNullOrEmpty(secret))
+                {
+                    cfg[tokenKey] = "";
+                    strippedCredentials.Add($"{id}: campo sensível ({tokenKey})");
+                }
+            }
+
             if (cfg["customOptions"]?.GetValue<string>() is string opts && !string.IsNullOrEmpty(opts))
             {
-                string cleaned = SensitiveCfgLineRegex().Replace(opts, "").Trim();
+                string cleaned = SensitiveCliArgRegex().Replace(
+                    SensitiveCfgLineRegex().Replace(opts, ""), "").Trim();
                 if (!string.Equals(cleaned, opts.Trim(), StringComparison.Ordinal))
                 {
                     cfg["customOptions"] = cleaned;

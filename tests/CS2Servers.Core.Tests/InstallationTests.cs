@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Operations;
 
 namespace CS2Servers.Core.Tests;
@@ -174,5 +176,29 @@ public sealed class InstallationTests
             Assert.Equal("Concluída", res.Status);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void SteamCmdZipExtractionRejectsPathTraversal()
+    {
+        string dest = Path.Combine(AppContext.BaseDirectory, "steam-zip-slip-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var bad = zip.CreateEntry("../outside.exe");
+                using var w = new StreamWriter(bad.Open());
+                w.Write("malicious");
+            }
+            ms.Position = 0;
+
+            Assert.Throws<InvalidDataException>(() =>
+                ArchiveSecurity.ExtractZipSafely(ms, dest, maxExtractedBytes: 64L * 1024 * 1024, maxEntries: 64));
+        }
+        finally
+        {
+            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+        }
     }
 }

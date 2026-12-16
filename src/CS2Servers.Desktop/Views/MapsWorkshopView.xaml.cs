@@ -1,149 +1,256 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media.Imaging;
+using System.Windows.Media;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Operations;
+using CS2Servers.Desktop.Navigation;
+using CS2Servers.Desktop.Services;
 using CS2Servers.Desktop.ViewModels;
 
-namespace CS2Servers.Desktop;
+namespace CS2Servers.Desktop.Views;
 
-public partial class MapsWorkshopWindow : Window
+public partial class MapsWorkshopView : UserControl, IModuleView
 {
-    private const int MaxThumbnailCache = 50;
-    private static readonly HttpClient ThumbnailHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
-    private static readonly Dictionary<string, BitmapImage> ThumbnailCache = new(StringComparer.Ordinal);
-    private static readonly Queue<string> ThumbnailOrder = new();
-    private static readonly object ThumbnailLock = new();
-
-    private readonly InstanceViewModel instance;
+    private readonly PanelViewModel panel;
     private readonly Func<Installation?> resolveInstallation;
-    private readonly MapCatalogService catalogService = new();
-    private readonly SteamWorkshopService workshopService = new(ThumbnailHttp);
     private readonly MapRotationStore rotationStore;
     private readonly RconService? rconService;
-    private readonly Func<string, Task> onSetInitialMap;
+    private readonly SteamWorkshopService workshopService;
+    private readonly MapArtworkService artworkService;
+    private readonly MapCatalogService catalogService = new();
+    private readonly Func<string, string, Task> onSetInitialMap;
     private readonly Func<IReadOnlySet<string>> getActiveInstanceMaps;
     private readonly Action<InstanceMapRotation>? onRotationUpdated;
-    private readonly Func<InstanceViewModel?> resolveLiveInstance;
-    private string configuredInitialMap;
+    private readonly Action? onWorkshopLibraryUpdated;
 
     private IReadOnlyList<Cs2MapEntry> allMaps = [];
     private Dictionary<string, WorkshopItemMetadata> workshopLibrary = new(StringComparer.Ordinal);
     private readonly ObservableCollection<string> rotationMaps = [];
+    private readonly CancellationTokenSource lifetimeCts = new();
     private CancellationTokenSource? activeWorkshopCts;
+    private string configuredInitialMap = "de_mirage";
+    private bool updatingSwitcher;
+    private bool disposed;
 
-    public sealed class MapCardItem(Cs2MapEntry entry) : ObservableObject
+    public sealed class MapCardItem(Cs2MapEntry entry, ImageSource? initialArtwork) : ObservableObject
     {
         public Cs2MapEntry Entry { get; } = entry;
-        private BitmapImage? thumbnail;
-        public BitmapImage? Thumbnail
+        private ImageSource? thumbnail = initialArtwork;
+        public ImageSource? Thumbnail
         {
             get => thumbnail;
             set => Set(ref thumbnail, value);
         }
     }
 
-    public sealed class WorkshopCardItem(WorkshopItemMetadata metadata, bool isDownloaded) : ObservableObject
+    public sealed class WorkshopCardItem(WorkshopItemMetadata metadata, bool isDownloaded, ImageSource? initialArtwork) : ObservableObject
     {
         public WorkshopItemMetadata Metadata { get; } = metadata;
         public string KindLabel => Metadata.IsCollection ? $"Coleção ({Metadata.ChildrenIds.Count} itens)" : "Mapa";
         public string AvailabilityLabel => isDownloaded ? "Instalado" : "Por transferir";
-        private BitmapImage? thumbnail;
-        public BitmapImage? Thumbnail
+        private ImageSource? thumbnail = initialArtwork;
+        public ImageSource? Thumbnail
         {
             get => thumbnail;
             set => Set(ref thumbnail, value);
         }
     }
 
-    public MapsWorkshopWindow(
-        InstanceViewModel instance,
+    public MapsWorkshopView(
+        PanelViewModel panel,
         Func<Installation?> resolveInstallation,
         MapRotationStore rotationStore,
         RconService? rconService,
-        Func<string, Task> onSetInitialMap,
+        SteamWorkshopService workshopService,
+        MapArtworkService artworkService,
+        Func<string, string, Task> onSetInitialMap,
         Func<IReadOnlySet<string>> getActiveInstanceMaps,
         Action<InstanceMapRotation>? onRotationUpdated = null,
-        Func<InstanceViewModel?>? resolveLiveInstance = null)
+        Action? onWorkshopLibraryUpdated = null)
     {
         InitializeComponent();
-        this.instance = instance;
+        this.panel = panel;
         this.resolveInstallation = resolveInstallation;
         this.rotationStore = rotationStore;
         this.rconService = rconService;
+        this.workshopService = workshopService;
+        this.artworkService = artworkService;
         this.onSetInitialMap = onSetInitialMap;
         this.getActiveInstanceMaps = getActiveInstanceMaps;
         this.onRotationUpdated = onRotationUpdated;
-        this.resolveLiveInstance = resolveLiveInstance ?? (() => this.instance);
-        this.configuredInitialMap = instance.Data.Map;
+        this.onWorkshopLibraryUpdated = onWorkshopLibraryUpdated;
 
-        HeaderInstanceText.Text = $"Mapas e Workshop · {instance.Data.Name} ({instance.Data.Id})";
         RotationMapsList.ItemsSource = rotationMaps;
-        Loaded += async (_, _) => await RefreshAllAsync();
-        Closing += (_, args) =>
-        {
-            if (activeWorkshopCts is not null)
-            {
-                activeWorkshopCts.Cancel();
-                args.Cancel = true;
-                WorkshopStatusText.Text = "A cancelar transferência Workshop. Aguarde…";
-            }
-        };
-        Closed += (_, _) =>
-        {
-            InstalledMapsList.ItemsSource = null;
-            WorkshopItemsList.ItemsSource = null;
-            RotationMapsList.ItemsSource = null;
-            allMaps = [];
-            workshopLibrary.Clear();
-            rotationMaps.Clear();
-        };
     }
 
-    private async Task RefreshAllAsync()
+    public bool HasActiveOperation => activeWorkshopCts is not null;
+    public string ActiveOperationDescription => "Transferência Steam Workshop em curso";
+    public event Action? ActiveOperationCompleted;
+
+    public void SaveUiState(ModuleUiStateCache cache)
     {
-        var installation = resolveInstallation();
-        if (installation is not null)
-            workshopLibrary = await workshopService.LoadLibraryAsync(installation.Root);
+        cache.Save(NavSection.MapsWorkshop, new ModuleUiState(
+            SelectedTabIndex: MapsTabs.SelectedIndex,
+            SearchQuery: MapSearchBox.Text,
+            FilterIndex: OriginFilterBox.SelectedIndex,
+            SortIndex: MapSortBox.SelectedIndex,
+            SelectedInstanceId: CurrentInstance?.Data.Id));
+    }
+
+    public void RestoreUiState(ModuleUiStateCache cache)
+    {
+        var st = cache.TryGet(NavSection.MapsWorkshop);
+        if (st is null) return;
+        MapsTabs.SelectedIndex = Math.Clamp(st.SelectedTabIndex, 0, Math.Max(0, MapsTabs.Items.Count - 1));
+        MapSearchBox.Text = st.SearchQuery;
+        if (st.FilterIndex >= 0 && st.FilterIndex < OriginFilterBox.Items.Count)
+            OriginFilterBox.SelectedIndex = st.FilterIndex;
+        if (st.SortIndex >= 0 && st.SortIndex < MapSortBox.Items.Count)
+            MapSortBox.SelectedIndex = st.SortIndex;
+        if (!string.IsNullOrEmpty(st.SelectedInstanceId))
+        {
+            var match = panel.AllInstances.FirstOrDefault(i => i.Data.Id == st.SelectedInstanceId);
+            if (match is not null)
+            {
+                updatingSwitcher = true;
+                SyncInstanceSwitcher();
+                InstanceSwitcher.SelectedItem = match;
+                updatingSwitcher = false;
+            }
+        }
+    }
+
+    public void OnNavigatedTo()
+    {
+        if (disposed) return;
+        SyncInstanceSwitcher();
+        _ = RefreshAllAsync();
+    }
+
+    public void OnNavigatedFrom()
+    {
+        // Mantém transferências Workshop ativas em segundo plano ao trocar de secção.
+    }
+
+    public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
+    {
+        MapsRootGrid.Height = Math.Max(560, centralHeight);
+    }
+
+    public void CancelActiveOperation()
+    {
+        activeWorkshopCts?.Cancel();
+    }
+
+    private InstanceViewModel? CurrentInstance =>
+        (InstanceSwitcher.SelectedItem as InstanceViewModel)
+        ?? panel.Selected
+        ?? panel.AllInstances.FirstOrDefault();
+
+    private void SyncInstanceSwitcher()
+    {
+        updatingSwitcher = true;
+        try
+        {
+            InstanceSwitcher.ItemsSource = panel.AllInstances;
+            var target = panel.Selected ?? panel.AllInstances.FirstOrDefault();
+            InstanceSwitcher.SelectedItem = target;
+            configuredInitialMap = target?.Data.Map ?? "de_mirage";
+        }
+        finally
+        {
+            updatingSwitcher = false;
+        }
+    }
+
+    private async void OnInstanceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (updatingSwitcher || disposed) return;
+        if (InstanceSwitcher.SelectedItem is InstanceViewModel vm)
+        {
+            panel.Selected = vm;
+            configuredInitialMap = vm.Data.Map;
+            UpdateInstanceHeaderAndMode();
+            await LoadRotationAsync();
+            await RefreshCurrentServerMapAsync();
+        }
+    }
+
+    private void UpdateInstanceHeaderAndMode()
+    {
+        var current = CurrentInstance;
+        if (current is null)
+        {
+            HeaderInstanceText.Text = "Catálogo de mapas · Sem instâncias configuradas";
+            MapsModeBanner.Visibility = Visibility.Visible;
+            MapsModeBannerText.Text = "Sem instância disponível. Crie ou carregue uma instância no Perfil V2 para configurar mapa inicial, RCON e rotações.";
+            return;
+        }
+
+        HeaderInstanceText.Text = $"Mapas e Workshop · {current.Data.Name} ({current.Data.Id})";
+        if (!current.IsProfileMode)
+        {
+            MapsModeBanner.Visibility = Visibility.Visible;
+            MapsModeBannerText.Text = "Modo só de leitura / demonstração ativo: é possível consultar o catálogo local, mas alterações persistentes e RCON requerem o Perfil V2.";
+        }
         else
-            workshopLibrary = new(StringComparer.Ordinal);
+        {
+            MapsModeBanner.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    public async Task RefreshAllAsync()
+    {
+        if (disposed || lifetimeCts.IsCancellationRequested) return;
+        UpdateInstanceHeaderAndMode();
+
+        var installation = resolveInstallation();
+        workshopLibrary = installation is not null
+            ? await workshopService.LoadLibraryAsync(installation.Root, lifetimeCts.Token)
+            : new Dictionary<string, WorkshopItemMetadata>(StringComparer.Ordinal);
+        if (disposed || lifetimeCts.IsCancellationRequested) return;
 
         var downloads = workshopService.GetActiveDownloadsSnapshot();
-        allMaps = await Task.Run(() => catalogService.ScanMaps(installation, workshopLibrary, downloads));
+        allMaps = await Task.Run(() => catalogService.ScanMaps(installation, workshopLibrary, downloads), lifetimeCts.Token);
+        if (disposed || lifetimeCts.IsCancellationRequested) return;
 
         ApplyMapFilter();
         RefreshWorkshopLibraryCards();
         await LoadRotationAsync();
+        if (disposed || lifetimeCts.IsCancellationRequested) return;
         await RefreshCurrentServerMapAsync();
     }
 
-    private InstanceViewModel LiveInstance => resolveLiveInstance() ?? instance;
-
     private async Task<string?> RefreshCurrentServerMapAsync()
     {
-        var current = LiveInstance;
-        if (rconService is null || !current.IsRconAvailable)
+        var current = CurrentInstance;
+        if (current is null)
         {
-            CurrentMapStatusText.Text = $"Mapa atual no servidor: Desconhecido (instância inativa · inicial configurado: {current.Data.Map})";
+            CurrentMapStatusText.Text = "Mapa atual no servidor: Nenhuma instância selecionada";
             return null;
         }
+        if (rconService is null || !current.IsRconAvailable)
+        {
+            CurrentMapStatusText.Text = $"Mapa atual no servidor: Desconhecido (instância inativa · inicial: {current.Data.Map})";
+            return null;
+        }
+
         try
         {
             string? confirmed = null;
             try
             {
-                var jsonLines = await rconService.SendCommandAsync(current.Data.Id, current.Data.Port, "status_json");
+                var jsonLines = await rconService.SendCommandAsync(current.Data.Id, current.Data.Port, "status_json", lifetimeCts.Token);
                 confirmed = MapCatalogService.TryParseConfirmedMapFromStatus(jsonLines);
             }
             catch { }
 
             if (confirmed is null)
             {
-                var lines = await rconService.SendCommandAsync(current.Data.Id, current.Data.Port, "status");
+                var lines = await rconService.SendCommandAsync(current.Data.Id, current.Data.Port, "status", lifetimeCts.Token);
                 confirmed = MapCatalogService.TryParseConfirmedMapFromStatus(lines);
             }
 
@@ -161,6 +268,7 @@ public partial class MapsWorkshopWindow : Window
 
     private void ApplyMapFilter()
     {
+        if (OriginFilterBox is null || MapSearchBox is null || InstalledMapsList is null) return;
         MapOrigin? origin = OriginFilterBox.SelectedIndex switch
         {
             1 => MapOrigin.Official,
@@ -168,38 +276,79 @@ public partial class MapsWorkshopWindow : Window
             3 => MapOrigin.Workshop,
             _ => null
         };
-        var filtered = MapCatalogService.FilterMaps(allMaps, MapSearchBox.Text, origin);
-        var cards = filtered.Select(m => new MapCardItem(m)).ToArray();
+
+        IEnumerable<Cs2MapEntry> filtered = MapCatalogService.FilterMaps(allMaps, MapSearchBox.Text, origin);
+        int sortIdx = MapSortBox?.SelectedIndex ?? 0;
+        filtered = sortIdx switch
+        {
+            1 => filtered.OrderBy(m => m.Origin).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase),
+            2 => filtered.OrderByDescending(m => m.SizeBytes).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase),
+            _ => filtered.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+        };
+
+        var list = filtered.ToArray();
+        MapCountText.Text = $"{list.Length} de {allMaps.Count} mapa(s)";
+        var cards = list.Select(m => new MapCardItem(m, artworkService.GetVectorFallback(m.Id))).ToArray();
         InstalledMapsList.ItemsSource = cards;
+
         foreach (var card in cards)
         {
-            if (!string.IsNullOrWhiteSpace(card.Entry.ThumbnailUrl))
-                _ = LoadThumbnailAsync(card.Entry.ThumbnailUrl, img => card.Thumbnail = img);
+            if (card.Entry.Origin == MapOrigin.Workshop || !string.IsNullOrWhiteSpace(card.Entry.ThumbnailUrl))
+                _ = LoadArtworkForMapCardAsync(card);
         }
+    }
+
+    private async Task LoadArtworkForMapCardAsync(MapCardItem card)
+    {
+        IReadOnlyList<string> addonIds = string.IsNullOrWhiteSpace(card.Entry.WorkshopId) ? [] : [card.Entry.WorkshopId];
+        var art = await artworkService.GetArtworkAsync(card.Entry.Id, card.Entry.Id, addonIds, workshopLibrary, lifetimeCts.Token);
+        if (!disposed && !lifetimeCts.IsCancellationRequested)
+            card.Thumbnail = art;
     }
 
     private void RefreshWorkshopLibraryCards()
     {
         var installation = resolveInstallation();
-
         var cards = workshopLibrary.Values
             .OrderByDescending(m => m.IsCollection)
             .ThenBy(m => m.Title, StringComparer.OrdinalIgnoreCase)
-            .Select(m => new WorkshopCardItem(m, MapCatalogService.IsWorkshopItemInstalled(installation, m.WorkshopId)))
+            .Select(m => new WorkshopCardItem(
+                m,
+                MapCatalogService.IsWorkshopItemInstalled(installation, m.WorkshopId),
+                artworkService.GetVectorFallback(m.Title)))
             .ToArray();
 
         WorkshopItemsList.ItemsSource = cards;
         foreach (var card in cards)
         {
             if (!string.IsNullOrWhiteSpace(card.Metadata.ThumbnailUrl))
-                _ = LoadThumbnailAsync(card.Metadata.ThumbnailUrl, img => card.Thumbnail = img);
+                _ = LoadArtworkForWorkshopCardAsync(card);
         }
+    }
+
+    private async Task LoadArtworkForWorkshopCardAsync(WorkshopCardItem card)
+    {
+        var art = await artworkService.GetArtworkAsync(
+            null,
+            $"workshop:{card.Metadata.WorkshopId}",
+            [card.Metadata.WorkshopId],
+            workshopLibrary,
+            lifetimeCts.Token);
+        if (!disposed && !lifetimeCts.IsCancellationRequested)
+            card.Thumbnail = art;
     }
 
     private async Task LoadRotationAsync()
     {
-        var rot = await rotationStore.GetRotationAsync(instance.Data.Id, instance.Data.Map);
+        var current = CurrentInstance;
         rotationMaps.Clear();
+        if (current is null)
+        {
+            RotationStatusText.Text = "Selecione uma instância para gerir a rotação.";
+            return;
+        }
+
+        var rot = await rotationStore.GetRotationAsync(current.Data.Id, current.Data.Map);
         foreach (string map in rot.Maps)
             rotationMaps.Add(map);
 
@@ -219,52 +368,10 @@ public partial class MapsWorkshopWindow : Window
 
         CollectionIdBox.Text = rot.WorkshopCollectionId ?? "";
         AutoAdvanceCheck.IsChecked = rot.AutoAdvance;
-        RotationStatusText.Text = $"{rotationMaps.Count} mapa(s) na rotação de '{instance.Data.Name}'.";
+        RotationStatusText.Text = $"{rotationMaps.Count} mapa(s) na rotação de '{current.Data.Name}'.";
     }
 
-    private async Task LoadThumbnailAsync(string url, Action<BitmapImage> apply)
-    {
-        lock (ThumbnailLock)
-        {
-            if (ThumbnailCache.TryGetValue(url, out var cached))
-            {
-                apply(cached);
-                return;
-            }
-        }
-
-        try
-        {
-            byte[] bytes = await ThumbnailHttp.GetByteArrayAsync(url);
-            var img = await Task.Run(() =>
-            {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 120;
-                bmp.StreamSource = new MemoryStream(bytes);
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            });
-
-            lock (ThumbnailLock)
-            {
-                if (!ThumbnailCache.ContainsKey(url))
-                {
-                    if (ThumbnailOrder.Count >= MaxThumbnailCache)
-                    {
-                        string oldest = ThumbnailOrder.Dequeue();
-                        ThumbnailCache.Remove(oldest);
-                    }
-                    ThumbnailOrder.Enqueue(url);
-                    ThumbnailCache[url] = img;
-                }
-            }
-            await Dispatcher.InvokeAsync(() => apply(img));
-        }
-        catch { }
-    }
+    private Window? OwnerWindow => Window.GetWindow(this);
 
     private async void RefreshAllClick(object sender, RoutedEventArgs e) => await RefreshAllAsync();
 
@@ -275,11 +382,11 @@ public partial class MapsWorkshopWindow : Window
 
     private async void SwitchMapRconClick(object sender, RoutedEventArgs e)
     {
-        var current = LiveInstance;
-        if (sender is not Button { Tag: MapCardItem card } || rconService is null) return;
-        if (!current.IsRconAvailable)
+        var current = CurrentInstance;
+        if (current is null || sender is not Button { Tag: MapCardItem card } || rconService is null) return;
+        if (!current.IsProfileMode || !current.IsRconAvailable)
         {
-            MessageBox.Show(this, "A instância precisa de estar em execução para alterar o mapa via RCON.", "RCON indisponível", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "A instância precisa de estar em execução no Perfil V2 para alterar o mapa via RCON.", "RCON indisponível", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         try
@@ -288,7 +395,7 @@ public partial class MapsWorkshopWindow : Window
                 ? $"host_workshop_map {card.Entry.WorkshopId}"
                 : RconCommandBuilder.BuildChangeLevel(card.Entry.Id);
 
-            if (MessageBox.Show(this, $"Alterar o mapa em '{current.Data.Name}' para '{card.Entry.Name}' ({cmd})?", "Mudar mapa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (MessageBox.Show(OwnerWindow, $"Alterar o mapa em '{current.Data.Name}' para '{card.Entry.Name}' ({cmd})?", "Mudar mapa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
 
             var respLines = await rconService.SendCommandAsync(current.Data.Id, current.Data.Port, cmd);
@@ -298,46 +405,52 @@ public partial class MapsWorkshopWindow : Window
                 respText.Contains("unknown command", StringComparison.OrdinalIgnoreCase))
             {
                 CurrentMapStatusText.Text = $"Falha ao mudar mapa para '{card.Entry.Id}': {respText.Trim()}";
-                MessageBox.Show(this, $"O servidor recusou a mudança de mapa:\n{respText.Trim()}", "Alterar mapa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(OwnerWindow, $"O servidor recusou a mudança de mapa:\n{respText.Trim()}", "Alterar mapa", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             CurrentMapStatusText.Text = $"A mudar para '{card.Entry.Id}'…";
             for (int attempt = 0; attempt < 16; attempt++)
             {
-                await Task.Delay(500);
+                if (disposed || lifetimeCts.IsCancellationRequested) break;
+                await Task.Delay(500, lifetimeCts.Token);
                 string? confirmed = await RefreshCurrentServerMapAsync();
                 if (confirmed is not null && string.Equals(confirmed, card.Entry.Id, StringComparison.OrdinalIgnoreCase))
                     break;
             }
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
-            MessageBox.Show(this, ex.Message, "Alterar mapa", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Alterar mapa", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     private async void SetInitialMapClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: MapCardItem card }) return;
+        var current = CurrentInstance;
+        if (current is null || !current.IsProfileMode || sender is not Button { Tag: MapCardItem card })
+        {
+            MessageBox.Show(OwnerWindow, "Selecione uma instância editável no Perfil V2.", "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         string targetMap = card.Entry.Id;
-
         if (!MapCatalogService.IsValidMapOrWorkshopReference(targetMap))
         {
-            MessageBox.Show(this, "Identificador de mapa inválido para arranque inicial.", "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "Identificador de mapa inválido para arranque inicial.", "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         try
         {
-            await onSetInitialMap(targetMap);
+            await onSetInitialMap(current.Data.Id, targetMap);
             configuredInitialMap = targetMap;
             await LoadRotationAsync();
-            MessageBox.Show(this, $"Mapa inicial de '{LiveInstance.Data.Name}' atualizado para '{targetMap}'.", "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, $"Mapa inicial de '{current.Data.Name}' atualizado para '{targetMap}'.", "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
-            MessageBox.Show(this, ex.Message, "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Mapa inicial", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -354,7 +467,7 @@ public partial class MapsWorkshopWindow : Window
     {
         if (sender is not Button { Tag: MapCardItem card } || string.IsNullOrWhiteSpace(card.Entry.FullPath))
         {
-            MessageBox.Show(this, "Este mapa ainda não tem ficheiro local descarregado.", "Localização", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWindow, "Este mapa ainda não tem ficheiro local descarregado.", "Localização", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         string? dir = Directory.Exists(card.Entry.FullPath) ? card.Entry.FullPath : Path.GetDirectoryName(card.Entry.FullPath);
@@ -374,7 +487,7 @@ public partial class MapsWorkshopWindow : Window
             ? $"\n\nAviso: este mapa está referenciado na(s) rotação(ões) de: {string.Join(", ", rotRefs)}."
             : "";
 
-        if (MessageBox.Show(this, $"Remover o mapa '{card.Entry.Name}' ({card.Entry.OriginLabel}) da base V2?{rotWarning}\nEsta ação apaga o ficheiro local e não pode ser desfeita.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (MessageBox.Show(OwnerWindow, $"Remover o mapa '{card.Entry.Name}' ({card.Entry.OriginLabel}) da base V2?{rotWarning}\nEsta ação apaga o ficheiro local e não pode ser desfeita.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
         try
@@ -384,7 +497,7 @@ public partial class MapsWorkshopWindow : Window
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, ex.Message, "Não foi possível remover", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Não foi possível remover", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -410,15 +523,16 @@ public partial class MapsWorkshopWindow : Window
                 WorkshopStatusText.Text = $"Mapa '{primary.Title}' (ID {primary.WorkshopId}, autor {primary.Author}) consultado.";
             }
 
+            onWorkshopLibraryUpdated?.Invoke();
             await RefreshAllAsync();
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or HttpRequestException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or System.Net.Http.HttpRequestException)
         {
             WorkshopStatusText.Text = ex.Message;
         }
         finally
         {
-            WorkshopFetchBtn.IsEnabled = true;
+            if (!disposed) WorkshopFetchBtn.IsEnabled = true;
         }
     }
 
@@ -442,7 +556,7 @@ public partial class MapsWorkshopWindow : Window
                 : [id];
             await DownloadItemsAsync(ids);
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or HttpRequestException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or System.Net.Http.HttpRequestException)
         {
             WorkshopStatusText.Text = ex.Message;
         }
@@ -459,6 +573,7 @@ public partial class MapsWorkshopWindow : Window
 
     private async Task DownloadItemsAsync(IReadOnlyList<string> ids)
     {
+        if (activeWorkshopCts is not null) return;
         var installation = resolveInstallation();
         if (installation is null)
         {
@@ -469,6 +584,7 @@ public partial class MapsWorkshopWindow : Window
         activeWorkshopCts = new CancellationTokenSource();
         WorkshopFetchBtn.IsEnabled = WorkshopDownloadBtn.IsEnabled = false;
         WorkshopCancelBtn.IsEnabled = true;
+        WorkshopProgressBar.IsIndeterminate = true;
 
         try
         {
@@ -476,24 +592,33 @@ public partial class MapsWorkshopWindow : Window
             {
                 if (activeWorkshopCts.IsCancellationRequested) break;
                 var progress = new Progress<WorkshopOperationProgress>(p =>
-                    Dispatcher.InvokeAsync(() => WorkshopStatusText.Text = p.Message));
+                {
+                    if (!disposed) Dispatcher.InvokeAsync(() => WorkshopStatusText.Text = p.Message);
+                });
                 var result = await Task.Run(() => workshopService.DownloadOrUpdateAsync(installation, id, progress, activeWorkshopCts.Token));
-                WorkshopStatusText.Text = result.Message;
+                if (!disposed) WorkshopStatusText.Text = result.Message;
                 if (result.State is WorkshopOperationState.Cancelled or WorkshopOperationState.Failed)
                     break;
             }
+            onWorkshopLibraryUpdated?.Invoke();
             await RefreshAllAsync();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
         {
-            WorkshopStatusText.Text = ex.Message;
+            if (!disposed) WorkshopStatusText.Text = ex.Message;
         }
         finally
         {
             activeWorkshopCts?.Dispose();
             activeWorkshopCts = null;
-            WorkshopFetchBtn.IsEnabled = WorkshopDownloadBtn.IsEnabled = true;
-            WorkshopCancelBtn.IsEnabled = false;
+            if (!disposed)
+            {
+                WorkshopProgressBar.IsIndeterminate = false;
+                WorkshopProgressBar.Value = 0;
+                WorkshopFetchBtn.IsEnabled = WorkshopDownloadBtn.IsEnabled = true;
+                WorkshopCancelBtn.IsEnabled = false;
+            }
+            ActiveOperationCompleted?.Invoke();
         }
     }
 
@@ -537,10 +662,8 @@ public partial class MapsWorkshopWindow : Window
         }
     }
 
-    private static void OpenExternalUri(Uri uri)
-    {
+    private static void OpenExternalUri(Uri uri) =>
         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-    }
 
     private void AddSelectedAvailableToRotationClick(object sender, RoutedEventArgs e)
     {
@@ -572,18 +695,17 @@ public partial class MapsWorkshopWindow : Window
         rotationMaps.Remove(mapId);
     }
 
-    private async Task<InstanceMapRotation> SaveRotationCoreAsync()
+    private async Task<InstanceMapRotation> SaveRotationCoreAsync(InstanceViewModel current)
     {
-        string initial = InitialMapCombo.SelectedItem as string ?? instance.Data.Map;
+        string initial = InitialMapCombo.SelectedItem as string ?? current.Data.Map;
         var availableIds = allMaps
             .Where(m => m.Availability == MapAvailability.Available)
             .Select(m => m.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        // If base maps are present on disk, enforce availability; otherwise validate format strictly.
         IReadOnlyCollection<string>? validationSet = availableIds.Count > 0 ? availableIds : null;
         var rot = new InstanceMapRotation(
-            instance.Data.Id,
+            current.Data.Id,
             initial,
             rotationMaps.ToArray(),
             CollectionIdBox.Text,
@@ -594,13 +716,19 @@ public partial class MapsWorkshopWindow : Window
 
     private async void SaveRotationClick(object sender, RoutedEventArgs e)
     {
+        var current = CurrentInstance;
+        if (current is null || !current.IsProfileMode)
+        {
+            MessageBox.Show(OwnerWindow, "Selecione uma instância editável no Perfil V2.", "Rotação", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         try
         {
-            var saved = await SaveRotationCoreAsync();
-            if (!string.Equals(saved.InitialMap, LiveInstance.Data.Map, StringComparison.OrdinalIgnoreCase) ||
+            var saved = await SaveRotationCoreAsync(current);
+            if (!string.Equals(saved.InitialMap, current.Data.Map, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(saved.InitialMap, configuredInitialMap, StringComparison.OrdinalIgnoreCase))
             {
-                await onSetInitialMap(saved.InitialMap);
+                await onSetInitialMap(current.Data.Id, saved.InitialMap);
                 configuredInitialMap = saved.InitialMap;
             }
             onRotationUpdated?.Invoke(saved);
@@ -609,24 +737,29 @@ public partial class MapsWorkshopWindow : Window
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or InvalidOperationException)
         {
             RotationStatusText.Text = ex.Message;
-            MessageBox.Show(this, ex.Message, "Rotação inválida", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Rotação inválida", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     private async void ApplyRotationNowClick(object sender, RoutedEventArgs e)
     {
+        var current = CurrentInstance;
+        if (current is null || !current.IsProfileMode)
+        {
+            MessageBox.Show(OwnerWindow, "Selecione uma instância editável no Perfil V2.", "Rotação", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         try
         {
-            var saved = await SaveRotationCoreAsync();
-            if (!string.Equals(saved.InitialMap, LiveInstance.Data.Map, StringComparison.OrdinalIgnoreCase) ||
+            var saved = await SaveRotationCoreAsync(current);
+            if (!string.Equals(saved.InitialMap, current.Data.Map, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(saved.InitialMap, configuredInitialMap, StringComparison.OrdinalIgnoreCase))
             {
-                await onSetInitialMap(saved.InitialMap);
+                await onSetInitialMap(current.Data.Id, saved.InitialMap);
                 configuredInitialMap = saved.InitialMap;
             }
             onRotationUpdated?.Invoke(saved);
 
-            var current = LiveInstance;
             if (rconService is null || !current.IsRconAvailable)
             {
                 RotationStatusText.Text = "Rotação guardada para o próximo arranque (instância atualmente parada).";
@@ -648,7 +781,25 @@ public partial class MapsWorkshopWindow : Window
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             RotationStatusText.Text = ex.Message;
-            MessageBox.Show(this, ex.Message, "Aplicar rotação", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, ex.Message, "Aplicar rotação", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        activeWorkshopCts?.Cancel();
+        activeWorkshopCts?.Dispose();
+        activeWorkshopCts = null;
+        lifetimeCts.Cancel();
+        lifetimeCts.Dispose();
+        InstalledMapsList.ItemsSource = null;
+        WorkshopItemsList.ItemsSource = null;
+        RotationMapsList.ItemsSource = null;
+        allMaps = [];
+        workshopLibrary.Clear();
+        rotationMaps.Clear();
+        ActiveOperationCompleted = null;
     }
 }

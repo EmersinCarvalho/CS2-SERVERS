@@ -1,0 +1,40 @@
+<UserControl x:Class="CS2Servers.Desktop.Controls.ResourceSparklineControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="Root">
+    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+            BorderThickness="1" CornerRadius="7" Padding="12,10">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="64"/>
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,8" LastChildFill="True">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentValueText, ElementName=Root}"
+                           FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{Binding AccentBrush, ElementName=Root}"
+                           VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding Title, ElementName=Root}"
+                           Style="{StaticResource CaptionText}"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="0,0,8,0"/>
+            </DockPanel>
+
+            <Grid Grid.Row="1">
+                <Canvas x:Name="PlotCanvas" ClipToBounds="True" SizeChanged="OnPlotSizeChanged">
+                    <Line X1="0" Y1="32" X2="{Binding ActualWidth, ElementName=PlotCanvas}" Y2="32"
+                          Stroke="{StaticResource BorderSubtle}" StrokeDashArray="3 3" StrokeThickness="1"/>
+                    <Polygon x:Name="FillPolygon" Opacity="0.18" Fill="{Binding AccentBrush, ElementName=Root}"/>
+                    <Polyline x:Name="TraceLine" Stroke="{Binding AccentBrush, ElementName=Root}"
+                              StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+                <TextBlock x:Name="EmptyStateText" Text="Sem amostras confirmadas"
+                           Style="{StaticResource CaptionText}" FontSize="11.5"
+                           Foreground="{StaticResource TextTertiary}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

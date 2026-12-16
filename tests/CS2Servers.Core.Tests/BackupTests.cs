@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Catalog;
+using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Operations;
 
@@ -437,9 +438,10 @@ public sealed class BackupTests : IDisposable
         await svc.ApplyRetentionAsync();
         var remaining = await svc.ListBackupsAsync();
 
-        // b1 (Protected) survives; last intact backup among unprotected/overall cannot be deleted so at least B1 &/or newest survive without deleting all
+        // b1 (Protected) survives; last/newest intact backup among unprotected/overall cannot be deleted so B1 and B4 survive
         Assert.Contains(remaining, b => b.Id == b1.Id);
         Assert.DoesNotContain(remaining, b => b.Id == b2.Id);
+        Assert.Contains(remaining, b => b.Id == b4.Id);
         Assert.True(remaining.Count >= 1);
     }
 
@@ -493,5 +495,79 @@ public sealed class BackupTests : IDisposable
         Assert.Equal(AutomationExecutionStatus.Succeeded, updRun.Status);
         var listAfterUpd = await backupSvc.ListBackupsAsync();
         Assert.Contains(listAfterUpd, b => b.IsRecoveryPoint && b.RecoveryTrigger == "Pré-atualização CS2");
+    }
+
+    [Fact]
+    public async Task Stage137Regressions_StreamingLimitsAndExtendedPortableScrubbing()
+    {
+        // 1. Safe clamping of configurable MaxExtractedBytes (64 MiB .. 4 GiB, default 1 GiB)
+        Assert.Equal(BackupService.DefaultMaxBackupExtractedBytes, BackupService.ResolveEffectiveMaxExtractedBytes(null));
+        Assert.Equal(BackupService.MinBackupExtractedBytes, BackupService.ResolveEffectiveMaxExtractedBytes(
+            new BackupSettings("C:\\temp", BackupComponents.DefaultFull, new BackupRetentionPolicy(5, 30, null), true, 1024)));
+        Assert.Equal(BackupService.AbsoluteMaxBackupExtractedBytes, BackupService.ResolveEffectiveMaxExtractedBytes(
+            new BackupSettings("C:\\temp", BackupComponents.DefaultFull, new BackupRetentionPolicy(5, 30, null), true, 100L * 1024 * 1024 * 1024)));
+
+        var install = await SeedSampleEnvironmentAsync();
+
+        // Plant extended secrets across CFG, customOptions, plugin configs (JSON/INI/TOML), and history
+        string cfgDir = Path.Combine(install.BaseDirectory, "game", "csgo", "cfg");
+        Directory.CreateDirectory(cfgDir);
+        File.WriteAllText(Path.Combine(cfgDir, "servermaster-inst-a.cfg"),
+            "hostname \"LabA\"\nrcon_password \"SecretRcon137\"\nsv_password \"SecretJoin137\"\nsv_setsteamaccount \"GSLTSECRET137\"\n");
+
+        var store = new ProfileStore(profileDir);
+        var snap = await store.ReadAsync();
+        var doc = (JsonObject)snap.Document.DeepClone();
+        var inst0 = (JsonObject)((JsonArray)doc["instances"]!)[0]!;
+        inst0["config"]!["customOptions"] = "+sv_setsteamaccount GSLTCLISECRET +rcon_password RCONCLISECRET -maxplayers 10";
+        await store.SaveAsync(snap, doc);
+
+        string pluginCfgDir = Path.Combine(install.BaseDirectory, "game", "csgo", "addons", "counterstrikesharp", "configs", "plugins", "SampleAuth");
+        Directory.CreateDirectory(pluginCfgDir);
+        File.WriteAllText(Path.Combine(pluginCfgDir, "SampleAuth.json"), "{\"ApiKey\":\"APISECRET137\",\"Greeting\":\"Hello\"}\n");
+        File.WriteAllText(Path.Combine(pluginCfgDir, "db.ini"), "host=127.0.0.1\ndb_pass=DBPASS137\n");
+        File.WriteAllText(Path.Combine(pluginCfgDir, "settings.toml"), "token = \"TOMLTOK137\"\nmode = \"lab\"\n");
+
+        var autoStore = new AutomationStore(profileDir);
+        await autoStore.SaveAsync(new AutomationStoreDocument(1, [], [], [
+            new AutomationHistoryEntry("h1", "t1", "LeakCheck", AutomationKind.RconCommand,
+                "inst-a", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, AutomationExecutionStatus.Succeeded,
+                "sent token=HISTTOK137 +rcon_password HISTRCON137")
+        ]));
+
+        var backupSvc = new BackupService(profileDir, () => install, null, () => true,
+            freeSpaceProvider: _ => 10L * 1024 * 1024 * 1024);
+
+        // 2. PortableNoCredentials scrubs all secret types cleanly via streaming/memory pipeline
+        var localEntry = await backupSvc.CreateBackupAsync(new CreateBackupRequest(
+            "LocalBase", "", BackupMode.Full, BackupComponents.DefaultFull, BackupPortabilityMode.LocalProtected));
+        string portableZip = Path.Combine(root, "portable-scrubbed.zip");
+        await backupSvc.ExportBackupAsync(localEntry.FilePath, portableZip, BackupPortabilityMode.PortableNoCredentials);
+
+        string inspectDir = Path.Combine(root, "inspect-portable");
+        await using (var fs = File.OpenRead(portableZip))
+            ArchiveSecurity.ExtractZipSafely(fs, inspectDir, BackupService.DefaultMaxBackupExtractedBytes, BackupService.MaxBackupEntries);
+
+        string allExtractedText = string.Join("\n", Directory.EnumerateFiles(inspectDir, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
+        foreach (string secret in new[] { "PassSecretA", "SecretRcon137", "SecretJoin137", "GSLTSECRET137", "GSLTCLISECRET", "RCONCLISECRET", "APISECRET137", "DBPASS137", "TOMLTOK137", "HISTTOK137", "HISTRCON137" })
+        {
+            Assert.DoesNotContain(secret, allExtractedText);
+        }
+        Assert.Contains("\"Greeting\":\"Hello\"", allExtractedText);
+        Assert.Contains("mode = \"lab\"", allExtractedText);
+
+        // 3. Configure MinBackupExtractedBytes (64 MiB) and confirm oversized uncompressed payload (>64 MiB) is blocked
+        var lowLimitSettings = new BackupSettings(Path.Combine(profileDir, "Backups"), BackupComponents.DefaultFull,
+            new BackupRetentionPolicy(10, 30, null), true, BackupService.MinBackupExtractedBytes);
+        await backupSvc.SaveSettingsAsync(lowLimitSettings);
+
+        string bigCustomAsset = Path.Combine(install.BaseDirectory, "game", "csgo", "addons", "large-test.bin");
+        await using (var fsBig = File.Create(bigCustomAsset))
+        {
+            fsBig.SetLength(66L * 1024 * 1024);
+        }
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => backupSvc.CreateBackupAsync(new CreateBackupRequest(
+            "TooLargeFor64MiB", "", BackupMode.Custom, BackupComponents.Extensions, BackupPortabilityMode.LocalProtected)));
     }
 }
