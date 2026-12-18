@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Catalog;
 using CS2Servers.Core.Extensions;
+using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Operations;
 
@@ -46,6 +47,7 @@ public sealed partial class BackupService
     private readonly TimeProvider timeProvider;
     private readonly Func<string, long> freeSpaceProvider;
     private readonly Action? onBeforeCommitForTest;
+    private readonly MaintenanceOrchestratorService? orchestrator;
     private readonly SemaphoreSlim operationGate = new(1, 1);
 
     public BackupService(
@@ -56,7 +58,8 @@ public sealed partial class BackupService
         BackupMetadataStore? metadataStore = null,
         TimeProvider? timeProvider = null,
         Func<string, long>? freeSpaceProvider = null,
-        Action? onBeforeCommitForTest = null)
+        Action? onBeforeCommitForTest = null,
+        MaintenanceOrchestratorService? orchestrator = null)
     {
         this.profileDirectory = Path.GetFullPath(profileDirectory);
         this.resolveInstallation = resolveInstallation;
@@ -66,6 +69,7 @@ public sealed partial class BackupService
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.freeSpaceProvider = freeSpaceProvider ?? (p => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(p))!).AvailableFreeSpace);
         this.onBeforeCommitForTest = onBeforeCommitForTest;
+        this.orchestrator = orchestrator;
     }
 
     public BackupMetadataStore MetadataStore => metadataStore;
@@ -94,6 +98,38 @@ public sealed partial class BackupService
         IProgress<string>? progress = null,
         CancellationToken token = default)
     {
+        if (orchestrator is not null && resolveInstallation() is { } inst)
+        {
+            string? basePath = inst.BaseDirectory;
+            if (!string.IsNullOrWhiteSpace(basePath))
+            {
+                return await orchestrator.ExecuteCoordinatedActionAsync(
+                    new MaintenanceOperationRequest(
+                        MaintenanceOperationKind.Backup,
+                        MaintenanceOperationOrigin.Manual,
+                        $"Backup: {request.Name}",
+                        basePath,
+                        string.IsNullOrWhiteSpace(request.TargetInstanceId) ? [] : [request.TargetInstanceId],
+                        ForceAuthorization: true),
+                    async (_, ctx, ct) =>
+                    {
+                        if (!await operationGate.WaitAsync(0, ct).ConfigureAwait(false))
+                            throw new InvalidOperationException("Já existe uma operação de backup ou restauro em curso.");
+                        try
+                        {
+                            await ctx.ReportStateAsync(MaintenanceOperationState.BackingUp, "A gerar backup", null, request.Name, ct).ConfigureAwait(false);
+                            var created = await CreateBackupCoreAsync(request, progress, ct).ConfigureAwait(false);
+                            return (created, new MaintenanceHandlerResult(true, $"Backup criado ({Path.GetFileName(created.FilePath)}).", BackupReference: created.FilePath));
+                        }
+                        finally
+                        {
+                            operationGate.Release();
+                        }
+                    },
+                    token).ConfigureAwait(false);
+            }
+        }
+
         if (!await operationGate.WaitAsync(0, token))
             throw new InvalidOperationException("Já existe uma operação de backup ou restauro em curso.");
         try
@@ -461,6 +497,39 @@ public sealed partial class BackupService
         if (!isProfileModeActive())
             throw new InvalidOperationException("O restauro requer o Perfil V2 ativo (bloqueado no modo de demonstração).");
 
+        if (orchestrator is not null && resolveInstallation() is { } inst && !string.IsNullOrWhiteSpace(inst.BaseDirectory))
+        {
+            return await orchestrator.ExecuteCoordinatedActionAsync(
+                new MaintenanceOperationRequest(
+                    MaintenanceOperationKind.Restore,
+                    MaintenanceOperationOrigin.Manual,
+                    $"Restauro: {Path.GetFileName(backupPath)}",
+                    inst.BaseDirectory,
+                    string.IsNullOrWhiteSpace(options.SingleInstanceId) ? [] : [options.SingleInstanceId!],
+                    ForceAuthorization: true),
+                async (_, ctx, ct) =>
+                {
+                    var res = await RestoreBackupInternalAsync(backupPath, options, progress, ctx, ct).ConfigureAwait(false);
+                    bool ok = res.Succeeded;
+                    return (res, new MaintenanceHandlerResult(
+                        ok,
+                        res.Message,
+                        RollbackSucceeded: res.RolledBack,
+                        RollbackDetail: res.RolledBack ? res.Message : null));
+                },
+                token).ConfigureAwait(false);
+        }
+
+        return await RestoreBackupInternalAsync(backupPath, options, progress, null, token).ConfigureAwait(false);
+    }
+
+    private async Task<RestoreResult> RestoreBackupInternalAsync(
+        string backupPath,
+        RestoreOptions options,
+        IProgress<string>? progress,
+        MaintenanceExecutionContext? maintenanceCtx,
+        CancellationToken token)
+    {
         if (!await operationGate.WaitAsync(0, token))
             throw new InvalidOperationException("Já existe uma operação de backup ou restauro em curso.");
 

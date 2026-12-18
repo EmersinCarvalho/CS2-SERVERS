@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using CS2Servers.Contracts;
 using CS2Servers.Core;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Backups;
@@ -15,6 +16,7 @@ using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
+using CS2Servers.Core.Updates;
 using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.Services;
 using CS2Servers.Desktop.ViewModels;
@@ -68,6 +70,12 @@ public partial class MainWindow
         }
     }
 
+    private void RefreshDashboardUpdatesFromCoordinator()
+    {
+        if (centralUpdateCoordinator is null) return;
+        panel.ApplyUpdateSummary(centralUpdateCoordinator.GetDashboardSummary());
+    }
+
     private async Task CheckUpdatesNowAsync()
     {
         if (panel.IsCheckingUpdates) return;
@@ -86,6 +94,23 @@ public partial class MainWindow
                 panel.UpdateCssStatusText = "Desconhecido";
                 panel.UpdatePluginsStatusText = "Desconhecido";
                 panel.UpdatesLastCheckedText = $"Verificado às {DateTime.Now:HH:mm:ss}";
+                return;
+            }
+
+            if (workerModeActive && workerBridge is not null && editingProfile)
+            {
+                await workerBridge.CheckAllUpdatesAsync(token);
+                var updatedSnap = await workerBridge.GetOperationalSnapshotAsync(token);
+                panel.ApplyWorkerOperationalSnapshot(updatedSnap, workerBridge.LastRoundTripMs);
+                panel.AddActivity("Verificação integrada de atualizações concluída via Worker.", "Atualizações");
+                return;
+            }
+
+            if (centralUpdateCoordinator is not null && editingProfile)
+            {
+                await centralUpdateCoordinator.CheckAllNowAsync(token);
+                RefreshDashboardUpdatesFromCoordinator();
+                panel.AddActivity("Verificação integrada de atualizações concluída.", "Atualizações");
                 return;
             }
 
@@ -112,6 +137,10 @@ public partial class MainWindow
                 fwStatuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource), remoteOk);
             panel.UpdateCssStatusText = FormatFrameworkUpdateStatus(
                 fwStatuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp), remoteOk);
+            int installedFw = fwStatuses.Count(f => f.IsInstalled);
+            panel.UpdateFrameworksStatusText = remoteOk
+                ? $"{installedFw} verificado(s)"
+                : "Não verificado (remoto indisponível)";
 
             var pluginService = new PluginManagerService(sharedAutomationHttp);
             var plugins = await pluginService.ScanPluginsAsync(install, fwStatuses, null, null, token);
@@ -202,7 +231,7 @@ public partial class MainWindow
     {
         if (automationScheduler is null || autoRecovery is null) return;
         if (!automationScheduler.IsInitialized)
-            await automationScheduler.InitializeAsync();
+            await automationScheduler.InitializeAsync(startTimer: !workerModeActive);
         NavigateToSection(NavSection.Automations);
     }
 
@@ -255,8 +284,10 @@ public partial class MainWindow
         cfg["map"] = newMap;
         entries[index] = ProfileStore.Normalize(entry, index);
 
-        bool restartNeeded = lifecycle is not null &&
-            lifecycle.GetSnapshot(instanceId).State is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping;
+        bool restartNeeded = workerModeActive
+            ? panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == instanceId)?.LifecycleState is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping
+            : lifecycle is not null &&
+              lifecycle.GetSnapshot(instanceId).State is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping;
         if (restartNeeded)
         {
             if (MessageBox.Show(this, $"A instância '{entry["name"]}' está em execução. Guardar o mapa inicial '{newMap}' exige reiniciar para aplicar no próximo arranque.\n\nDeseja guardar e reiniciar agora?", "Reinício necessário", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
@@ -270,13 +301,22 @@ public partial class MainWindow
         {
             var updatedRotation = existingRotation with { InitialMap = newMap };
             await rotationStore.SaveRotationAsync(updatedRotation);
-            lifecycle?.RefreshRotation(instanceId, updatedRotation);
+            if (!workerModeActive)
+                lifecycle?.RefreshRotation(instanceId, updatedRotation);
         }
-        if (restartNeeded && lifecycle is not null)
+        if (restartNeeded)
         {
-            autoRecovery?.MarkIntentionalStop(instanceId);
-            var updatedEntry = ProfileStore.Entries(snapshot!).OfType<JsonObject>().Single(x => x["id"]!.GetValue<string>() == instanceId);
-            await lifecycle.RestartAsync(ServerConfigGenerator.ExtractLaunchProfile(updatedEntry));
+            if (workerModeActive && workerBridge is not null)
+            {
+                var rt = await workerBridge.RestartInstanceAsync(instanceId, "Mapa inicial alterado");
+                panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+            }
+            else if (lifecycle is not null)
+            {
+                autoRecovery?.MarkIntentionalStop(instanceId);
+                var updatedEntry = ProfileStore.Entries(snapshot!).OfType<JsonObject>().Single(x => x["id"]!.GetValue<string>() == instanceId);
+                await lifecycle.RestartAsync(ServerConfigGenerator.ExtractLaunchProfile(updatedEntry));
+            }
         }
     }
 
@@ -301,6 +341,15 @@ public partial class MainWindow
     private CancellationTokenSource? telemetryCts;
     private readonly CancellationTokenSource windowLifetimeCts = new();
     private SteamWorkshopService? sharedWorkshopService;
+    private FrameworkManagerService? sharedFrameworkService;
+    private PluginManagerService? sharedPluginService;
+    private PluginAutoUpdateService? pluginAutoUpdate;
+    private CS2Servers.Core.Maintenance.MaintenanceOrchestratorService? maintenanceOrchestrator;
+    private CentralUpdateCoordinatorService? centralUpdateCoordinator;
+    private Func<CancellationToken, Task>? schedulerPluginTickHandler;
+    private Action? pluginUpdateStateChangedHandler;
+    private Action? maintenanceStateChangedHandler;
+    private Action? centralUpdateStateChangedHandler;
     private int metricsSampling;
 
     private Action<InstanceRuntimeSnapshot>? lifecycleSnapshotHandler;
@@ -313,6 +362,12 @@ public partial class MainWindow
     private Action? automationHistoryHandler;
     private Action? panelSelectedChangedHandler;
     private Action? panelConsoleFilterChangedHandler;
+    private Action? panelWorkerStateUpdatedHandler;
+    private Action? panelSelfUpdateStatusUpdatedHandler;
+    private Action? panelGovernanceStateUpdatedHandler;
+    private WorkerBridgeService? workerBridge;
+    private bool workerModeActive;
+    private bool workerSyncStarted;
 
     private IReadOnlyList<InstanceLaunchProfile> GetAllLaunchProfiles()
     {
@@ -326,6 +381,36 @@ public partial class MainWindow
 
     private void InitializeLifecycle()
     {
+        workerModeActive = WorkerBridgeService.ShouldUseWorkerMode();
+        panel.IsWorkerModeEnabled = workerModeActive;
+        if (workerModeActive)
+        {
+            workerBridge = new WorkerBridgeService();
+            workerBridge.ConnectionStateChanged += (connected, msg) => Dispatcher.BeginInvoke(() =>
+            {
+                if (!connected)
+                {
+                    panel.ApplyWorkerDisconnected(msg);
+                }
+                else
+                {
+                    panel.IsWorkerConnected = true;
+                }
+            });
+            workerBridge.EventReceived += evt => Dispatcher.BeginInvoke(() => HandleWorkerIpcEvent(evt));
+            workerBridge.Reconnected += () => Dispatcher.BeginInvoke(() => _ = SyncWithWorkerAsync(startIfStopped: false));
+        }
+
+        panelWorkerStateUpdatedHandler = RefreshAutonomousModeView;
+        panel.WorkerStateUpdated += panelWorkerStateUpdatedHandler;
+        panelSelfUpdateStatusUpdatedHandler = RefreshManagerUpdateView;
+        panel.SelfUpdateStatusUpdated += panelSelfUpdateStatusUpdatedHandler;
+        WireAutonomousModeControl();
+        WireManagerUpdateControl();
+        WireGovernanceAndNotificationControls();
+        RefreshAutonomousModeView();
+        RefreshManagerUpdateView();
+
         lifecycle = new InstanceLifecycleManager(
             () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             resolveRotation: async id =>
@@ -341,78 +426,156 @@ public partial class MainWindow
         autoRecovery = new AutoRecoveryCoordinator(
             lifecycle,
             id => GetAllLaunchProfiles().FirstOrDefault(p => p.Instance.Id == id),
-            () => editingProfile);
+            () => !workerModeActive && editingProfile);
         sharedAutomationHttp = FrameworkManagerService.CreateDefaultHttpClient();
         sharedWorkshopService = new SteamWorkshopService(sharedAutomationHttp);
+        var extHistoryStore = new CS2Servers.Core.Extensions.ExtensionHistoryStore();
+        sharedFrameworkService = new CS2Servers.Core.Extensions.FrameworkManagerService(sharedAutomationHttp, extHistoryStore);
+        sharedPluginService = new CS2Servers.Core.Extensions.PluginManagerService(sharedAutomationHttp, extHistoryStore);
+        maintenanceOrchestrator = new CS2Servers.Core.Maintenance.MaintenanceOrchestratorService(
+            AppMetadata.GetProfileDirectory(),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
+            GetAllLaunchProfiles,
+            lifecycle,
+            autoRecovery,
+            rconService);
+        lifecycle.SetMaintenanceStartGuard(id => maintenanceOrchestrator?.IsInstanceStartBlocked(id) == true);
         backupService = new BackupService(
             backupMetadataStore.ProfileDirectory,
             () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             lifecycle,
-            () => editingProfile,
-            backupMetadataStore);
+            () => !workerModeActive && editingProfile,
+            backupMetadataStore,
+            orchestrator: maintenanceOrchestrator);
         automationScheduler = new AutomationSchedulerService(
             automationStore,
             autoRecovery,
             lifecycle,
             () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
             GetAllLaunchProfiles,
-            () => editingProfile,
+            () => !workerModeActive && editingProfile,
             rconService,
-            new FrameworkManagerService(sharedAutomationHttp),
+            sharedFrameworkService,
             sharedWorkshopService,
-            backupService: backupService);
+            backupService: backupService,
+            orchestrator: maintenanceOrchestrator);
+        pluginAutoUpdate = new CS2Servers.Core.Extensions.PluginAutoUpdateService(
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
+            GetAllLaunchProfiles,
+            lifecycle,
+            autoRecovery,
+            rconService,
+            sharedFrameworkService,
+            sharedPluginService,
+            backupService: backupService,
+            orchestrator: maintenanceOrchestrator);
+        centralUpdateCoordinator = new CentralUpdateCoordinatorService(
+            AppMetadata.GetProfileDirectory(),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _),
+            GetAllLaunchProfiles,
+            lifecycle,
+            maintenanceOrchestrator,
+            sharedFrameworkService,
+            sharedWorkshopService,
+            sharedPluginService,
+            pluginAutoUpdate,
+            backupService,
+            rconService,
+            rotationStore);
 
-        SystemEvents.TimeChanged += OnSystemTimeChanged;
-        SystemEvents.PowerModeChanged += OnPowerModeChanged;
-
-        lifecycleSnapshotHandler = snap => Dispatcher.BeginInvoke(() => panel.ApplyLifecycleSnapshot(snap));
-        observationUpdatedHandler = obs => Dispatcher.BeginInvoke(() => panel.ApplyObservation(obs));
-        logBatchReadyHandler = (id, logSnap) =>
+        if (!workerModeActive)
         {
-            if (Dispatcher.CheckAccess())
+            centralUpdateStateChangedHandler = () => Dispatcher.BeginInvoke(() =>
             {
-                panel.ApplyLogSnapshot(id, logSnap);
-                ScrollConsoleToBottomIfAuto();
-            }
-            else
+                RefreshDashboardUpdatesFromCoordinator();
+                if (AutomationsHost.Content is Views.AutomationsView auto)
+                    auto.RefreshAllViews();
+            });
+            centralUpdateCoordinator.StateChanged += centralUpdateStateChangedHandler;
+            maintenanceStateChangedHandler = () => Dispatcher.BeginInvoke(() =>
             {
-                Dispatcher.BeginInvoke(() =>
+                RefreshDashboardUpdatesFromCoordinator();
+                if (AutomationsHost.Content is Views.AutomationsView auto)
+                    auto.RefreshAllViews();
+            });
+            maintenanceOrchestrator.StateChanged += maintenanceStateChangedHandler;
+            schedulerPluginTickHandler = async token =>
+            {
+                if (editingProfile && pluginAutoUpdate is not null)
+                    await pluginAutoUpdate.OnSchedulerTickAsync(token);
+                if (editingProfile && centralUpdateCoordinator is not null)
+                    await centralUpdateCoordinator.OnSchedulerTickAsync(token);
+            };
+            automationScheduler.PeriodicTickAsync += schedulerPluginTickHandler;
+            pluginUpdateStateChangedHandler = () => Dispatcher.BeginInvoke(() =>
+            {
+                if (ExtensionsHost.Content is Views.ExtensionsView ext)
+                    _ = ext.RefreshAllAsync();
+            });
+            pluginAutoUpdate.StateChanged += pluginUpdateStateChangedHandler;
+
+            SystemEvents.TimeChanged += OnSystemTimeChanged;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+            lifecycleSnapshotHandler = snap => Dispatcher.BeginInvoke(() => panel.ApplyLifecycleSnapshot(snap));
+            observationUpdatedHandler = obs => Dispatcher.BeginInvoke(() => panel.ApplyObservation(obs));
+            logBatchReadyHandler = (id, logSnap) =>
+            {
+                if (Dispatcher.CheckAccess())
                 {
                     panel.ApplyLogSnapshot(id, logSnap);
                     ScrollConsoleToBottomIfAuto();
-                });
-            }
-        };
-        managerMetricsUpdatedHandler = metrics =>
-        {
-            var sw = Stopwatch.StartNew();
-            Dispatcher.BeginInvoke(() =>
+                }
+                else
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        panel.ApplyLogSnapshot(id, logSnap);
+                        ScrollConsoleToBottomIfAuto();
+                    });
+                }
+            };
+            managerMetricsUpdatedHandler = metrics =>
             {
-                sw.Stop();
-                string cpu = metrics.CpuPercent is double c ? $"{c:F1}%" : "—";
-                string ram = $"{metrics.PrivateMemoryMb:F1} MiB";
-                string ui = $"{sw.Elapsed.TotalMilliseconds:F1} ms";
-                panel.ManagerCpuText = cpu;
-                panel.ManagerRamText = ram;
-                panel.ManagerUiLatencyText = ui;
-                panel.SystemHealthSummaryText = panel.AttentionServersCount > 0
-                    ? $"{panel.AttentionServersCount} alerta(s)"
-                    : "Operacional";
-                panel.ManagerMetricsText = $"Gestor: CPU {cpu} · RAM {ram} · UI {ui}";
+                var sw = Stopwatch.StartNew();
+                Dispatcher.BeginInvoke(() =>
+                {
+                    sw.Stop();
+                    string cpu = metrics.CpuPercent is double c ? $"{c:F1}%" : "—";
+                    string ram = $"{metrics.PrivateMemoryMb:F1} MiB";
+                    string ui = $"{sw.Elapsed.TotalMilliseconds:F1} ms";
+                    panel.ManagerCpuText = cpu;
+                    panel.ManagerRamText = ram;
+                    panel.ManagerUiLatencyText = ui;
+                    panel.SystemHealthSummaryText = panel.AttentionServersCount > 0
+                        ? $"{panel.AttentionServersCount} alerta(s)"
+                        : "Operacional";
+                    panel.ManagerMetricsText = $"Gestor: CPU {cpu} · RAM {ram} · UI {ui}";
+                });
+            };
+            consoleUpdatedHandler = id => Dispatcher.BeginInvoke(() => RefreshSelectedConsole(id));
+            rconActivityHandler = (id, ok, status, telemetry) => observation?.RecordRconTelemetry(id, ok, status, telemetry);
+            recoveryEventHandler = entry => Dispatcher.BeginInvoke(() =>
+                panel.MergePersistedActivities([new ActivityItem(entry.FinishedUtc, "Recuperação", $"{entry.TargetLabel}: {entry.Message}", entry.TargetLabel)]));
+            automationHistoryHandler = () => Dispatcher.BeginInvoke(() =>
+            {
+                if (automationScheduler is null) return;
+                var recent = automationScheduler.GetHistorySnapshot()
+                    .TakeLast(5)
+                    .Select(h => new ActivityItem(h.FinishedUtc, "Automatização", $"{h.TaskName} ({h.Status}): {h.Message}"));
+                panel.MergePersistedActivities(recent);
             });
-        };
-        consoleUpdatedHandler = id => Dispatcher.BeginInvoke(() => RefreshSelectedConsole(id));
-        rconActivityHandler = (id, ok, status, telemetry) => observation?.RecordRconTelemetry(id, ok, status, telemetry);
-        recoveryEventHandler = entry => Dispatcher.BeginInvoke(() =>
-            panel.MergePersistedActivities([new ActivityItem(entry.FinishedUtc, "Recuperação", $"{entry.TargetLabel}: {entry.Message}", entry.TargetLabel)]));
-        automationHistoryHandler = () => Dispatcher.BeginInvoke(() =>
-        {
-            if (automationScheduler is null) return;
-            var recent = automationScheduler.GetHistorySnapshot()
-                .TakeLast(5)
-                .Select(h => new ActivityItem(h.FinishedUtc, "Automatização", $"{h.TaskName} ({h.Status}): {h.Message}"));
-            panel.MergePersistedActivities(recent);
-        });
+
+            lifecycle.SnapshotChanged += lifecycleSnapshotHandler;
+            observation.ObservationUpdated += observationUpdatedHandler;
+            observation.LogBatchReady += logBatchReadyHandler;
+            observation.ManagerMetricsUpdated += managerMetricsUpdatedHandler;
+            rconService.ConsoleUpdated += consoleUpdatedHandler;
+            rconService.RconActivityObserved += rconActivityHandler;
+            autoRecovery.RecoveryEventRecorded += recoveryEventHandler;
+            automationScheduler.HistoryChanged += automationHistoryHandler;
+        }
+
         panelSelectedChangedHandler = () =>
         {
             RefreshSelectedLogView();
@@ -421,65 +584,69 @@ public partial class MainWindow
             _ = RefreshSelectedInstanceContextAsync();
         };
         panelConsoleFilterChangedHandler = () => RefreshSelectedConsole(panel.Selected?.Data.Id);
-
-        lifecycle.SnapshotChanged += lifecycleSnapshotHandler;
-        observation.ObservationUpdated += observationUpdatedHandler;
-        observation.LogBatchReady += logBatchReadyHandler;
-        observation.ManagerMetricsUpdated += managerMetricsUpdatedHandler;
-        rconService.ConsoleUpdated += consoleUpdatedHandler;
-        rconService.RconActivityObserved += rconActivityHandler;
-        autoRecovery.RecoveryEventRecorded += recoveryEventHandler;
-        automationScheduler.HistoryChanged += automationHistoryHandler;
         panel.SelectedChanged += panelSelectedChangedHandler;
         panel.ConsoleFilterChanged += panelConsoleFilterChangedHandler;
 
         StartOptionalDispatcherTelemetryProbe();
 
-        logFlushTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        if (!workerModeActive)
         {
-            Interval = TimeSpan.FromSeconds(2)
-        };
-        logFlushTimer.Tick += (_, _) =>
-        {
-            if (observation is null || !editingProfile || WindowState == WindowState.Minimized) return;
-            bool hasRunningOrTransition = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
-            logFlushTimer.Interval = hasRunningOrTransition
-                ? TimeSpan.FromMilliseconds(250)
-                : TimeSpan.FromSeconds(2);
-            observation.FlushLogNotifications(panel.LogQuery, panel.Selected?.Data.Id);
-        };
-        logFlushTimer.Start();
+            logFlushTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            logFlushTimer.Tick += (_, _) =>
+            {
+                if (observation is null || !editingProfile || WindowState == WindowState.Minimized) return;
+                bool hasRunningOrTransition = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
+                logFlushTimer.Interval = hasRunningOrTransition
+                    ? TimeSpan.FromMilliseconds(250)
+                    : TimeSpan.FromSeconds(2);
+                observation.FlushLogNotifications(panel.LogQuery, panel.Selected?.Data.Id);
+            };
+            logFlushTimer.Start();
 
-        metricsTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(5)
-        };
-        metricsTimer.Tick += async (_, _) =>
-        {
-            if (observation is null || !editingProfile) return;
-            bool hasActiveInstances = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
-            metricsTimer.Interval = WindowState == WindowState.Minimized
-                ? TimeSpan.FromSeconds(10)
-                : (hasActiveInstances ? TimeSpan.FromSeconds(2.5) : TimeSpan.FromSeconds(5));
-            if (Interlocked.Exchange(ref metricsSampling, 1) == 1) return;
-            try
+            metricsTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
             {
-                string[] ids = panel.VisibleInstances.Select(v => v.Data.Id).ToArray();
-                await Task.Run(() => observation.SampleActiveInstancesAndManager(ids));
-            }
-            finally
+                Interval = TimeSpan.FromSeconds(5)
+            };
+            metricsTimer.Tick += async (_, _) =>
             {
-                Interlocked.Exchange(ref metricsSampling, 0);
-            }
-        };
-        metricsTimer.Start();
+                if (observation is null || !editingProfile) return;
+                bool hasActiveInstances = panel.AllInstances.Any(v => v.LifecycleState != InstanceLifecycleState.Stopped);
+                metricsTimer.Interval = WindowState == WindowState.Minimized
+                    ? TimeSpan.FromSeconds(10)
+                    : (hasActiveInstances ? TimeSpan.FromSeconds(2.5) : TimeSpan.FromSeconds(5));
+                if (Interlocked.Exchange(ref metricsSampling, 1) == 1) return;
+                try
+                {
+                    string[] ids = panel.VisibleInstances.Select(v => v.Data.Id).ToArray();
+                    await Task.Run(() => observation.SampleActiveInstancesAndManager(ids));
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref metricsSampling, 0);
+                }
+            };
+            metricsTimer.Start();
+        }
     }
 
     private void RefreshSelectedLogView()
     {
         panel.ClipboardNotice = "";
         var sel = panel.Selected;
-        if (sel is null || observation is null || !sel.IsProfileMode)
+        if (sel is null || !sel.IsProfileMode)
+        {
+            panel.ApplyLogSnapshot("", new InstanceLogSnapshot([], 0, 0, false));
+            return;
+        }
+        if (workerModeActive && workerBridge is not null)
+        {
+            _ = RefreshRemoteLogsAsync(sel.Data.Id);
+            return;
+        }
+        if (observation is null)
         {
             panel.ApplyLogSnapshot("", new InstanceLogSnapshot([], 0, 0, false));
             return;
@@ -490,9 +657,452 @@ public partial class MainWindow
 
     private void RefreshSelectedConsole(string? instanceId)
     {
-        if (rconService is null || string.IsNullOrEmpty(instanceId) || panel.Selected?.Data.Id != instanceId) return;
+        if (string.IsNullOrEmpty(instanceId) || panel.Selected?.Data.Id != instanceId) return;
+        if (workerModeActive && workerBridge is not null)
+        {
+            _ = RefreshRemoteConsoleAsync(instanceId);
+            return;
+        }
+        if (rconService is null) return;
         panel.ApplyConsoleSnapshot(instanceId, rconService.GetConsoleSnapshot(instanceId, panel.ConsoleQuery));
         ScrollConsoleToBottomIfAuto();
+    }
+
+    private async Task RefreshRemoteLogsAsync(string instanceId)
+    {
+        if (workerBridge is null || windowLifetimeCts.IsCancellationRequested) return;
+        try
+        {
+            var resp = await workerBridge.GetInstanceLogsAsync(instanceId, panel.LogQuery, windowLifetimeCts.Token);
+            panel.ApplyRemoteLogLines(instanceId, resp);
+        }
+        catch { }
+    }
+
+    private async Task RefreshRemoteConsoleAsync(string instanceId)
+    {
+        if (workerBridge is null || windowLifetimeCts.IsCancellationRequested) return;
+        try
+        {
+            var resp = await workerBridge.GetConsoleHistoryAsync(instanceId, panel.ConsoleQuery, windowLifetimeCts.Token);
+            panel.ApplyRemoteConsoleLines(instanceId, resp.Lines);
+            ScrollConsoleToBottomIfAuto();
+        }
+        catch { }
+    }
+
+    private void RefreshAutonomousModeView()
+    {
+        if (AutonomousModeControl is null) return;
+        AutonomousModeControl.ApplyState(
+            panel.WorkerStatus,
+            panel.AutonomousSettings,
+            panel.WorkerIpcLatencyMs,
+            workerModeActive);
+    }
+
+    private void RefreshManagerUpdateView()
+    {
+        if (ManagerUpdateControl is null) return;
+        ManagerUpdateControl.ApplyState(
+            panel.LatestSelfUpdateStatus,
+            panel.IsWorkerConnected);
+    }
+
+    private void WireManagerUpdateControl()
+    {
+        if (ManagerUpdateControl is null) return;
+
+        ManagerUpdateControl.CheckNowRequested += async () =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            try
+            {
+                var updated = await workerBridge.SelfUpdateStatusCommandAsync(new SelfUpdateActionRequest("CheckNow"), windowLifetimeCts.Token);
+                panel.ApplySelfUpdateStatus(updated);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Verificar atualização do gestor", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.DownloadRequested += async () =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            try
+            {
+                var updated = await workerBridge.SelfUpdateStatusCommandAsync(new SelfUpdateActionRequest("Download"), windowLifetimeCts.Token);
+                panel.ApplySelfUpdateStatus(updated);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Descarregar atualização do gestor", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.ApplyRequested += async targetVersion =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            bool requiresStop = panel.LatestSelfUpdateStatus?.RequiresServerStop == true;
+            string impactMsg = requiresStop
+                ? "Esta atualização requer paragem controlada dos servidores CS2 em execução e reinício do Worker."
+                : "Os servidores CS2 em execução serão preservados durante o reinício controlado do Worker e da interface.";
+            if (MessageBox.Show(
+                this,
+                $"Deseja aplicar a atualização do gestor para v{targetVersion}?\n\n{impactMsg}",
+                "Confirmar atualização do gestor",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            try
+            {
+                var resp = await workerBridge.SelfUpdateOperationCommandAsync(
+                    new SelfUpdateActionRequest("ApplyNow", TargetVersion: targetVersion),
+                    windowLifetimeCts.Token);
+                MessageBox.Show(this, resp.Summary, "Atualização do gestor", MessageBoxButton.OK,
+                    resp.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Atualizar gestor", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.CancelRequested += async () =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            try
+            {
+                var updated = await workerBridge.SelfUpdateStatusCommandAsync(new SelfUpdateActionRequest("Cancel"), windowLifetimeCts.Token);
+                panel.ApplySelfUpdateStatus(updated);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Cancelar atualização", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.RollbackRequested += async prevVersion =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            string verLabel = string.IsNullOrWhiteSpace(prevVersion) ? "anterior" : $"v{prevVersion}";
+            if (MessageBox.Show(
+                this,
+                $"Deseja reverter o gestor para a versão {verLabel} através do processo independente CS2Servers.Updater?",
+                "Confirmar reversão do gestor",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+
+            try
+            {
+                var resp = await workerBridge.SelfUpdateOperationCommandAsync(
+                    new SelfUpdateActionRequest("Rollback", TargetVersion: prevVersion),
+                    windowLifetimeCts.Token);
+                MessageBox.Show(this, resp.Summary, "Reversão do gestor", MessageBoxButton.OK,
+                    resp.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Reversão do gestor", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.ClearQuarantineRequested += async () =>
+        {
+            if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+            if (MessageBox.Show(
+                this,
+                "Limpar a quarentena permitirá tentar novamente versões que falharam anteriormente. Continuar?",
+                "Limpar quarentena",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            try
+            {
+                var updated = await workerBridge.SelfUpdateStatusCommandAsync(new SelfUpdateActionRequest("ClearQuarantine"), windowLifetimeCts.Token);
+                panel.ApplySelfUpdateStatus(updated);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Limpar quarentena", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+
+        ManagerUpdateControl.SettingsSaveRequested += async updated =>
+        {
+            try
+            {
+                if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                {
+                    var fresh = await workerBridge.SelfUpdateStatusCommandAsync(
+                        new SelfUpdateActionRequest("SaveSettings", Settings: updated),
+                        windowLifetimeCts.Token);
+                    panel.ApplySelfUpdateStatus(fresh);
+                }
+                else
+                {
+                    var store = new CS2Servers.Core.SelfUpdate.SelfUpdateSettingsStore(AppMetadata.GetProfileDirectory());
+                    var saved = await store.SaveAsync(updated, isProductionChannelAuthenticated: false, windowLifetimeCts.Token);
+                    ManagerUpdateControl.ApplyState(panel.LatestSelfUpdateStatus, panel.IsWorkerConnected, saved);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MessageBox.Show(this, ex.Message, "Preferências de atualização", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshManagerUpdateView();
+            }
+        };
+    }
+
+    private void WireAutonomousModeControl()
+    {
+        if (AutonomousModeControl is null) return;
+
+        AutonomousModeControl.SettingsSaveRequested += async updated =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                var saved = await workerBridge.SaveAutonomousSettingsAsync(updated);
+                panel.AutonomousSettings = saved;
+            }
+            else
+            {
+                var storeSettings = new CS2Servers.Core.Autonomous.AutonomousSettingsStore(AppMetadata.GetProfileDirectory());
+                panel.AutonomousSettings = await storeSettings.SaveAsync(updated);
+            }
+            RefreshAutonomousModeView();
+        };
+
+        AutonomousModeControl.AutostartToggleRequested += async enable =>
+        {
+            try
+            {
+                if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                {
+                    await workerBridge.SetAutostartAsync(enable);
+                    var fresh = await workerBridge.GetOperationalSnapshotAsync();
+                    panel.ApplyWorkerOperationalSnapshot(fresh, workerBridge.LastRoundTripMs);
+                }
+                else
+                {
+                    var mgr = new CS2Servers.Core.Autonomous.WindowsAutostartManager();
+                    var profileDir = AppMetadata.GetProfileDirectory();
+                    if (enable)
+                        await mgr.EnableAsync(WorkerBridgeService.GetWorkerExecutablePath(), profileDir);
+                    else
+                        await mgr.DisableAsync();
+                    var storeSettings = new CS2Servers.Core.Autonomous.AutonomousSettingsStore(profileDir);
+                    var cur = await storeSettings.LoadAsync();
+                    panel.AutonomousSettings = await storeSettings.SaveAsync(cur with { StartWithWindows = enable });
+                    RefreshAutonomousModeView();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or FileNotFoundException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                MessageBox.Show(this, ex.Message, "Arranque automático", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RefreshAutonomousModeView();
+            }
+        };
+
+        AutonomousModeControl.StartWorkerRequested += async () =>
+        {
+            if (workerBridge is null) return;
+            await workerBridge.StartOrRestartWorkerProcessAsync(restartIfRunning: false);
+            await SyncWithWorkerAsync(startIfStopped: false);
+        };
+
+        AutonomousModeControl.RestartWorkerRequested += async () =>
+        {
+            if (workerBridge is null) return;
+            await workerBridge.StartOrRestartWorkerProcessAsync(restartIfRunning: true);
+            await SyncWithWorkerAsync(startIfStopped: false);
+        };
+
+        AutonomousModeControl.StopWorkerRequested += async () =>
+        {
+            if (workerBridge is null) return;
+            if (panel.IsMaintenanceActive && MessageBox.Show(
+                this,
+                $"Existe manutenção crítica ativa ('{panel.ActiveMaintenanceStatusText}'). Deseja mesmo parar o Worker?",
+                "Manutenção ativa",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+
+            await workerBridge.ShutdownWorkerAsync(stopServers: false, "Parado pelo painel Modo autónomo 24/7");
+            panel.ApplyWorkerDisconnected("Worker parado manualmente (servidores mantidos)");
+        };
+
+        AutonomousModeControl.StopAllRequested += async () =>
+        {
+            if (workerBridge is null) return;
+            if (MessageBox.Show(
+                this,
+                "Parar todos os servidores CS2 geridos e encerrar o Worker autónomo?",
+                "Confirmar paragem completa",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+
+            await workerBridge.ShutdownWorkerAsync(stopServers: true, "Paragem completa pelo painel Modo autónomo 24/7");
+            panel.ApplyWorkerDisconnected("Worker e servidores parados");
+        };
+
+        AutonomousModeControl.DiagnosticsRequested += async () =>
+        {
+            if (workerBridge is null) return;
+            try
+            {
+                var diag = await workerBridge.GetDiagnosticsAsync();
+                string summary =
+                    $"Worker PID: {diag.Status.ProcessId} ({diag.Status.WindowsAccount})\n" +
+                    $"Pipe comandos: {diag.IpcCommandPipe}\n" +
+                    $"Pipe eventos: {diag.IpcEventPipe}\n" +
+                    $"Subscritores ativos: {diag.ActiveEventSubscribers}\n" +
+                    $"Pedidos IPC: {diag.TotalRequestsHandled} (rejeitados: {diag.RejectedRequests})\n\n" +
+                    $"Últimas entradas:\n" +
+                    string.Join(Environment.NewLine, diag.RecentWorkerLogs.TakeLast(12));
+                MessageBox.Show(this, summary, "Diagnóstico do Worker IPC", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Diagnóstico do Worker", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        };
+
+        AutonomousModeControl.OpenLogsRequested += () =>
+        {
+            string logsDir = Path.Combine(AppMetadata.GetProfileDirectory(), "logs");
+            Directory.CreateDirectory(logsDir);
+            Process.Start(new ProcessStartInfo { FileName = logsDir, UseShellExecute = true });
+        };
+    }
+
+    private async Task SyncWithWorkerAsync(bool startIfStopped)
+    {
+        if (!workerModeActive || workerBridge is null || windowLifetimeCts.IsCancellationRequested)
+            return;
+        try
+        {
+            var snap = await workerBridge.ConnectAndSyncAsync(startIfStopped, windowLifetimeCts.Token);
+            if (snap is not null && !windowLifetimeCts.IsCancellationRequested)
+            {
+                panel.ApplyWorkerOperationalSnapshot(snap, workerBridge.LastRoundTripMs);
+                try
+                {
+                    var selfUpd = await workerBridge.GetSelfUpdateStatusAsync(windowLifetimeCts.Token);
+                    if (!windowLifetimeCts.IsCancellationRequested)
+                        panel.ApplySelfUpdateStatus(selfUpd);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    panel.ApplySelfUpdateStatus(null);
+                }
+                _ = RefreshGovernanceAndNotificationsAsync();
+                RefreshSelectedLogView();
+                RefreshSelectedConsole(panel.Selected?.Data.Id);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            panel.ApplyWorkerDisconnected($"Falha ao sincronizar com o Worker: {ex.Message}");
+        }
+    }
+
+    private void HandleWorkerIpcEvent(IpcEventEnvelope evt)
+    {
+        if (!workerModeActive || windowLifetimeCts.IsCancellationRequested)
+            return;
+
+        switch (evt.Kind)
+        {
+            case IpcEventKind.SnapshotRefreshRequired:
+                _ = SyncWithWorkerAsync(startIfStopped: false);
+                break;
+
+            case IpcEventKind.InstanceStateChanged:
+            {
+                var dto = WorkerBridgeService.DeserializePayload<InstanceRuntimeDto>(evt.PayloadJson);
+                if (dto is not null)
+                    panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(dto));
+                break;
+            }
+
+            case IpcEventKind.ObservationUpdated:
+            {
+                var dto = WorkerBridgeService.DeserializePayload<InstanceObservationDto>(evt.PayloadJson);
+                if (dto is not null)
+                    panel.ApplyObservation(WorkerBridgeService.ToObservationSnapshot(dto));
+                break;
+            }
+
+            case IpcEventKind.ConsoleUpdated:
+                if (!string.IsNullOrEmpty(evt.TargetId) && panel.Selected?.Data.Id == evt.TargetId)
+                    RefreshSelectedConsole(evt.TargetId);
+                break;
+
+            case IpcEventKind.LogBatchUpdated:
+                if (!string.IsNullOrEmpty(evt.TargetId) && panel.Selected?.Data.Id == evt.TargetId)
+                    RefreshSelectedLogView();
+                break;
+
+            case IpcEventKind.WorkerStatusChanged:
+            {
+                var st = WorkerBridgeService.DeserializePayload<WorkerStatusDto>(evt.PayloadJson);
+                if (st is not null)
+                    panel.ApplyWorkerStatus(st, workerBridge?.LastRoundTripMs);
+                break;
+            }
+
+            case IpcEventKind.UpdatesChanged:
+            {
+                var sum = WorkerBridgeService.DeserializePayload<DashboardUpdateSummary>(evt.PayloadJson);
+                if (sum is not null)
+                    panel.ApplyUpdateSummary(sum);
+                break;
+            }
+
+            case IpcEventKind.MaintenanceUpdated:
+                if (AutomationsHost.Content is Views.AutomationsView auto)
+                    auto.RefreshAllViews();
+                break;
+
+            case IpcEventKind.AutomationsChanged:
+                _ = RefreshPersistedActivityFeedAsync();
+                break;
+
+            case IpcEventKind.SelfUpdateChanged:
+            {
+                var selfUpd = WorkerBridgeService.DeserializePayload<SelfUpdateStatusDto>(evt.PayloadJson);
+                panel.ApplySelfUpdateStatus(selfUpd);
+                break;
+            }
+
+            case IpcEventKind.NotificationsChanged:
+                _ = RefreshNotificationCenterAsync();
+                break;
+
+            case IpcEventKind.SystemHealthChanged:
+            {
+                var h = WorkerBridgeService.DeserializePayload<SystemHealthSummaryDto>(evt.PayloadJson);
+                panel.ApplySystemHealth(h, isDataFresh: true);
+                break;
+            }
+
+            case IpcEventKind.GovernanceSettingsChanged:
+                _ = RefreshGovernanceAndNotificationsAsync();
+                break;
+        }
     }
 
     private void ScrollConsoleToBottomIfAuto()
@@ -591,8 +1201,11 @@ public partial class MainWindow
 
     private void DisposeLifecycle()
     {
-        SystemEvents.TimeChanged -= OnSystemTimeChanged;
-        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        if (!workerModeActive)
+        {
+            SystemEvents.TimeChanged -= OnSystemTimeChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        }
         telemetryCts?.Cancel();
         telemetryCts?.Dispose();
         telemetryCts = null;
@@ -600,6 +1213,11 @@ public partial class MainWindow
         windowLifetimeCts.Dispose();
         logFlushTimer?.Stop();
         metricsTimer?.Stop();
+
+        if (workerBridge is not null)
+        {
+            try { workerBridge.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
 
         if (lifecycle is not null && lifecycleSnapshotHandler is not null)
             lifecycle.SnapshotChanged -= lifecycleSnapshotHandler;
@@ -618,10 +1236,36 @@ public partial class MainWindow
             autoRecovery.RecoveryEventRecorded -= recoveryEventHandler;
         if (automationScheduler is not null && automationHistoryHandler is not null)
             automationScheduler.HistoryChanged -= automationHistoryHandler;
+        if (automationScheduler is not null && schedulerPluginTickHandler is not null)
+            automationScheduler.PeriodicTickAsync -= schedulerPluginTickHandler;
+        if (pluginAutoUpdate is not null && pluginUpdateStateChangedHandler is not null)
+            pluginAutoUpdate.StateChanged -= pluginUpdateStateChangedHandler;
+        if (maintenanceOrchestrator is not null && maintenanceStateChangedHandler is not null)
+            maintenanceOrchestrator.StateChanged -= maintenanceStateChangedHandler;
+        if (centralUpdateCoordinator is not null && centralUpdateStateChangedHandler is not null)
+            centralUpdateCoordinator.StateChanged -= centralUpdateStateChangedHandler;
+        if (centralUpdateCoordinator is not null)
+        {
+            try { centralUpdateCoordinator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+        if (pluginAutoUpdate is not null)
+        {
+            try { pluginAutoUpdate.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+        if (maintenanceOrchestrator is not null)
+        {
+            try { maintenanceOrchestrator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
         if (panelSelectedChangedHandler is not null)
             panel.SelectedChanged -= panelSelectedChangedHandler;
         if (panelConsoleFilterChangedHandler is not null)
             panel.ConsoleFilterChanged -= panelConsoleFilterChangedHandler;
+        if (panelWorkerStateUpdatedHandler is not null)
+            panel.WorkerStateUpdated -= panelWorkerStateUpdatedHandler;
+        if (panelSelfUpdateStatusUpdatedHandler is not null)
+            panel.SelfUpdateStatusUpdated -= panelSelfUpdateStatusUpdatedHandler;
+        if (panelGovernanceStateUpdatedHandler is not null)
+            panel.GovernanceStateUpdated -= panelGovernanceStateUpdatedHandler;
 
         if (automationScheduler is not null)
         {
@@ -653,6 +1297,70 @@ public partial class MainWindow
                 "Operação em curso",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
+            return;
+        }
+
+        if (workerModeActive)
+        {
+            if (workerBridge is not null && panel.IsWorkerConnected && IsVisible)
+            {
+                int workerActiveCount = panel.VisibleInstances.Count(v =>
+                    v.IsProfileMode && v.LifecycleState is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready);
+                bool hasMaint = panel.IsMaintenanceActive;
+                var dlg = new CloseActionDialog(
+                    workerActiveCount,
+                    panel.AutonomousSettings.ContinueAfterUiClose,
+                    hasMaint,
+                    panel.ActiveMaintenanceStatusText)
+                { Owner = this };
+
+                dlg.ShowDialog();
+                switch (dlg.SelectedChoice)
+                {
+                    case WorkerCloseChoice.Cancel:
+                        e.Cancel = true;
+                        return;
+
+                    case WorkerCloseChoice.CloseUiOnly:
+                        return;
+
+                    case WorkerCloseChoice.StopWorkerKeepServers:
+                        e.Cancel = true;
+                        Shell.IsEnabled = false;
+                        try
+                        {
+                            await workerBridge.ShutdownWorkerAsync(stopServers: false, "Paragem do Worker pedida no fecho da interface");
+                        }
+                        catch { }
+                        finally { Shell.IsEnabled = true; }
+                        Closing -= OnWindowClosing;
+                        Close();
+                        return;
+
+                    case WorkerCloseChoice.StopServersAndWorker:
+                        if (hasMaint && MessageBox.Show(
+                            this,
+                            $"Existe manutenção crítica em curso ('{panel.ActiveMaintenanceStatusText}'). Deseja mesmo parar os servidores e o Worker?",
+                            "Confirmar paragem crítica",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                        {
+                            e.Cancel = true;
+                            return;
+                        }
+                        e.Cancel = true;
+                        Shell.IsEnabled = false;
+                        try
+                        {
+                            await workerBridge.ShutdownWorkerAsync(stopServers: true, "Paragem completa pedida no fecho da interface");
+                        }
+                        catch { }
+                        finally { Shell.IsEnabled = true; }
+                        Closing -= OnWindowClosing;
+                        Close();
+                        return;
+                }
+            }
             return;
         }
 
@@ -745,23 +1453,43 @@ public partial class MainWindow
 
         panel.Selected = panel.VisibleInstances.FirstOrDefault(e => e.Data.Id == selected) ?? panel.VisibleInstances.FirstOrDefault();
 
-        if (lifecycle is not null)
+        if (workerModeActive)
         {
-            var reconciled = await lifecycle.ReconcileAllAsync(entries.Select(e => (e.Id, e.Port)).ToArray());
-            foreach (var snap in reconciled.Values)
-                panel.ApplyLifecycleSnapshot(snap);
+            if (automationScheduler is not null && !automationScheduler.IsInitialized)
+                await automationScheduler.InitializeAsync(startTimer: false);
+            bool startWorker = !workerSyncStarted;
+            workerSyncStarted = true;
+            _ = SyncWithWorkerAsync(startIfStopped: startWorker);
         }
-        if (observation is not null)
+        else
         {
-            string[] ids = entries.Select(e => e.Id).ToArray();
-            await Task.Run(() => observation.SampleActiveInstancesAndManager(ids));
-        }
-        if (automationScheduler is not null)
-        {
-            if (!automationScheduler.IsInitialized)
-                await automationScheduler.InitializeAsync();
-            else
-                await automationScheduler.NotifyTimeOrSystemResumeAsync();
+            if (lifecycle is not null)
+            {
+                var reconciled = await lifecycle.ReconcileAllAsync(entries.Select(e => (e.Id, e.Port)).ToArray());
+                foreach (var snap in reconciled.Values)
+                    panel.ApplyLifecycleSnapshot(snap);
+            }
+            if (observation is not null)
+            {
+                string[] ids = entries.Select(e => e.Id).ToArray();
+                await Task.Run(() => observation.SampleActiveInstancesAndManager(ids));
+            }
+            if (automationScheduler is not null)
+            {
+                if (!automationScheduler.IsInitialized)
+                    await automationScheduler.InitializeAsync();
+                else
+                    await automationScheduler.NotifyTimeOrSystemResumeAsync();
+            }
+            if (maintenanceOrchestrator is not null)
+                await maintenanceOrchestrator.InitializeAndRecoverAsync();
+            if (pluginAutoUpdate is not null && editingProfile)
+                await pluginAutoUpdate.InitializeAndRecoverAsync();
+            if (centralUpdateCoordinator is not null && editingProfile)
+            {
+                await centralUpdateCoordinator.InitializeAsync();
+                RefreshDashboardUpdatesFromCoordinator();
+            }
         }
         _ = RefreshPersistedActivityFeedAsync();
         _ = RefreshWorkshopArtworkListAsync();
@@ -806,6 +1534,15 @@ public partial class MainWindow
     {
         snapshot = await Task.Run(() => store.SaveAsync(snapshot!, document));
         ShowProfile();
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                var updated = await workerBridge.ReloadProfilesAsync(windowLifetimeCts.Token);
+                panel.ApplyWorkerOperationalSnapshot(updated, workerBridge.LastRoundTripMs);
+            }
+            catch { }
+        }
     }
 
     private async void ImportProfile(object sender, RoutedEventArgs e)
@@ -877,9 +1614,11 @@ public partial class MainWindow
         bool restartAfterSave = false;
         var editor = new InstanceEditor(draft, id is not null, async result =>
         {
-            if (id is not null && lifecycle is not null)
+            if (id is not null && (workerModeActive || lifecycle is not null))
             {
-                var state = lifecycle.GetSnapshot(id).State;
+                var state = workerModeActive
+                    ? (panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.LifecycleState ?? InstanceLifecycleState.Stopped)
+                    : lifecycle!.GetSnapshot(id).State;
                 bool active = state is InstanceLifecycleState.StartRequested or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready or InstanceLifecycleState.Stopping;
                 if (active && RequiresRestart(original, result))
                 {
@@ -915,13 +1654,21 @@ public partial class MainWindow
             await SaveDocument(doc);
         }) { Owner = this };
 
-        if (editor.ShowDialog() == true && restartAfterSave && id is not null && lifecycle is not null)
+        if (editor.ShowDialog() == true && restartAfterSave && id is not null)
         {
             try
             {
-                autoRecovery?.MarkIntentionalStop(id);
-                var launch = ServerConfigGenerator.ExtractLaunchProfile(editor.Result);
-                await lifecycle.RestartAsync(launch);
+                if (workerModeActive && workerBridge is not null)
+                {
+                    var rt = await workerBridge.RestartInstanceAsync(id, "Configuração editada");
+                    panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+                }
+                else if (lifecycle is not null)
+                {
+                    autoRecovery?.MarkIntentionalStop(id);
+                    var launch = ServerConfigGenerator.ExtractLaunchProfile(editor.Result);
+                    await lifecycle.RestartAsync(launch);
+                }
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
@@ -940,9 +1687,11 @@ public partial class MainWindow
     private async Task ArchiveInstanceByIdAsync(string id)
     {
         if (!RequireProfile()) return;
-        if (lifecycle is not null)
+        if (workerModeActive || lifecycle is not null)
         {
-            var state = lifecycle.GetSnapshot(id).State;
+            var state = workerModeActive
+                ? (panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.LifecycleState ?? InstanceLifecycleState.Stopped)
+                : lifecycle!.GetSnapshot(id).State;
             if (state == InstanceLifecycleState.ExternalConflict)
             {
                 MessageBox.Show(this, "Existe um processo ou porta em conflito cuja identidade não foi confirmada. Resolva o conflito antes de arquivar.", "Conflito externo", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -952,8 +1701,13 @@ public partial class MainWindow
             {
                 if (MessageBox.Show(this, "Esta instância está ativa. Deseja pará-la antes de arquivar?", "Arquivar", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                     return;
-                autoRecovery?.MarkIntentionalStop(id);
-                await lifecycle.StopAsync(id);
+                if (workerModeActive && workerBridge is not null)
+                    await workerBridge.StopInstanceAsync(id, "Paragem antes de arquivar");
+                else if (lifecycle is not null)
+                {
+                    autoRecovery?.MarkIntentionalStop(id);
+                    await lifecycle.StopAsync(id);
+                }
             }
         }
         if (MessageBox.Show(this, "Arquivar esta instância? A configuração será conservada.", "Arquivar", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
@@ -1002,6 +1756,20 @@ public partial class MainWindow
 
     private async Task StartInstanceByIdAsync(string id)
     {
+        if (workerModeActive && workerBridge is not null)
+        {
+            string name = panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.Data.Name ?? id;
+            try
+            {
+                var rt = await workerBridge.StartInstanceAsync(id, "Pedido pela interface Desktop");
+                panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+                panel.AddActivity($"Arranque pedido ao Worker: {name}.", "Ciclo de vida", id);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            { MessageBox.Show(this, ex.Message, "Não foi possível iniciar", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            return;
+        }
+
         if (lifecycle is null) return;
         var profile = GetLaunchProfileById(id);
         if (profile is null) return;
@@ -1022,8 +1790,22 @@ public partial class MainWindow
 
     private async Task StopInstanceByIdAsync(string id)
     {
-        if (lifecycle is null || !RequireProfile()) return;
+        if (!RequireProfile()) return;
         string name = panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.Data.Name ?? id;
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                var rt = await workerBridge.StopInstanceAsync(id, "Paragem pedida pela interface Desktop");
+                panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+                panel.AddActivity($"Paragem pedida ao Worker: {name}.", "Ciclo de vida", id);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            { MessageBox.Show(this, ex.Message, "Não foi possível parar", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            return;
+        }
+
+        if (lifecycle is null) return;
         try
         {
             autoRecovery?.MarkIntentionalStop(id);
@@ -1042,6 +1824,20 @@ public partial class MainWindow
 
     private async Task RestartInstanceByIdAsync(string id)
     {
+        if (workerModeActive && workerBridge is not null)
+        {
+            string name = panel.VisibleInstances.FirstOrDefault(v => v.Data.Id == id)?.Data.Name ?? id;
+            try
+            {
+                var rt = await workerBridge.RestartInstanceAsync(id, "Reinício pedido pela interface Desktop");
+                panel.ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+                panel.AddActivity($"Reinício pedido ao Worker: {name}.", "Ciclo de vida", id);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            { MessageBox.Show(this, ex.Message, "Não foi possível reiniciar", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            return;
+        }
+
         if (lifecycle is null) return;
         var profile = GetLaunchProfileById(id);
         if (profile is null) return;
@@ -1235,7 +2031,24 @@ public partial class MainWindow
     private async Task ExecuteRconAsync(string command)
     {
         var sel = panel.Selected;
-        if (sel is null || rconService is null) return;
+        if (sel is null) return;
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                var resp = await workerBridge.SendRconAsync(sel.Data.Id, command);
+                await RefreshRemoteConsoleAsync(sel.Data.Id);
+                if (!resp.Succeeded && !string.IsNullOrWhiteSpace(resp.ErrorMessage))
+                    MessageBox.Show(this, resp.ErrorMessage, "Comando RCON", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException or TimeoutException)
+            {
+                MessageBox.Show(this, ex.Message, "Comando RCON", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return;
+        }
+
+        if (rconService is null) return;
         try
         {
             await rconService.SendCommandAsync(sel.Data.Id, sel.Data.Port, command);
@@ -1370,7 +2183,23 @@ public partial class MainWindow
     private async void RefreshPlayers(object sender, RoutedEventArgs e)
     {
         var sel = panel.Selected;
-        if (sel is null || rconService is null) return;
+        if (sel is null) return;
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                var dto = await workerBridge.QueryPlayersAsync(sel.Data.Id);
+                panel.ApplyRemotePlayers(sel.Data.Id, dto);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            {
+                sel.SetPlayersQueryError(ex.Message);
+                MessageBox.Show(this, ex.Message, "Consulta de jogadores", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return;
+        }
+
+        if (rconService is null) return;
         try
         {
             var result = await rconService.QueryPlayersAsync(sel.Data.Id, sel.Data.Port);
@@ -1387,7 +2216,24 @@ public partial class MainWindow
     private async void KickPlayer(object sender, RoutedEventArgs e)
     {
         var sel = panel.Selected;
-        if (sel is null || rconService is null || sender is not Button { Tag: ConnectedPlayer player }) return;
+        if (sel is null || sender is not Button { Tag: ConnectedPlayer player }) return;
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                if (MessageBox.Show(this, $"Expulsar o jogador '{player.Name}' (UserID {player.UserIdDisplay}) de '{sel.Data.Name}'?", "Expulsar jogador", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return;
+                var updated = await workerBridge.KickPlayerAsync(sel.Data.Id, player.SteamId ?? player.Name, "Expulso pelo administrador");
+                panel.ApplyRemotePlayers(sel.Data.Id, updated);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            {
+                MessageBox.Show(this, ex.Message, "Expulsar jogador", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return;
+        }
+
+        if (rconService is null) return;
         try
         {
             string cmd = RconCommandBuilder.BuildKick(player, "Expulso pelo administrador");
@@ -1407,11 +2253,29 @@ public partial class MainWindow
     private async void BanPlayer(object sender, RoutedEventArgs e)
     {
         var sel = panel.Selected;
-        if (sel is null || rconService is null || sender is not Button { Tag: ConnectedPlayer player }) return;
+        if (sel is null || sender is not Button { Tag: ConnectedPlayer player }) return;
 
         int? minutes = PromptBanDuration(player.Name);
         if (!minutes.HasValue) return;
 
+        if (workerModeActive && workerBridge is not null)
+        {
+            try
+            {
+                string durLabel = minutes.Value == 0 ? "permanente" : $"{minutes.Value} minutos";
+                if (MessageBox.Show(this, $"Confirmar banimento ({durLabel}) para '{player.Name}' (SteamID: {player.SteamIdDisplay}) em '{sel.Data.Name}'?", "Confirmar banimento", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return;
+                var updated = await workerBridge.BanPlayerAsync(sel.Data.Id, player.SteamId ?? player.Name, minutes.Value);
+                panel.ApplyRemotePlayers(sel.Data.Id, updated);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentOutOfRangeException or TimeoutException)
+            {
+                MessageBox.Show(this, ex.Message, "Banir jogador", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return;
+        }
+
+        if (rconService is null) return;
         try
         {
             string cmd = RconCommandBuilder.BuildBan(player, minutes.Value);
@@ -1466,5 +2330,254 @@ public partial class MainWindow
         };
         ok.Click += (_, _) => dialog.DialogResult = true;
         return dialog.ShowDialog() == true && combo.SelectedIndex >= 0 ? options[combo.SelectedIndex].Minutes : null;
+    }
+
+    private void OpenHistory(object sender, RoutedEventArgs e)
+    {
+        NavigateToSection(NavSection.History);
+    }
+
+    private void ToggleNotificationCenterClick(object sender, RoutedEventArgs e)
+    {
+        panel.IsNotificationCenterOpen = !panel.IsNotificationCenterOpen;
+        if (panel.IsNotificationCenterOpen)
+            _ = RefreshNotificationCenterAsync();
+    }
+
+    private void OpenSystemHealthDiagnosticClick(object sender, RoutedEventArgs e)
+    {
+        NavigateTargetFromKey(panel.SystemHealthTargetModule);
+    }
+
+    private void SelectSettingsSectionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string raw } || !int.TryParse(raw, out int sec))
+            return;
+
+        bool all = sec == 0;
+        SettingsCardGeneral1.Visibility = all || sec == 1 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardAboutInfo.Visibility = all || sec == 1 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardGeneral2.Visibility = all || sec == 2 ? Visibility.Visible : Visibility.Collapsed;
+        AutonomousModeControl.Visibility = all || sec == 3 ? Visibility.Visible : Visibility.Collapsed;
+        ManagerUpdateControl.Visibility = all || sec == 4 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardInterface10.Visibility = all || sec == 10 ? Visibility.Visible : Visibility.Collapsed;
+        CentralDiagnosticsControl.Visibility = all || sec == 11 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardsGrid.Visibility = (all || sec is 1 or 2 or 10) ? Visibility.Visible : Visibility.Collapsed;
+        SettingsGovernanceControl.SetVisibleSection(sec);
+
+        if (all || sec == 11)
+            _ = RefreshCentralDiagnosticsAsync();
+    }
+
+    private void NavigateTargetFromKey(string? target)
+    {
+        switch (target)
+        {
+            case "Automations": NavigateToSection(NavSection.Automations); break;
+            case "Cs2Base": NavigateToSection(NavSection.Cs2Base); break;
+            case "Extensions": NavigateToSection(NavSection.Extensions); break;
+            case "MapsWorkshop": NavigateToSection(NavSection.MapsWorkshop); break;
+            case "Backups": NavigateToSection(NavSection.Backups); break;
+            case "History": NavigateToSection(NavSection.History); break;
+            case "Servers": NavigateToSection(NavSection.Servers); break;
+            default:
+                NavigateToSection(NavSection.Settings);
+                _ = RefreshCentralDiagnosticsAsync();
+                break;
+        }
+    }
+
+    private void WireGovernanceAndNotificationControls()
+    {
+        panelGovernanceStateUpdatedHandler = () =>
+        {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SyncGovernanceControlsFromPanel); return; }
+            SyncGovernanceControlsFromPanel();
+        };
+        panel.GovernanceStateUpdated += panelGovernanceStateUpdatedHandler;
+
+        NotificationCenterControl.CloseRequested += () => panel.IsNotificationCenterOpen = false;
+        NotificationCenterControl.OpenModuleRequested += target =>
+        {
+            panel.IsNotificationCenterOpen = false;
+            NavigateTargetFromKey(target);
+        };
+        NotificationCenterControl.QueryRequested += async q => await RefreshNotificationCenterAsync(q);
+        NotificationCenterControl.MarkReadRequested += async id =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                await workerBridge.SendNotificationActionAsync(new NotificationActionRequest("MarkRead", NotificationId: id));
+            await RefreshNotificationCenterAsync();
+        };
+        NotificationCenterControl.MarkAllReadRequested += async () =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                await workerBridge.SendNotificationActionAsync(new NotificationActionRequest("MarkAllRead"));
+            await RefreshNotificationCenterAsync();
+        };
+        NotificationCenterControl.ArchiveRequested += async id =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                await workerBridge.SendNotificationActionAsync(new NotificationActionRequest("Archive", NotificationId: id));
+            await RefreshNotificationCenterAsync();
+        };
+
+        SettingsGovernanceControl.NavigateModuleRequested += NavigateTargetFromKey;
+        SettingsGovernanceControl.SaveGovernanceRequested += async (settings, plainWebhook) =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                var saved = await workerBridge.SaveGovernanceSettingsAsync(settings, plainWebhook);
+                panel.LatestGovernanceSettings = saved;
+            }
+            else
+            {
+                MessageBox.Show(this, "Ligue o Worker para guardar alterações globais de governança.", "Worker offline", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        };
+        SettingsGovernanceControl.PreviewProfileRequested += async profile =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                return await workerBridge.PreviewAutonomousProfileAsync(profile);
+            return null;
+        };
+        SettingsGovernanceControl.ApplyProfileRequested += async req =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                var prev = await workerBridge.ApplyAutonomousProfileAsync(req);
+                await RefreshGovernanceAndNotificationsAsync();
+                return prev;
+            }
+            return null;
+        };
+        SettingsGovernanceControl.TestExternalAlertRequested += async () =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+                return await workerBridge.TestExternalAlertChannelAsync(windowLifetimeCts.Token);
+            return new GenericActionResponse(false, "Worker offline.");
+        };
+
+        CentralDiagnosticsControl.RefreshRequested += RefreshCentralDiagnosticsAsync;
+        CentralDiagnosticsControl.CatalogDiagnosticsRequested += () =>
+            new DiagnosticsWindow { Owner = this, DataContext = panel }.ShowDialog();
+    }
+
+    private void SyncGovernanceControlsFromPanel()
+    {
+        if (panel.LatestGovernanceSettings is { } gs)
+            SettingsGovernanceControl.ApplySettings(gs);
+        SettingsGovernanceControl.ApplyComponentMatrix(panel.LatestComponentUpdatesDocument, panel.LatestSelfUpdateStatus);
+    }
+
+    private async Task RefreshGovernanceAndNotificationsAsync()
+    {
+        if (windowLifetimeCts.IsCancellationRequested) return;
+        if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+        {
+            try
+            {
+                var gov = await workerBridge.GetGovernanceSettingsAsync(windowLifetimeCts.Token);
+                panel.LatestGovernanceSettings = gov;
+            }
+            catch { }
+
+            try
+            {
+                var health = await workerBridge.GetSystemHealthAsync(windowLifetimeCts.Token);
+                panel.ApplySystemHealth(health, isDataFresh: true);
+            }
+            catch { }
+        }
+        await RefreshNotificationCenterAsync();
+    }
+
+    private async Task RefreshNotificationCenterAsync(NotificationQueryRequest? query = null)
+    {
+        if (windowLifetimeCts.IsCancellationRequested) return;
+        var req = query ?? NotificationCenterControl.CurrentQuery;
+        try
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                var resp = await workerBridge.GetNotificationsAsync(req, windowLifetimeCts.Token);
+                NotificationCenterControl.ApplyResponse(resp);
+                panel.ApplyNotificationSummary(resp);
+            }
+            else
+            {
+                var local = new CS2Servers.Core.Notifications.NotificationCenterService(AppMetadata.GetProfileDirectory());
+                await local.InitializeAsync(windowLifetimeCts.Token);
+                var resp = local.Query(req);
+                NotificationCenterControl.ApplyResponse(resp);
+                panel.ApplyNotificationSummary(resp);
+            }
+        }
+        catch { }
+    }
+
+    private async Task<UnifiedHistoryQueryResponse> QueryUnifiedHistoryFromHostAsync(UnifiedHistoryQueryRequest req)
+    {
+        if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            return await workerBridge.QueryUnifiedHistoryAsync(req, windowLifetimeCts.Token);
+
+        var localNotifs = new CS2Servers.Core.Notifications.NotificationCenterService(AppMetadata.GetProfileDirectory());
+        await localNotifs.InitializeAsync(windowLifetimeCts.Token);
+        var local = new CS2Servers.Core.Notifications.UnifiedHistoryService(
+            AppMetadata.GetProfileDirectory(),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _)?.Root,
+            localNotifs);
+        return await local.QueryAsync(req, windowLifetimeCts.Token);
+    }
+
+    private async Task<HistoryExportResponse> ExportUnifiedHistoryFromHostAsync(HistoryExportRequest req)
+    {
+        if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            return await workerBridge.ExportUnifiedHistoryAsync(req, windowLifetimeCts.Token);
+
+        var localNotifs = new CS2Servers.Core.Notifications.NotificationCenterService(AppMetadata.GetProfileDirectory());
+        await localNotifs.InitializeAsync(windowLifetimeCts.Token);
+        var local = new CS2Servers.Core.Notifications.UnifiedHistoryService(
+            AppMetadata.GetProfileDirectory(),
+            () => Installation.TryCreate(InstallationPathStore.SelectedRoot, out _)?.Root,
+            localNotifs);
+        return await local.ExportAsync(req, windowLifetimeCts.Token);
+    }
+
+    private void SaveHistoryExportToFile(HistoryExportResponse export)
+    {
+        string ext = string.Equals(export.Format, "csv", StringComparison.OrdinalIgnoreCase) ? "csv" : "json";
+        var dlg = new SaveFileDialog
+        {
+            Title = "Exportar histórico sanitizado",
+            Filter = ext == "csv" ? "CSV (*.csv)|*.csv" : "JSON (*.json)|*.json",
+            FileName = export.SuggestedFileName,
+            AddToRecent = false
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            File.WriteAllText(dlg.FileName, export.Content, System.Text.Encoding.UTF8);
+            panel.AddActivity($"Histórico exportado ({export.ExportedCount} registos): {Path.GetFileName(dlg.FileName)}", "Histórico");
+        }
+    }
+
+    private async Task RefreshCentralDiagnosticsAsync()
+    {
+        if (windowLifetimeCts.IsCancellationRequested) return;
+        if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+        {
+            try
+            {
+                var report = await workerBridge.GetCentralDiagnosticsAsync(windowLifetimeCts.Token);
+                CentralDiagnosticsControl.ApplyReport(report);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                CentralDiagnosticsControl.ApplyReport(null, ex.Message);
+                return;
+            }
+        }
+        CentralDiagnosticsControl.ApplyReport(null, "Worker autónomo desligado.");
     }
 }

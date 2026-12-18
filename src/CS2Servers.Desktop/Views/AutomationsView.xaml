@@ -324,6 +324,244 @@
                         </Border>
                     </Grid>
                 </TabItem>
+
+                <!-- ABA 4: CENTRAL DE MANUTENÇÃO -->
+                <TabItem Header="Central de manutenção" AutomationProperties.AutomationId="AutoTabMaintenance">
+                    <Grid Margin="0,10,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Faixa de resumo do orquestrador -->
+                        <Border Grid.Row="0" Style="{StaticResource CompactCardBorder}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="MaintSummaryPendingText" Text="Pendentes: 0" FontSize="11.5" Foreground="{StaticResource TextPrimary}"
+                                                   AutomationProperties.AutomationId="MaintSummaryPending"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="MaintSummaryRunningText" Text="Em execução: 0" FontSize="11.5" Foreground="{StaticResource StatusWarning}"
+                                                   AutomationProperties.AutomationId="MaintSummaryRunning"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="MaintSummaryDeferredText" Text="Adiadas: 0" FontSize="11.5" Foreground="{StaticResource AccentPrimary}"
+                                                   AutomationProperties.AutomationId="MaintSummaryDeferred"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="MaintSummaryCompletedText" Text="Concluídas: 0" FontSize="11.5" Foreground="{StaticResource StatusSuccess}"
+                                                   AutomationProperties.AutomationId="MaintSummaryCompleted"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="MaintSummaryFailedText" Text="Falhas/Recup.: 0" FontSize="11.5" Foreground="{StaticResource StatusError}"
+                                                   AutomationProperties.AutomationId="MaintSummaryFailed"/>
+                                    </Border>
+                                </WrapPanel>
+                                <TextBlock x:Name="MaintRecoveryBannerText" Visibility="Collapsed" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource StatusError}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="MaintRecoveryBanner"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Visualização detalhada da operação atual ou próxima -->
+                        <Border x:Name="MaintActivePanel" Grid.Row="1" Style="{StaticResource CardBorder}" Padding="12,10" Margin="0,0,0,8"
+                                AutomationProperties.AutomationId="MaintActivePanel">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,4" LastChildFill="True">
+                                    <TextBlock x:Name="MaintActiveStateBadge" DockPanel.Dock="Right" Text="Inativo" FontWeight="SemiBold" FontSize="12"
+                                               Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    <TextBlock x:Name="MaintActiveTitleText" Text="Sem operações de manutenção em curso."
+                                               FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"
+                                               AutomationProperties.AutomationId="MaintActiveTitle"/>
+                                </DockPanel>
+                                <TextBlock x:Name="MaintActiveBaseText" Text="Base CS2: — · Instâncias afetadas: —"
+                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                           AutomationProperties.AutomationId="MaintActiveBase"/>
+                                <TextBlock x:Name="MaintActivePhaseText" Text="Fases: Preparação → Backup → Paragem → Aplicação → Reinício → Validação"
+                                           FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                           AutomationProperties.AutomationId="MaintActivePhaseText"/>
+                                <ProgressBar x:Name="MaintActiveProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"
+                                             AutomationProperties.AutomationId="MaintActiveProgressBar"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Barra de filtros da fila e histórico -->
+                        <WrapPanel Grid.Row="2" Margin="0,0,0,8" VerticalAlignment="Center">
+                            <ComboBox x:Name="MaintFilterCombo" Width="210" SelectedIndex="0" Margin="0,2,8,2"
+                                      SelectionChanged="MaintFilterChanged"
+                                      AutomationProperties.AutomationId="MaintFilterCombo">
+                                <ComboBoxItem Content="Todas (fila e histórico)"/>
+                                <ComboBoxItem Content="Em execução e pendentes"/>
+                                <ComboBoxItem Content="Adiadas"/>
+                                <ComboBoxItem Content="Falhas e quarentena"/>
+                                <ComboBoxItem Content="Concluídas e revertidas"/>
+                            </ComboBox>
+                            <Button x:Name="MaintProcessBtn" Content="Processar pendentes" Click="MaintProcessClick"
+                                    Style="{StaticResource PrimaryButton}" Padding="10,5" Margin="0,2,8,2"
+                                    AutomationProperties.AutomationId="MaintProcessPendingBtn"/>
+                            <TextBlock x:Name="MaintCountText" VerticalAlignment="Center" Style="{StaticResource CaptionText}"/>
+                        </WrapPanel>
+
+                        <!-- Lista virtualizada das operações coordenadas -->
+                        <ListBox x:Name="MaintOperationsList" Grid.Row="3" MinHeight="180"
+                                 Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
+                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                 ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.AutomationId="MaintOperationsList">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="4"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                                            BorderThickness="1" CornerRadius="8" Padding="12,10">
+                                        <DockPanel LastChildFill="True">
+                                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="280" Margin="10,0,0,0">
+                                                <Button Content="Detalhes" Click="MaintDetailsClick" Tag="{Binding Record}" Padding="9,5" Margin="2"/>
+                                                <Button Content="Repetir" Click="MaintRetryClick" Tag="{Binding Record}"
+                                                        Visibility="{Binding RetryVisibility}" Padding="9,5" Margin="2"/>
+                                                <Button Content="Resolver bloqueio" Click="MaintResolveRecoveryClick" Tag="{Binding Record}"
+                                                        Style="{StaticResource PrimaryButton}" Visibility="{Binding ResolveRecoveryVisibility}" Padding="9,5" Margin="2"/>
+                                                <Button Content="Cancelar" Click="MaintCancelClick" Tag="{Binding Record}"
+                                                        Style="{StaticResource DangerButton}" Visibility="{Binding CancelVisibility}" Padding="9,5" Margin="2"/>
+                                            </WrapPanel>
+
+                                            <StackPanel>
+                                                <WrapPanel Margin="0,0,0,3">
+                                                    <TextBlock Text="{Binding Record.Title}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,8,0"/>
+                                                    <TextBlock Text="{Binding StateBadge}" FontSize="11.5" FontWeight="SemiBold" Foreground="{Binding StateColor}"/>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding TargetLine}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding TimingLine}" FontSize="11.5" Foreground="{StaticResource TextTertiary}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding DetailLine}" FontSize="12" Foreground="{Binding DetailColor}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           Visibility="{Binding DetailVisibility}"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </TabItem>
+
+                <!-- ABA 5: ATUALIZAÇÕES AUTOMÁTICAS -->
+                <TabItem x:Name="ComponentUpdatesTab" Header="Atualizações automáticas" AutomationProperties.AutomationId="AutoTabComponentUpdates">
+                    <Grid Margin="0,10,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Faixa de resumo e autorização -->
+                        <Border Grid.Row="0" Style="{StaticResource CompactCardBorder}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="UpdSummaryMonitoredText" Text="Monitorizados: 7" FontSize="11.5" Foreground="{StaticResource TextPrimary}"
+                                                   AutomationProperties.AutomationId="UpdSummaryMonitored"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="UpdSummaryAvailableText" Text="Disponíveis: 0" FontSize="11.5" Foreground="{StaticResource AccentPrimary}"
+                                                   AutomationProperties.AutomationId="UpdSummaryAvailable"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="UpdSummaryAutoText" Text="Automáticas ativas: 0" FontSize="11.5" Foreground="{StaticResource StatusSuccess}"
+                                                   AutomationProperties.AutomationId="UpdSummaryAuto"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="UpdSummaryAlertsText" Text="Alertas/Incompat.: 0" FontSize="11.5" Foreground="{StaticResource StatusError}"
+                                                   AutomationProperties.AutomationId="UpdSummaryAlerts"/>
+                                    </Border>
+                                </WrapPanel>
+
+                                <Border x:Name="UpdPriorityAlertBanner" Visibility="Collapsed"
+                                        Background="{StaticResource StatusWarningSubtle}" BorderBrush="{StaticResource StatusWarning}"
+                                        BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,8">
+                                    <DockPanel LastChildFill="True">
+                                        <Button DockPanel.Dock="Right" Content="Dispensar alerta" Click="DismissPriorityAlertClick" Padding="8,4" Margin="8,0,0,0"/>
+                                        <TextBlock x:Name="UpdPriorityAlertText" Text="" Foreground="{StaticResource StatusWarning}" FontSize="12"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                                   AutomationProperties.AutomationId="UpdPriorityAlertText"/>
+                                    </DockPanel>
+                                </Border>
+
+                                <WrapPanel VerticalAlignment="Center">
+                                    <CheckBox x:Name="BaseAutoUpdatesCheck" Content="Autorizar atualizações automáticas na Base CS2 partilhada"
+                                              Margin="0,3,14,3" VerticalAlignment="Center"
+                                              Checked="BaseAutoUpdatesChanged" Unchecked="BaseAutoUpdatesChanged"
+                                              AutomationProperties.AutomationId="BaseAutoUpdatesCheck"/>
+                                    <Button x:Name="UpdCheckAllBtn" Content="Verificar tudo agora" Click="UpdCheckAllClick"
+                                            Style="{StaticResource PrimaryButton}" Padding="10,5" Margin="0,2,8,2"
+                                            AutomationProperties.AutomationId="UpdCheckAllBtn"/>
+                                    <Button x:Name="UpdApplyBatchBtn" Content="Atualizar pendentes em lote" Click="UpdApplyBatchClick"
+                                            Padding="10,5" Margin="0,2,8,2"
+                                            AutomationProperties.AutomationId="UpdApplyBatchBtn"/>
+                                    <TextBlock x:Name="UpdLastStatusText" Text="Ainda não verificado." Style="{StaticResource CaptionText}"
+                                               VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Nota informativa de fontes e cache -->
+                        <TextBlock Grid.Row="1" x:Name="UpdHttpMetricsText"
+                                   Text="Verificação periódica respeita intervalos por componente (Base CS2 15m, SteamCMD 24h, Frameworks/Plugins/Workshop 60m)."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   AutomationProperties.AutomationId="UpdHttpMetricsText"/>
+
+                        <!-- Lista virtualizada dos componentes monitorizados -->
+                        <ListBox x:Name="ComponentUpdatesList" Grid.Row="2" MinHeight="220"
+                                 Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
+                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                 ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.AutomationId="ComponentUpdatesList">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="4"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                                            BorderThickness="1" CornerRadius="8" Padding="12,10">
+                                        <DockPanel LastChildFill="True">
+                                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="310" Margin="10,0,0,0">
+                                                <Button Content="Verificar agora" Click="UpdCheckSingleClick" Tag="{Binding Record.ComponentKind}" Padding="8,5" Margin="2"/>
+                                                <Button Content="Atualizar agora" Click="UpdApplySingleClick" Tag="{Binding Record.ComponentKind}"
+                                                        Style="{StaticResource PrimaryButton}" Padding="8,5" Margin="2" IsEnabled="{Binding CanApplyNow}"/>
+                                                <Button Content="Configurar" Click="UpdConfigureSingleClick" Tag="{Binding Record}" Padding="8,5" Margin="2"/>
+                                                <Button Content="Histórico" Click="UpdOpenHistoryClick" Padding="8,5" Margin="2"/>
+                                            </WrapPanel>
+
+                                            <StackPanel>
+                                                <WrapPanel Margin="0,0,0,3">
+                                                    <TextBlock Text="{Binding Record.DisplayName}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource TextPrimary}" Margin="0,0,8,0"/>
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{Binding StateColor}" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="0,0,6,0">
+                                                        <TextBlock Text="{Binding StateBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding StateColor}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding CompatibilityBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding CompatibilityColor}" VerticalAlignment="Center"/>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding VersionLine}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding PolicyTimingLine}" FontSize="11.5" Foreground="{StaticResource TextTertiary}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding DetailLine}" FontSize="11.5" Foreground="{Binding DetailColor}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           Visibility="{Binding DetailVisibility}"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </TabItem>
             </TabControl>
         </Grid>
     </ScrollViewer>

@@ -18,6 +18,8 @@ public partial class ExtensionsView : UserControl, IModuleView
 {
     private static readonly SolidColorBrush CompatOkBrush = FreezeBrush(0x34, 0xD3, 0x99);
     private static readonly SolidColorBrush CompatWarnBrush = FreezeBrush(0xFB, 0xBF, 0x24);
+    private static readonly SolidColorBrush CompatErrBrush = FreezeBrush(0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush CompatInfoBrush = FreezeBrush(0x5E, 0xEA, 0xD4);
     private static readonly SolidColorBrush CompatUnknownBrush = FreezeBrush(0x94, 0xA3, 0xB8);
 
     private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
@@ -37,6 +39,7 @@ public partial class ExtensionsView : UserControl, IModuleView
     private readonly ExtensionHistoryStore historyStore = new();
     private readonly FrameworkManagerService frameworkService;
     private readonly PluginManagerService pluginService;
+    private readonly PluginAutoUpdateService? autoUpdateService;
     private readonly PluginConfigService configService = new();
 
     private Dictionary<FrameworkKind, FrameworkReleaseInfo> latestReleases = new();
@@ -48,6 +51,7 @@ public partial class ExtensionsView : UserControl, IModuleView
     private IReadOnlyList<string>? lastCssPluginsLines;
     private readonly CancellationTokenSource lifetimeCts = new();
     private CancellationTokenSource? activeCts;
+    private bool syncingIntervalCombo;
     private bool disposed;
 
     public sealed class FrameworkCardItem(FrameworkStatus status)
@@ -71,13 +75,87 @@ public partial class ExtensionsView : UserControl, IModuleView
             : "Dependências: " + string.Join(", ", Status.Dependencies);
     }
 
-    public sealed class PluginCardItem(InstalledPluginInfo plugin)
+    public sealed class PluginCardItem
     {
-        public InstalledPluginInfo Plugin { get; } = plugin;
+        public PluginCardItem(InstalledPluginInfo plugin) => Plugin = plugin;
+        public InstalledPluginInfo Plugin { get; }
+        public string IconGlyph => Plugin.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? "MM" : "C#";
+        public string InstalledVersionBadge => Plugin.DisplayVersion == "Desconhecida" ? "v?" : $"v{Plugin.DisplayVersion}";
         public string ToggleLabel => Plugin.IsEnabled ? "Desativar" : "Ativar";
-        public string WarningOrDetail => !string.IsNullOrWhiteSpace(Plugin.CompatibilityWarning)
-            ? $"Aviso: {Plugin.CompatibilityWarning}"
-            : Plugin.ServerLoadDetail;
+        public bool HasRepository => !string.IsNullOrWhiteSpace(Plugin.GitHubRepository);
+        public bool CanUpdateNow => HasRepository && Plugin.UpdatePolicy != PluginUpdatePolicy.Pinned;
+
+        public string RepoSuffixText => HasRepository ? $" · GitHub: {Plugin.GitHubRepository}" : " · Origem local / sem repositório";
+        public string LatestVersionText => !string.IsNullOrWhiteSpace(Plugin.LatestAvailableVersion)
+            ? Plugin.LatestAvailableVersion!
+            : (HasRepository ? "Não verificada" : "Sem origem GitHub");
+        public string LastCheckedText => Plugin.LastCheckedUtc.HasValue
+            ? Plugin.LastCheckedUtc.Value.LocalDateTime.ToString("g")
+            : "Nunca";
+        public string DependenciesSummaryText => Plugin.Dependencies.Count == 0
+            ? "Nenhuma declarada"
+            : string.Join(", ", Plugin.Dependencies);
+
+        public string AutoUpdateBadgeText => Plugin.UpdatePolicy switch
+        {
+            PluginUpdatePolicy.Automatic => "Auto-update: Ativo",
+            PluginUpdatePolicy.Pinned => string.IsNullOrWhiteSpace(Plugin.PinnedVersion)
+                ? "Versão fixa"
+                : $"Fixa: v{Plugin.PinnedVersion}",
+            _ => "Auto-update: Manual"
+        };
+
+        public Brush AutoUpdateBrush => Plugin.UpdatePolicy switch
+        {
+            PluginUpdatePolicy.Automatic => CompatOkBrush,
+            PluginUpdatePolicy.Pinned => CompatInfoBrush,
+            _ => CompatUnknownBrush
+        };
+
+        public Brush LatestVersionBrush => Plugin.HasUpdateAvailable ? CompatWarnBrush : CompatOkBrush;
+
+        public Brush OperationalStateBrush => Plugin.OperationalState switch
+        {
+            PluginOperationalState.Loaded or PluginOperationalState.UpToDate => CompatOkBrush,
+            PluginOperationalState.Loading
+                or PluginOperationalState.UpdateAvailable
+                or PluginOperationalState.AwaitingMaintenance
+                or PluginOperationalState.MissingDependency => CompatWarnBrush,
+            PluginOperationalState.Incompatible or PluginOperationalState.LoadFailed => CompatErrBrush,
+            PluginOperationalState.Installed => CompatInfoBrush,
+            _ => CompatUnknownBrush
+        };
+
+        public Brush ServerLoadBrush => Plugin.ServerLoadState switch
+        {
+            PluginServerLoadState.ConfirmedLoaded => CompatOkBrush,
+            PluginServerLoadState.Loading or PluginServerLoadState.ConfirmedNotLoaded => CompatWarnBrush,
+            PluginServerLoadState.FailedToLoad => CompatErrBrush,
+            _ => CompatUnknownBrush
+        };
+
+        public Brush DetailTextBrush => Plugin.IsQuarantined || Plugin.IsIncompatible || Plugin.ServerLoadState == PluginServerLoadState.FailedToLoad
+            ? CompatErrBrush
+            : (!string.IsNullOrWhiteSpace(Plugin.QueueStatusDetail)
+                || !string.IsNullOrWhiteSpace(Plugin.CompatibilityWarning)
+                || Plugin.HasMissingDependency
+                || Plugin.ServerLoadState == PluginServerLoadState.Loading
+                ? CompatWarnBrush
+                : CompatUnknownBrush);
+
+        public string WarningOrDetail
+        {
+            get
+            {
+                if (Plugin.IsQuarantined)
+                    return $"Quarentena: {Plugin.QuarantineReason ?? "Versão falhou na validação pós-atualização."}";
+                if (Plugin.ActiveQueueState is { } qs && !qs.IsTerminal())
+                    return $"Fila ({qs.ToDisplayLabel()}): {Plugin.QueueStatusDetail ?? Plugin.ServerLoadDetail}";
+                if (!string.IsNullOrWhiteSpace(Plugin.CompatibilityWarning))
+                    return $"Aviso: {Plugin.CompatibilityWarning}";
+                return Plugin.ServerLoadDetail;
+            }
+        }
     }
 
     public ExtensionsView(
@@ -87,7 +165,10 @@ public partial class ExtensionsView : UserControl, IModuleView
         Func<HttpClient?> resolveHttp,
         Func<bool> hasActiveInstances,
         Func<string, BackupComponents, Task>? createRecoveryPoint,
-        Action onExtensionsChanged)
+        Action onExtensionsChanged,
+        PluginManagerService? sharedPluginService = null,
+        FrameworkManagerService? sharedFrameworkService = null,
+        PluginAutoUpdateService? autoUpdateService = null)
     {
         InitializeComponent();
         this.panel = panel;
@@ -98,8 +179,9 @@ public partial class ExtensionsView : UserControl, IModuleView
         this.onExtensionsChanged = onExtensionsChanged;
 
         var http = resolveHttp() ?? FrameworkManagerService.CreateDefaultHttpClient();
-        frameworkService = new FrameworkManagerService(http, historyStore);
-        pluginService = new PluginManagerService(http, historyStore);
+        frameworkService = sharedFrameworkService ?? new FrameworkManagerService(http, historyStore);
+        pluginService = sharedPluginService ?? new PluginManagerService(http, historyStore);
+        this.autoUpdateService = autoUpdateService;
     }
 
     public bool HasActiveOperation => activeCts is not null;
@@ -183,8 +265,10 @@ public partial class ExtensionsView : UserControl, IModuleView
         if (disposed || lifetimeCts.IsCancellationRequested) return;
         FrameworksList.ItemsSource = frameworkStatuses.Select(s => new FrameworkCardItem(s)).ToArray();
 
-        allPlugins = await pluginService.ScanPluginsAsync(installation, frameworkStatuses, lastMetaListLines, lastCssPluginsLines, lifetimeCts.Token);
+        var scanned = await pluginService.ScanPluginsAsync(installation, frameworkStatuses, lastMetaListLines, lastCssPluginsLines, lifetimeCts.Token);
+        allPlugins = autoUpdateService is not null ? autoUpdateService.AnnotatePlugins(scanned) : scanned;
         if (disposed || lifetimeCts.IsCancellationRequested) return;
+        RefreshSummaryHeader();
         ApplyPluginFilter();
 
         allHistory = installation is not null
@@ -192,6 +276,55 @@ public partial class ExtensionsView : UserControl, IModuleView
             : [];
         if (!disposed && !lifetimeCts.IsCancellationRequested)
             ApplyHistoryFilter();
+    }
+
+    private void RefreshSummaryHeader()
+    {
+        int total = allPlugins.Count;
+        int upToDate = allPlugins.Count(p => !p.HasUpdateAvailable && !p.IsQuarantined && !p.HasMissingDependency && p.ServerLoadState != PluginServerLoadState.FailedToLoad);
+        int available = allPlugins.Count(p => p.HasUpdateAvailable);
+        int autoCount = allPlugins.Count(p => p.UpdatePolicy == PluginUpdatePolicy.Automatic);
+
+        var snap = autoUpdateService?.GetSnapshot();
+        int pending = snap?.Queue.Count(q => !q.State.IsTerminal()) ?? 0;
+        int failures = (snap?.Quarantine.Count(q => !q.ManuallyReauthorized) ?? 0)
+            + (snap?.Queue.Count(q => q.State is PluginUpdateQueueState.Failed or PluginUpdateQueueState.Quarantined) ?? 0);
+
+        SummaryTotalText.Text = $"Total: {total}";
+        SummaryUpToDateText.Text = $"Atualizados: {upToDate}";
+        SummaryAvailableText.Text = $"Disponíveis: {available}";
+        SummaryAutoText.Text = $"Auto-update: {autoCount}";
+        SummaryPendingText.Text = $"Pendentes: {pending}";
+        SummaryFailuresText.Text = $"Falhas/Quar.: {failures}";
+
+        if (snap is not null)
+        {
+            NextCheckText.Text = snap.Settings.NextCheckUtc.HasValue
+                ? $"Próx.: {snap.Settings.NextCheckUtc.Value.LocalDateTime:g}"
+                : "Próx.: —";
+
+            syncingIntervalCombo = true;
+            try
+            {
+                for (int i = 0; i < CheckIntervalCombo.Items.Count; i++)
+                {
+                    if (CheckIntervalCombo.Items[i] is ComboBoxItem ci &&
+                        int.TryParse(ci.Tag?.ToString(), out int mins) &&
+                        mins == snap.Settings.CheckIntervalMinutes)
+                    {
+                        CheckIntervalCombo.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+            finally { syncingIntervalCombo = false; }
+
+            if (!string.IsNullOrWhiteSpace(snap.Settings.PriorityAlert))
+                OperationStatusText.Text = $"ALERTA: {snap.Settings.PriorityAlert}";
+        }
+
+        OpenQueueBtn.IsEnabled = autoUpdateService is not null;
+        CheckIntervalCombo.IsEnabled = autoUpdateService is not null;
     }
 
     private void ApplyPluginFilter()
@@ -205,13 +338,17 @@ public partial class ExtensionsView : UserControl, IModuleView
             {
                 1 => p.IsEnabled,
                 2 => !p.IsEnabled,
-                3 => p.HasMissingDependency,
+                3 => p.HasUpdateAvailable || p.ActiveQueueState is PluginUpdateQueueState.Available or PluginUpdateQueueState.AwaitingMaintenance,
+                4 => p.HasMissingDependency,
+                5 => p.IsQuarantined || p.IsIncompatible || p.ServerLoadState == PluginServerLoadState.FailedToLoad,
                 _ => true
             };
             bool matchQuery = q.Length == 0
                 || p.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || p.Author.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.Description.Contains(q, StringComparison.OrdinalIgnoreCase);
+                || p.Description.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (p.GitHubRepository?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+                || p.DisplayVersion.Contains(q, StringComparison.OrdinalIgnoreCase);
             return matchFilter && matchQuery;
         }).Select(p => new PluginCardItem(p)).ToArray();
 
@@ -243,6 +380,18 @@ public partial class ExtensionsView : UserControl, IModuleView
         if (IsLoaded) ApplyHistoryFilter();
     }
 
+    private async void CheckIntervalChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (syncingIntervalCombo || !IsLoaded || autoUpdateService is null) return;
+        if (CheckIntervalCombo.SelectedItem is ComboBoxItem ci &&
+            int.TryParse(ci.Tag?.ToString(), out int minutes))
+        {
+            var cur = autoUpdateService.GetSnapshot().Settings;
+            await autoUpdateService.UpdateSettingsAsync(minutes, cur.OnlyUpdateWhenEmptyOrStopped);
+            RefreshSummaryHeader();
+        }
+    }
+
     private async void RefreshClick(object sender, RoutedEventArgs e) => await RefreshAllAsync();
 
     private Installation? RequireInstallationAndStopped()
@@ -270,7 +419,7 @@ public partial class ExtensionsView : UserControl, IModuleView
         }
 
         activeCts = new CancellationTokenSource();
-        CheckReleasesBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = false;
+        CheckReleasesBtn.IsEnabled = ImportSmartBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = CheckUpdatesAllBtn.IsEnabled = BatchUpdateBtn.IsEnabled = false;
         CancelExtOpBtn.IsEnabled = true;
         ExtProgressBar.IsIndeterminate = true;
 
@@ -302,7 +451,7 @@ public partial class ExtensionsView : UserControl, IModuleView
             {
                 ExtProgressBar.IsIndeterminate = false;
                 ExtProgressBar.Value = 0;
-                CheckReleasesBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = true;
+                CheckReleasesBtn.IsEnabled = ImportSmartBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = CheckUpdatesAllBtn.IsEnabled = BatchUpdateBtn.IsEnabled = true;
                 CancelExtOpBtn.IsEnabled = false;
             }
             ActiveOperationCompleted?.Invoke();
@@ -375,6 +524,86 @@ public partial class ExtensionsView : UserControl, IModuleView
             Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
 
+    private async void OpenSmartImportClick(object sender, RoutedEventArgs e) =>
+        await LaunchSmartImportAsync(null, autoAnalyze: false);
+
+    private async void ImportGitHubClick(object sender, RoutedEventArgs e) =>
+        await LaunchSmartImportAsync(GitHubRepoBox.Text.Trim(), autoAnalyze: !string.IsNullOrWhiteSpace(GitHubRepoBox.Text));
+
+    private async Task LaunchSmartImportAsync(string? initialSource, bool autoAnalyze)
+    {
+        var installation = RequireInstallationAndStopped();
+        if (installation is null) return;
+
+        var dialog = new PluginImportDialog(
+            OwnerWindow,
+            pluginService,
+            () => frameworkStatuses,
+            async token =>
+            {
+                var statuses = await frameworkService.InspectAsync(installation, latestReleases, null, token);
+                var mm = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource);
+                var css = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp);
+
+                if (mm is not null && mm.IsInstalled && !mm.GameInfoConfigured)
+                {
+                    string giPath = Path.Combine(installation.BaseDirectory, "game", "csgo", "gameinfo.gi");
+                    FrameworkManagerService.EnsureGameInfoConfigured(giPath);
+                    await historyStore.AppendAsync(installation.Root, new ExtensionHistoryEntry(
+                        DateTimeOffset.UtcNow, "Reparação", "gameinfo.gi", "Concluída",
+                        "Linha 'Game csgo/addons/metamod' restaurada automaticamente."), token);
+                    statuses = await frameworkService.InspectAsync(installation, latestReleases, null, token);
+                    mm = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource);
+                }
+
+                if ((mm is null || !mm.IsInstalled) || (css is null || !css.IsInstalled))
+                {
+                    var rels = await frameworkService.FetchLatestReleasesAsync(token);
+                    latestReleases = rels;
+                    if ((mm is null || !mm.IsInstalled) && rels.TryGetValue(FrameworkKind.MetamodSource, out var mmRel))
+                        await frameworkService.InstallOrUpdateAsync(installation, mmRel, null, token);
+                    if ((css is null || !css.IsInstalled) && rels.TryGetValue(FrameworkKind.CounterStrikeSharp, out var cssRel))
+                        await frameworkService.InstallOrUpdateAsync(installation, cssRel, null, token);
+                }
+
+                await RefreshAllAsync();
+                return frameworkStatuses;
+            },
+            initialSource,
+            autoAnalyze);
+
+        if (dialog.ShowDialog() != true || dialog.AcceptedInspection is not { } inspection)
+            return;
+
+        if (MessageBox.Show(OwnerWindow,
+                $"Aviso de segurança: plugins executam código de terceiros dentro do servidor CS2.\nNenhum script ou código-fonte será compilado/executado pelo gestor.\n\nConfirmar instalação de '{inspection.ProjectName ?? inspection.Source.NormalizedSource}' ({dialog.SelectedRelease?.NormalizedVersion ?? "ZIP local"})?",
+                "Código de terceiros", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        var chosenRelease = dialog.SelectedRelease;
+        var chosenAsset = dialog.SelectedAsset;
+        var chosenPolicy = dialog.SelectedUpdatePolicy;
+        bool allowPrereleases = dialog.IncludePrereleases;
+
+        await RunBusyAsync(async token =>
+        {
+            OperationStatusText.Text = "A criar ponto de recuperação e validar pacote…";
+            if (createRecoveryPoint is not null)
+                await createRecoveryPoint("Pré-plugin-Import", BackupComponents.Extensions);
+
+            var installed = await Task.Run(() => pluginService.InstallFromInspectionAsync(
+                installation,
+                inspection,
+                chosenRelease,
+                chosenAsset,
+                chosenPolicy,
+                allowPrereleases,
+                token), token);
+
+            OperationStatusText.Text = $"Plugin '{installed.Name}' (v{installed.DisplayVersion}) instalado na base partilhada.";
+        });
+    }
+
     private async void ImportZipClick(object sender, RoutedEventArgs e)
     {
         var installation = RequireInstallationAndStopped();
@@ -399,28 +628,131 @@ public partial class ExtensionsView : UserControl, IModuleView
             if (createRecoveryPoint is not null)
                 await createRecoveryPoint("Pré-plugin-ZIP", BackupComponents.Extensions);
             var installed = await Task.Run(() => pluginService.ImportFromZipAsync(installation, dialog.FileName, token: token), token);
-            OperationStatusText.Text = $"Plugin '{installed.Name}' instalado na base partilhada.";
+            OperationStatusText.Text = $"Plugin '{installed.Name}' (v{installed.DisplayVersion}) instalado na base partilhada.";
         });
     }
 
-    private async void ImportGitHubClick(object sender, RoutedEventArgs e)
+    private async void CheckAllPluginUpdatesClick(object sender, RoutedEventArgs e)
     {
-        var installation = RequireInstallationAndStopped();
+        var installation = resolveInstallation();
         if (installation is null) return;
 
-        string repo = GitHubRepoBox.Text.Trim();
+        await RunBusyAsync(async token =>
+        {
+            if (autoUpdateService is not null)
+            {
+                OperationStatusText.Text = "A verificar atualizações de todos os plugins GitHub…";
+                await Task.Run(() => autoUpdateService.CheckAllPluginsAsync(isScheduled: false, token), token);
+                OperationStatusText.Text = autoUpdateService.GetSnapshot().Settings.LastCheckSummary ?? "Verificação concluída.";
+                return;
+            }
+
+            var linked = allPlugins.Where(p => !string.IsNullOrWhiteSpace(p.GitHubRepository)).ToArray();
+            int updatesFound = 0;
+            foreach (var p in linked)
+            {
+                token.ThrowIfCancellationRequested();
+                var res = await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, p, frameworkStatuses, token), token);
+                if (res.HasUpdateAvailable) updatesFound++;
+            }
+            OperationStatusText.Text = $"Verificados {linked.Length} plugin(s): {updatesFound} atualização(ões) disponível(eis).";
+        });
+    }
+
+    private async void BatchUpdatePluginsClick(object sender, RoutedEventArgs e)
+    {
+        if (autoUpdateService is null)
+        {
+            MessageBox.Show(OwnerWindow, "Serviço central de atualizações indisponível neste contexto.", "Atualizações", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var snap = autoUpdateService.GetSnapshot();
+        var pendingIds = snap.Queue
+            .Where(q => !q.State.IsTerminal() && q.State != PluginUpdateQueueState.Quarantined && q.Policy != PluginUpdatePolicy.Pinned)
+            .Select(q => q.Id)
+            .ToArray();
+
+        if (pendingIds.Length == 0)
+        {
+            OperationStatusText.Text = "Nenhuma atualização elegível na fila. Use 'Verificar atualizações' primeiro.";
+            return;
+        }
+
         if (MessageBox.Show(OwnerWindow,
-                $"Aviso de segurança: plugins de repositórios externos executam código de terceiros dentro do servidor CS2.\n\nConfirmar transferência e importação do release mais recente de '{repo}'?",
-                "Código de terceiros", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                $"Aplicar em lote {pendingIds.Length} atualização(ões) pendente(s)? As instâncias ativas na base partilhada serão paradas uma única vez para atualização agrupada, backup, reinício e confirmação RCON.",
+                "Atualização agrupada de plugins", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
         await RunBusyAsync(async token =>
         {
-            OperationStatusText.Text = $"A criar ponto de recuperação e transferir release de {repo}…";
+            OperationStatusText.Text = $"A aplicar lote de {pendingIds.Length} atualização(ões) com validação RCON…";
+            var results = await Task.Run(() => autoUpdateService.ApplyBatchAsync(pendingIds, forceManualApply: true, token), token);
+            int ok = results.Count(r => !r.RollbackTriggered && r.FailureReason is null);
+            OperationStatusText.Text = $"Lote concluído: {ok}/{results.Count} atualizada(s) com sucesso.";
+        });
+    }
+
+    private async void OpenUpdateQueueClick(object sender, RoutedEventArgs e)
+    {
+        if (autoUpdateService is null) return;
+        var dlg = new PluginUpdateQueueDialog(OwnerWindow, autoUpdateService, async _ =>
+        {
+            onExtensionsChanged();
+            await RefreshAllAsync();
+        });
+        dlg.ShowDialog();
+        await RefreshAllAsync();
+    }
+
+    private async void UpdateSinglePluginClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: PluginCardItem card }) return;
+        await ExecuteUpdatePluginAsync(card.Plugin);
+    }
+
+    private async Task ExecuteUpdatePluginAsync(InstalledPluginInfo plugin)
+    {
+        var installation = resolveInstallation();
+        if (installation is null) return;
+
+        if (autoUpdateService is not null && !string.IsNullOrWhiteSpace(plugin.GitHubRepository))
+        {
+            await RunBusyAsync(async token =>
+            {
+                OperationStatusText.Text = $"A preparar atualização segura de '{plugin.Name}'…";
+                var inspection = await Task.Run(() => pluginService.InspectSourceAsync(plugin.GitHubRepository!, plugin.IncludePrereleases, token), token);
+                if (!inspection.IsCompatible || inspection.SelectedRelease is null)
+                    throw new InvalidDataException(inspection.CompatibilityReason);
+
+                var qItem = await Task.Run(() => autoUpdateService.EnqueueUpdateAsync(plugin, inspection, PluginUpdateOrigin.Manual, token), token);
+                if (hasActiveInstances() && MessageBox.Show(OwnerWindow,
+                        $"Aplicar '{plugin.Name}' (v{plugin.DisplayVersion} → v{qItem.TargetVersion})? As instâncias ativas na base serão paradas, atualizadas, reiniciadas e validadas por RCON.",
+                        "Confirmar atualização", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                {
+                    OperationStatusText.Text = $"Atualização v{qItem.TargetVersion} mantida na fila.";
+                    return;
+                }
+
+                var res = await Task.Run(() => autoUpdateService.ApplyBatchAsync([qItem.Id], forceManualApply: true, token), token);
+                var last = res.LastOrDefault();
+                OperationStatusText.Text = last is null
+                    ? $"Atualização de '{plugin.Name}' em fila."
+                    : last.RollbackTriggered
+                        ? $"'{plugin.Name}' falhou na validação pós-atualização e foi revertida ({last.RollbackResult})."
+                        : $"Plugin '{plugin.Name}' atualizado para v{last.TargetVersion} ({last.Result}).";
+            });
+            return;
+        }
+
+        if (RequireInstallationAndStopped() is null) return;
+        await RunBusyAsync(async token =>
+        {
             if (createRecoveryPoint is not null)
-                await createRecoveryPoint("Pré-plugin-GitHub", BackupComponents.Extensions);
-            var installed = await Task.Run(() => pluginService.ImportFromGitHubReleaseAsync(installation, repo, token), token);
-            OperationStatusText.Text = $"Plugin '{installed.Name}' ({installed.Version}) importado.";
+                await createRecoveryPoint($"Pré-update-{plugin.Name}", BackupComponents.Extensions);
+
+            var updated = await Task.Run(() => pluginService.UpdatePluginAsync(installation, plugin, frameworkStatuses, token), token);
+            OperationStatusText.Text = $"Plugin '{updated.Name}' atualizado para v{updated.DisplayVersion}.";
         });
     }
 
@@ -438,27 +770,195 @@ public partial class ExtensionsView : UserControl, IModuleView
         });
     }
 
-    private async void RemovePluginClick(object sender, RoutedEventArgs e)
+    private void OpenPluginMoreMenuClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: PluginCardItem card }) return;
+        if (sender is not Button { Tag: PluginCardItem card } btn) return;
+
+        var menu = new ContextMenu { PlacementTarget = btn };
+        if (TryFindResource(typeof(ContextMenu)) is Style cmStyle) menu.Style = cmStyle;
+
+        var checkItem = new MenuItem { Header = "Verificar atualização", IsEnabled = card.HasRepository };
+        checkItem.Click += async (_, _) => await CheckSinglePluginInternalAsync(card.Plugin);
+
+        bool isAuto = card.Plugin.UpdatePolicy == PluginUpdatePolicy.Automatic;
+        var toggleAutoItem = new MenuItem
+        {
+            Header = isAuto ? "Desativar atualização automática" : "Ativar atualização automática",
+            IsEnabled = card.HasRepository
+        };
+        toggleAutoItem.Click += async (_, _) =>
+        {
+            var inst = resolveInstallation();
+            if (inst is null) return;
+            var nextPolicy = isAuto ? PluginUpdatePolicy.Manual : PluginUpdatePolicy.Automatic;
+            await RunBusyAsync(async token =>
+            {
+                await pluginService.SetPluginUpdateSettingsAsync(inst, card.Plugin, nextPolicy, card.Plugin.IncludePrereleases, token);
+                OperationStatusText.Text = $"'{card.Plugin.Name}': atualização automática {(nextPolicy == PluginUpdatePolicy.Automatic ? "ativada" : "desativada")}.";
+            });
+        };
+
+        var pinItem = new MenuItem { Header = $"Fixar versão atual (v{card.Plugin.DisplayVersion})" };
+        pinItem.Click += async (_, _) =>
+        {
+            var inst = resolveInstallation();
+            if (inst is null) return;
+            await RunBusyAsync(async token =>
+            {
+                await pluginService.SetPluginUpdateSettingsAsync(inst, card.Plugin, PluginUpdatePolicy.Pinned, card.Plugin.IncludePrereleases, card.Plugin.DisplayVersion, token);
+                OperationStatusText.Text = $"'{card.Plugin.Name}' fixado em v{card.Plugin.DisplayVersion}.";
+            });
+        };
+
+        var cancelQueueItem = new MenuItem
+        {
+            Header = "Cancelar atualização pendente",
+            IsEnabled = card.Plugin.ActiveQueueState is { } qs && !qs.IsTerminal() && autoUpdateService is not null
+        };
+        cancelQueueItem.Click += async (_, _) =>
+        {
+            if (autoUpdateService is null) return;
+            var q = autoUpdateService.GetSnapshot().Queue.LastOrDefault(x => x.PluginId.Equals(card.Plugin.Id, StringComparison.OrdinalIgnoreCase) && !x.State.IsTerminal());
+            if (q is not null)
+            {
+                await autoUpdateService.CancelQueueItemAsync(q.Id);
+                await RefreshAllAsync();
+                OperationStatusText.Text = $"Atualização pendente de '{card.Plugin.Name}' cancelada.";
+            }
+        };
+
+        var repoItem = new MenuItem { Header = card.HasRepository ? "Abrir repositório GitHub" : "Associar repositório GitHub…" };
+        repoItem.Click += async (_, _) =>
+        {
+            if (card.HasRepository)
+            {
+                string url = card.Plugin.OfficialRepoUrl ?? $"https://github.com/{card.Plugin.GitHubRepository}";
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+                    Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            else
+            {
+                await OpenVersionHistoryDialogAsync(card.Plugin);
+            }
+        };
+
+        var folderItem = new MenuItem { Header = "Abrir pasta" };
+        folderItem.Click += (_, _) =>
+        {
+            if (Directory.Exists(card.Plugin.DirectoryPath))
+                Process.Start(new ProcessStartInfo("explorer.exe", card.Plugin.DirectoryPath) { UseShellExecute = true });
+        };
+
+        var historyItem = new MenuItem { Header = "Histórico de versões e detalhes…" };
+        historyItem.Click += async (_, _) => await OpenVersionHistoryDialogAsync(card.Plugin);
+
+        var latestBackup = card.Plugin.VersionHistory?.LastOrDefault(v => !string.IsNullOrWhiteSpace(v.BackupDirectory) && Directory.Exists(v.BackupDirectory));
+        var restoreItem = new MenuItem
+        {
+            Header = latestBackup is not null ? $"Restaurar versão anterior (v{latestBackup.ReleaseVersion})" : "Restaurar versão anterior (indisponível)",
+            IsEnabled = latestBackup is not null
+        };
+        restoreItem.Click += async (_, _) =>
+        {
+            if (latestBackup is null) return;
+            await RestorePluginVersionAsync(card.Plugin, latestBackup);
+        };
+
+        var removeItem = new MenuItem { Header = "Remover plugin" };
+        removeItem.Click += async (_, _) => await RemovePluginInternalAsync(card.Plugin);
+
+        menu.Items.Add(checkItem);
+        menu.Items.Add(toggleAutoItem);
+        menu.Items.Add(pinItem);
+        menu.Items.Add(cancelQueueItem);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(historyItem);
+        menu.Items.Add(restoreItem);
+        menu.Items.Add(repoItem);
+        menu.Items.Add(folderItem);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(removeItem);
+        menu.IsOpen = true;
+    }
+
+    private async Task CheckSinglePluginInternalAsync(InstalledPluginInfo plugin)
+    {
+        var installation = resolveInstallation();
+        if (installation is null) return;
+
+        await RunBusyAsync(async token =>
+        {
+            OperationStatusText.Text = $"A verificar atualizações para '{plugin.Name}'…";
+            var updated = await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, plugin, frameworkStatuses, token), token);
+            OperationStatusText.Text = updated.HasUpdateAvailable
+                ? $"Nova versão disponível para '{updated.Name}': v{updated.LatestAvailableVersion} (instalada: v{updated.DisplayVersion})."
+                : $"'{updated.Name}' está atualizado (v{updated.DisplayVersion}).";
+        });
+    }
+
+    private async Task OpenVersionHistoryDialogAsync(InstalledPluginInfo plugin)
+    {
+        var installation = resolveInstallation();
+        if (installation is null) return;
+
+        var dialog = new PluginVersionHistoryDialog(OwnerWindow, plugin);
+        if (dialog.ShowDialog() != true) return;
+
+        if (!string.IsNullOrWhiteSpace(dialog.AssociatedRepositoryInput))
+        {
+            await RunBusyAsync(async token =>
+            {
+                OperationStatusText.Text = $"A associar '{dialog.AssociatedRepositoryInput}' a '{plugin.Name}'…";
+                await Task.Run(() => pluginService.AssociateRepositoryAsync(installation, plugin, dialog.AssociatedRepositoryInput, frameworkStatuses, token), token);
+                OperationStatusText.Text = $"Repositório associado a '{plugin.Name}'.";
+            });
+            return;
+        }
+
+        if (dialog.UpdatedPolicy is { } newPolicy)
+        {
+            await RunBusyAsync(async token =>
+            {
+                await pluginService.SetPluginUpdateSettingsAsync(installation, plugin, newPolicy, dialog.UpdatedIncludePrereleases, dialog.UpdatedPinnedVersion, token);
+                OperationStatusText.Text = $"Preferência de atualização de '{plugin.Name}' guardada.";
+            });
+            return;
+        }
+
+        if (dialog.RestoreRequestedVersion is { } entry)
+            await RestorePluginVersionAsync(plugin, entry);
+    }
+
+    private async Task RestorePluginVersionAsync(InstalledPluginInfo plugin, PluginVersionHistoryEntry entry)
+    {
         var installation = RequireInstallationAndStopped();
         if (installation is null) return;
 
-        if (MessageBox.Show(OwnerWindow, $"Remover o plugin '{card.Plugin.Name}' da base partilhada V2? Um backup será guardado.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (MessageBox.Show(OwnerWindow,
+                $"Restaurar a versão anterior '{entry.ReleaseVersion}' de '{plugin.Name}' a partir do backup preservado?",
+                "Restaurar versão", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
         await RunBusyAsync(async token =>
         {
-            await pluginService.RemovePluginAsync(installation, card.Plugin, token);
-            OperationStatusText.Text = $"Plugin '{card.Plugin.Name}' removido.";
+            var restored = await Task.Run(() => pluginService.RestorePreviousVersionAsync(installation, plugin, entry, frameworkStatuses, token), token);
+            OperationStatusText.Text = $"Plugin '{restored.Name}' restaurado para v{restored.DisplayVersion}.";
         });
     }
 
-    private void OpenPluginFolderClick(object sender, RoutedEventArgs e)
+    private async Task RemovePluginInternalAsync(InstalledPluginInfo plugin)
     {
-        if (sender is not Button { Tag: PluginCardItem card }) return;
-        if (Directory.Exists(card.Plugin.DirectoryPath))
-            Process.Start(new ProcessStartInfo("explorer.exe", card.Plugin.DirectoryPath) { UseShellExecute = true });
+        var installation = RequireInstallationAndStopped();
+        if (installation is null) return;
+
+        if (MessageBox.Show(OwnerWindow, $"Remover o plugin '{plugin.Name}' da base partilhada V2? Um backup será guardado.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        await RunBusyAsync(async token =>
+        {
+            await pluginService.RemovePluginAsync(installation, plugin, token);
+            OperationStatusText.Text = $"Plugin '{plugin.Name}' removido.";
+        });
     }
 
     private async void CheckServerPluginsClick(object sender, RoutedEventArgs e)

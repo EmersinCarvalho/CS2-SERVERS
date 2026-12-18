@@ -220,8 +220,8 @@ public sealed class Stage15ShellTests
 
                 string[] compatibilityResources =
                 [
-                    "Icon", "FieldLabel", "FieldValue", "InstanceItem", "InstanceTabItem", "Status", "StatusLabel",
-                    "PrimaryButton", "DangerButton", "GhostButton", "SidebarNavButton", "CardBorder", "StatusPillBorder"
+                    "Icon", "FieldLabel", "FieldValue", "InstanceTabItem", "Status", "StatusLabel",
+                    "PrimaryButton", "DangerButton", "SuccessButton", "GhostButton", "SidebarNavButton", "CardBorder", "StatusPillBorder"
                 ];
 
                 foreach (var key in compatibilityResources)
@@ -241,7 +241,6 @@ public sealed class Stage15ShellTests
                     new System.Windows.Controls.ComboBox(),
                     new System.Windows.Controls.CheckBox { IsChecked = true },
                     new System.Windows.Controls.TabItem { Header = "Tab", Style = (Style)dict["InstanceTabItem"] },
-                    new System.Windows.Controls.ListBoxItem { Style = (Style)dict["InstanceItem"] },
                     new System.Windows.Controls.Border { Style = (Style)dict["CardBorder"] },
                     new System.Windows.Controls.Border { Style = (Style)dict["StatusPillBorder"] }
                 };

@@ -1,6 +1,7 @@
 param(
-    [string]$Version = "2.0.0",
-    [string]$NumericVersion = "2.0.0.0",
+    [string]$Version = "2.2.0",
+    [string]$NumericVersion = "2.2.0.0",
+    [string]$PublishSubDir = "",
     [switch]$SkipTests
 )
 
@@ -8,8 +9,20 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
-    $dotnet = Join-Path $repoRoot ".dotnet\dotnet.exe"
-    if (-not (Test-Path $dotnet)) { $dotnet = "dotnet" }
+    $dotnet = $null
+    if ($env:DOTNET_ROOT -and (Test-Path (Join-Path $env:DOTNET_ROOT "dotnet.exe"))) {
+        $dotnet = Join-Path $env:DOTNET_ROOT "dotnet.exe"
+    }
+    elseif (Test-Path (Join-Path $repoRoot ".dotnet\dotnet.exe")) {
+        $dotnet = Join-Path $repoRoot ".dotnet\dotnet.exe"
+    }
+    elseif (Test-Path "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\ThirdParty\DotNet\10.0\win-x64\dotnet.exe") {
+        $dotnet = "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\ThirdParty\DotNet\10.0\win-x64\dotnet.exe"
+        $env:DOTNET_ROOT = "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\ThirdParty\DotNet\10.0\win-x64"
+    }
+    else {
+        $dotnet = "dotnet"
+    }
 
     $isccCandidates = @(
         (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
@@ -31,11 +44,20 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Falha nos testes automatizados." }
     }
 
-    Write-Output "=== 3. Publicar aplicacao autonoma sem PDB ==="
-    $publishDir = Join-Path $repoRoot "artifacts\CS2Servers-win-x64"
+    Write-Output "=== 3. Publicar suite autonoma (Desktop + Worker + Updater) sem PDB ==="
+    if ([string]::IsNullOrWhiteSpace($PublishSubDir)) {
+        $PublishSubDir = "artifacts\CS2Servers-v$Version-win-x64"
+    }
+    $publishDir = if ([System.IO.Path]::IsPathRooted($PublishSubDir)) { $PublishSubDir } else { Join-Path $repoRoot $PublishSubDir }
     if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
-    & $dotnet publish "src\CS2Servers.Desktop\CS2Servers.Desktop.csproj" -c Release -r win-x64 --self-contained -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:DebugType=none -p:DebugSymbols=false -p:PathMap="$repoRoot=." -o $publishDir
-    if ($LASTEXITCODE -ne 0) { throw "Falha na publicação autónoma." }
+    foreach ($proj in @(
+        "src\CS2Servers.Desktop\CS2Servers.Desktop.csproj",
+        "src\CS2Servers.Worker\CS2Servers.Worker.csproj",
+        "src\CS2Servers.Updater\CS2Servers.Updater.csproj"
+    )) {
+        & $dotnet publish $proj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:DebugType=none -p:DebugSymbols=false -p:PathMap="$repoRoot=." -o $publishDir
+        if ($LASTEXITCODE -ne 0) { throw "Falha na publicação autónoma de $proj." }
+    }
 
     $pubFiles = Get-ChildItem $publishDir -Recurse -File
     $pdbCount = @($pubFiles | Where-Object { $_.Extension -eq ".pdb" }).Count
@@ -67,7 +89,9 @@ try {
     foreach ($item in @(
         @{ Path = $setupPath; Label = $setupName },
         @{ Path = $zipPath; Label = $zipName },
-        @{ Path = $exePath; Label = "CS2Servers.Desktop.exe" }
+        @{ Path = $exePath; Label = "CS2Servers.Desktop.exe" },
+        @{ Path = (Join-Path $publishDir "CS2Servers.Worker.exe"); Label = "CS2Servers.Worker.exe" },
+        @{ Path = (Join-Path $publishDir "CS2Servers.Updater.exe"); Label = "CS2Servers.Updater.exe" }
     )) {
         $hash = (Get-FileHash $item.Path -Algorithm SHA256).Hash.ToLowerInvariant()
         $sumsLines += "$hash  $($item.Label)"

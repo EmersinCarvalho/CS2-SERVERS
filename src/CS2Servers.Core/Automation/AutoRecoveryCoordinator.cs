@@ -15,6 +15,7 @@ public sealed class AutoRecoveryCoordinator : IDisposable
     private readonly Dictionary<string, AutoRecoveryRuntimeState> states = new(StringComparer.Ordinal);
     private readonly HashSet<string> intentionalStops = new(StringComparer.Ordinal);
     private readonly HashSet<string> processHadStarted = new(StringComparer.Ordinal);
+    private readonly HashSet<string> suspendedForMaintenance = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ITimer> pendingTimers = new(StringComparer.Ordinal);
     private bool disposed;
 
@@ -130,6 +131,71 @@ public sealed class AutoRecoveryCoordinator : IDisposable
         if (cleared is not null) StateChanged?.Invoke(cleared);
     }
 
+    public bool IsSuspendedForMaintenance(string instanceId)
+    {
+        lock (sync) return suspendedForMaintenance.Contains(instanceId);
+    }
+
+    public void SuspendForMaintenance(IEnumerable<string> instanceIds, string reason)
+    {
+        var toDispose = new List<ITimer>();
+        var emitted = new List<AutoRecoveryRuntimeState>();
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        lock (sync)
+        {
+            foreach (string id in instanceIds)
+            {
+                suspendedForMaintenance.Add(id);
+                if (pendingTimers.Remove(id, out var t))
+                    toDispose.Add(t);
+
+                states.TryGetValue(id, out var prev);
+                var st = new AutoRecoveryRuntimeState(
+                    id,
+                    prev?.AttemptsInWindow ?? 0,
+                    prev?.WindowStartUtc,
+                    null,
+                    prev?.IsCircuitBroken ?? false,
+                    string.IsNullOrWhiteSpace(reason) ? "Suspensa durante manutenção coordenada." : reason,
+                    now);
+                states[id] = st;
+                emitted.Add(st);
+            }
+        }
+
+        foreach (var t in toDispose) t.Dispose();
+        foreach (var st in emitted) StateChanged?.Invoke(st);
+    }
+
+    public void ResumeAfterMaintenance(IEnumerable<string> instanceIds)
+    {
+        var emitted = new List<AutoRecoveryRuntimeState>();
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        lock (sync)
+        {
+            foreach (string id in instanceIds)
+            {
+                if (!suspendedForMaintenance.Remove(id))
+                    continue;
+                states.TryGetValue(id, out var prev);
+                var st = new AutoRecoveryRuntimeState(
+                    id,
+                    prev?.AttemptsInWindow ?? 0,
+                    prev?.WindowStartUtc,
+                    null,
+                    prev?.IsCircuitBroken ?? false,
+                    "Monitorização de recuperação retomada após manutenção.",
+                    now);
+                states[id] = st;
+                emitted.Add(st);
+            }
+        }
+
+        foreach (var st in emitted) StateChanged?.Invoke(st);
+    }
+
     private void OnSnapshotChanged(InstanceRuntimeSnapshot snap)
     {
         if (disposed || !isProfileModeActive()) return;
@@ -189,7 +255,7 @@ public sealed class AutoRecoveryCoordinator : IDisposable
             bool wasIntentional = intentionalStops.Remove(id);
             bool hadProcess = processHadStarted.Remove(id);
 
-            if (wasIntentional || !hadProcess)
+            if (wasIntentional || !hadProcess || suspendedForMaintenance.Contains(id))
                 return;
 
             if (!policies.TryGetValue(id, out var policy) || !policy.Enabled)

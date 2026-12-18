@@ -58,6 +58,10 @@ public partial class BackupsView : UserControl, IModuleView
     private readonly Func<bool> isProfileModeActive;
     private readonly Func<Task> onProfileRestored;
     private readonly Action onBackupsChanged;
+    private readonly WorkerBridgeService? workerBridge;
+    private readonly Func<bool>? isWorkerModeActive;
+
+    private bool ShouldDelegateToWorker => workerBridge is not null && isWorkerModeActive?.Invoke() == true && isProfileModeActive();
 
     private IReadOnlyList<BackupCatalogEntry> allBackups = [];
     private IReadOnlyList<BackupHistoryEntry> allHistory = [];
@@ -70,7 +74,9 @@ public partial class BackupsView : UserControl, IModuleView
         Func<IReadOnlyList<(string Id, string Label)>> resolveInstances,
         Func<bool> isProfileModeActive,
         Func<Task> onProfileRestored,
-        Action onBackupsChanged)
+        Action onBackupsChanged,
+        WorkerBridgeService? workerBridge = null,
+        Func<bool>? isWorkerModeActive = null)
     {
         InitializeComponent();
         this.backupService = backupService;
@@ -79,6 +85,8 @@ public partial class BackupsView : UserControl, IModuleView
         this.isProfileModeActive = isProfileModeActive;
         this.onProfileRestored = onProfileRestored;
         this.onBackupsChanged = onBackupsChanged;
+        this.workerBridge = workerBridge;
+        this.isWorkerModeActive = isWorkerModeActive;
     }
 
     public bool HasActiveOperation => activeCts is not null;
@@ -323,9 +331,21 @@ public partial class BackupsView : UserControl, IModuleView
 
         await RunOpAsync(async (progress, token) =>
         {
-            var created = await Task.Run(() => backupService.CreateBackupAsync(dlg.Result, progress, token), token);
-            if (!disposed)
-                BackupsStatusBanner.Text = $"Backup '{created.Name}' criado e verificado ({created.ArchiveSizeBytes / 1024.0:0.0} KiB).";
+            if (ShouldDelegateToWorker)
+            {
+                progress.Report($"A criar backup '{dlg.Result.Name}' via Worker autónomo…");
+                var resp = await workerBridge!.CreateBackupNowAsync(dlg.Result, token);
+                if (!resp.Succeeded)
+                    throw new IOException(resp.Summary);
+                if (!disposed)
+                    BackupsStatusBanner.Text = resp.Summary;
+            }
+            else
+            {
+                var created = await Task.Run(() => backupService.CreateBackupAsync(dlg.Result, progress, token), token);
+                if (!disposed)
+                    BackupsStatusBanner.Text = $"Backup '{created.Name}' criado e verificado ({created.ArchiveSizeBytes / 1024.0:0.0} KiB).";
+            }
         });
     }
 
@@ -365,11 +385,22 @@ public partial class BackupsView : UserControl, IModuleView
         await RunOpAsync(async (progress, token) =>
         {
             progress.Report($"A verificar SHA-256 de '{entry.Name}'…");
-            var res = await Task.Run(() => backupService.VerifyBackupAsync(entry.FilePath, token), token);
-            if (!disposed)
-                BackupsStatusBanner.Text = $"{entry.Name}: {res.State} — {res.Summary}";
-            if (res.State != BackupIntegrityState.Verified)
-                MessageBox.Show(OwnerWindow, res.Summary, "Falha de integridade", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (ShouldDelegateToWorker)
+            {
+                var resp = await workerBridge!.VerifyBackupAsync(entry.FilePath, token);
+                if (!disposed)
+                    BackupsStatusBanner.Text = $"{entry.Name}: {resp.Summary}";
+                if (!resp.Succeeded)
+                    MessageBox.Show(OwnerWindow, resp.Summary, "Falha de integridade", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                var res = await Task.Run(() => backupService.VerifyBackupAsync(entry.FilePath, token), token);
+                if (!disposed)
+                    BackupsStatusBanner.Text = $"{entry.Name}: {res.State} — {res.Summary}";
+                if (res.State != BackupIntegrityState.Verified)
+                    MessageBox.Show(OwnerWindow, res.Summary, "Falha de integridade", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         });
     }
 
@@ -489,7 +520,10 @@ public partial class BackupsView : UserControl, IModuleView
         }
         if (MessageBox.Show(OwnerWindow, $"Remover definitivamente '{entry.Name}' do disco?", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
-        await backupService.DeleteBackupAsync(entry.Id);
+        if (ShouldDelegateToWorker)
+            await workerBridge!.DeleteBackupAsync(entry.Id);
+        else
+            await backupService.DeleteBackupAsync(entry.Id);
         onBackupsChanged();
         await RefreshAllAsync();
     }
@@ -543,7 +577,7 @@ public partial class BackupsView : UserControl, IModuleView
                         .Select(c => (DayOfWeek)int.Parse(c.Tag!.ToString()!))
                         .ToArray();
 
-                await scheduler.UpsertTaskAsync(new AutomationTaskDefinition(
+                var backupTask = new AutomationTaskDefinition(
                     ScheduledBackupTaskId,
                     "Backup automático V2",
                     AutomationKind.CreateBackup,
@@ -562,7 +596,12 @@ public partial class BackupsView : UserControl, IModuleView
                     null,
                     null,
                     null,
-                    null));
+                    null);
+
+                if (ShouldDelegateToWorker)
+                    await workerBridge!.UpsertAutomationTaskAsync(backupTask);
+                else
+                    await scheduler.UpsertTaskAsync(backupTask);
             }
 
             BackupsStatusBanner.Text = "Configuração de retenção e agendamento guardada.";

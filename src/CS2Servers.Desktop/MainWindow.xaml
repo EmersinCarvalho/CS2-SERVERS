@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:CS2Servers.Desktop.Controls"
         xmlns:nav="clr-namespace:CS2Servers.Desktop.Navigation"
+        xmlns:views="clr-namespace:CS2Servers.Desktop.Views"
         xmlns:vm="clr-namespace:CS2Servers.Desktop.ViewModels"
         Title="CS2 Servers V2" Width="1280" Height="760" MinWidth="760" MinHeight="560"
         WindowStartupLocation="CenterScreen"
@@ -259,6 +260,23 @@
                                 </TextBlock>
                             </StackPanel>
                         </Button>
+                        <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding HistoryNavTag}" Click="OpenHistory" ToolTip="Histórico Unificado"
+                                AutomationProperties.Name="Histórico Unificado" AutomationProperties.AutomationId="OpenHistoryBtn">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE81C;" FontSize="15" Margin="2,0,10,0"/>
+                                <TextBlock Text="Histórico Unificado" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
@@ -312,6 +330,31 @@
                                     AutomationProperties.AutomationId="ServerRestoreBtn"/>
                         </StackPanel>
 
+                        <Button x:Name="WorkerStatusPillBtn" Click="NavigateToSettings"
+                                Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                                BorderThickness="1" Padding="10,4" VerticalAlignment="Center" Margin="0,0,8,0"
+                                ToolTip="Estado do Worker autónomo 24/7 (abrir Definições)"
+                                AutomationProperties.AutomationId="HeaderWorkerStatusPillBtn">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="{StaticResource StatusWarning}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWorkerConnected}" Value="True">
+                                                    <Setter Property="Fill" Value="{StaticResource StatusSuccess}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsWorkerModeEnabled}" Value="False">
+                                                    <Setter Property="Fill" Value="{StaticResource StatusInfo}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+                                <TextBlock Text="{Binding WorkerStateBadgeText}" FontSize="12" Foreground="{StaticResource TextPrimary}"/>
+                            </StackPanel>
+                        </Button>
+
                         <Border x:Name="HeaderAccessBadge" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
                                 BorderThickness="1" CornerRadius="12" Padding="10,4" VerticalAlignment="Center" Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal">
@@ -319,6 +362,31 @@
                                 <TextBlock x:Name="AccessLabel" Text="{Binding AccessModeText}" FontSize="12" Foreground="{StaticResource TextSecondary}"/>
                             </StackPanel>
                         </Border>
+
+                        <Button x:Name="HeaderNotificationBellBtn" Click="ToggleNotificationCenterClick"
+                                ToolTip="Central de notificações"
+                                AutomationProperties.Name="Central de notificações"
+                                AutomationProperties.AutomationId="HeaderNotificationBellBtn"
+                                Margin="0,0,6,0" Padding="8,4" Style="{StaticResource IconToggleButton}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xEA8F;" FontSize="15"/>
+                                <Border x:Name="HeaderUnreadBadge" CornerRadius="8" Padding="5,1" Margin="5,0,0,0"
+                                        Background="{StaticResource StatusError}" VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="HeaderUnreadBadge">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasUnreadNotifications}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding UnreadNotificationsCount}" FontSize="10.5" FontWeight="Bold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
+                        </Button>
 
                         <Button Style="{StaticResource IconToggleButton}" Click="ToggleRightPanel"
                                 ToolTip="Mostrar ou ocultar painel de contexto"
@@ -368,7 +436,46 @@
                         </Style>
                     </ScrollViewer.Style>
                     <StackPanel Margin="0,0,2,8">
-                        <UniformGrid x:Name="DashboardKpiGrid" Columns="4" Margin="0,0,0,16">
+                        <!-- Banner consolidado do Estado Geral do Sistema (Etapa 16.7) -->
+                        <Border x:Name="DashSystemHealthBanner" CornerRadius="10" Padding="14,10" Margin="0,0,0,12" BorderThickness="1"
+                                AutomationProperties.AutomationId="DashSystemHealthBanner">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{StaticResource BgCard}"/>
+                                    <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSystemHealthOperational}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{StaticResource StatusSuccess}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsSystemHealthWarning}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{StaticResource StatusWarning}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsSystemHealthCritical}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{StaticResource StatusError}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsSystemHealthMaintenance}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <DockPanel LastChildFill="True">
+                                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding SystemHealthFreshnessText}" FontSize="11" Foreground="{StaticResource TextTertiary}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Button x:Name="DashOpenDiagnosticsBtn" Content="Abrir diagnóstico" Click="OpenSystemHealthDiagnosticClick"
+                                            AutomationProperties.AutomationId="DashOpenDiagnosticsBtn"/>
+                                </WrapPanel>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding SystemHealthTitle}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                                               AutomationProperties.AutomationId="DashSystemHealthTitle"/>
+                                    <TextBlock Text="{Binding SystemHealthReason}" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                               AutomationProperties.AutomationId="DashSystemHealthReason"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <UniformGrid x:Name="DashboardKpiGrid" Columns="4" Margin="0,0,0,10">
                             <controls:KpiMetricCard Title="Total de servidores"
                                                     Value="{Binding TotalServersCount}"
                                                     Subtitle="{Binding TotalServersSubtitle}"
@@ -383,7 +490,7 @@
                                                     AccentBrush="{StaticResource StatusSuccess}"
                                                     ValueAutomationId="DashOnlineServers"
                                                     Margin="0,0,10,8"/>
-                            <controls:KpiMetricCard Title="Jogadores conectados"
+                            <controls:KpiMetricCard Title="Jogadores humanos"
                                                     Value="{Binding PlayersAggregateText}"
                                                     Subtitle="{Binding PlayersSubtitle}"
                                                     IconGlyph="&#xE716;"
@@ -396,6 +503,37 @@
                                                     IconGlyph="&#xE71A;"
                                                     AccentBrush="{StaticResource TextSecondary}"
                                                     ValueAutomationId="DashOfflineServers"
+                                                    Margin="0,0,0,8"/>
+                        </UniformGrid>
+
+                        <UniformGrid x:Name="DashOpsKpiGrid" Columns="4" Margin="0,0,0,14">
+                            <controls:KpiMetricCard Title="Worker e modo autónomo"
+                                                    Value="{Binding DashboardWorkerSummaryText}"
+                                                    Subtitle="{Binding DashboardWorkerSubtitle}"
+                                                    IconGlyph="&#xE950;"
+                                                    AccentBrush="{StaticResource AccentPrimary}"
+                                                    ValueAutomationId="DashWorkerKpi"
+                                                    Margin="0,0,10,8"/>
+                            <controls:KpiMetricCard Title="Atualizações"
+                                                    Value="{Binding DashboardUpdatesSummaryText}"
+                                                    Subtitle="{Binding DashboardUpdatesSubtitle}"
+                                                    IconGlyph="&#xE895;"
+                                                    AccentBrush="{StaticResource StatusWarning}"
+                                                    ValueAutomationId="DashUpdatesKpi"
+                                                    Margin="0,0,10,8"/>
+                            <controls:KpiMetricCard Title="Manutenção e alertas"
+                                                    Value="{Binding DashboardMaintAlertsSummaryText}"
+                                                    Subtitle="{Binding DashboardMaintAlertsSubtitle}"
+                                                    IconGlyph="&#xE7BA;"
+                                                    AccentBrush="{StaticResource TextPrimary}"
+                                                    ValueAutomationId="DashMaintAlertsKpi"
+                                                    Margin="0,0,10,8"/>
+                            <controls:KpiMetricCard Title="Último backup"
+                                                    Value="{Binding DashboardLastBackupSummaryText}"
+                                                    Subtitle="{Binding DashboardLastBackupSubtitle}"
+                                                    IconGlyph="&#xE74E;"
+                                                    AccentBrush="{StaticResource StatusSuccess}"
+                                                    ValueAutomationId="DashLastBackupKpi"
                                                     Margin="0,0,0,8"/>
                         </UniformGrid>
 
@@ -1705,11 +1843,33 @@
                             </Style.Triggers>
                         </Style>
                     </ScrollViewer.Style>
-                    <UniformGrid x:Name="SettingsCardsGrid" Columns="2" Margin="0,0,2,8" VerticalAlignment="Top">
+                    <StackPanel Margin="0,0,2,8">
+                        <!-- Navegador centralizado das 11 secções de Configurações -->
+                        <Border Style="{StaticResource CardBorder}" Padding="10,8" Margin="0,0,0,12">
+                            <WrapPanel>
+                                <Button Content="Tudo (11)" Tag="0" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSecAllBtn"/>
+                                <Button Content="1. Geral" Tag="1" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec1Btn"/>
+                                <Button Content="2. Base CS2" Tag="2" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec2Btn"/>
+                                <Button Content="3. Autonomia" Tag="3" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec3Btn"/>
+                                <Button Content="4. Atualizações" Tag="4" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec4Btn"/>
+                                <Button Content="5. Manutenção" Tag="5" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec5Btn"/>
+                                <Button Content="6. Recuperação" Tag="6" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec6Btn"/>
+                                <Button Content="7. Backups" Tag="7" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec7Btn"/>
+                                <Button Content="8. Alertas" Tag="8" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec8Btn"/>
+                                <Button Content="9. Segurança" Tag="9" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec9Btn"/>
+                                <Button Content="10. Interface" Tag="10" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec10Btn"/>
+                                <Button Content="11. Diagnósticos" Tag="11" Click="SelectSettingsSectionClick" Margin="0,2,0,2" AutomationProperties.AutomationId="SettingsSec11Btn"/>
+                            </WrapPanel>
+                        </Border>
+
+                        <views:AutonomousModeView x:Name="AutonomousModeControl" Margin="0,0,0,12"/>
+                        <views:ManagerUpdateView x:Name="ManagerUpdateControl" Margin="0,0,0,12"/>
+                        <views:SettingsGovernanceView x:Name="SettingsGovernanceControl" Margin="0,0,0,4"/>
+                        <UniformGrid x:Name="SettingsCardsGrid" Columns="2" VerticalAlignment="Top" Margin="0,0,0,12">
                         <!-- Grupo 1: Perfil e catálogo -->
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,10,12">
+                        <Border x:Name="SettingsCardGeneral1" Style="{StaticResource CardBorder}" Margin="0,0,10,12">
                             <StackPanel>
-                                <TextBlock Text="1. Perfil e catálogo" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                <TextBlock Text="1. Geral — Perfil e catálogo" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
                                 <TextBlock Text="Trabalhe no perfil V2 persistente, abra catálogos JSON externos ou explore em modo de demonstração só de leitura."
                                            Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
@@ -1736,10 +1896,10 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Grupo 2: Diretórios e armazenamento -->
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                        <!-- Grupo 2: Base CS2 e armazenamento -->
+                        <Border x:Name="SettingsCardGeneral2" Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="2. Diretórios e armazenamento" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                <TextBlock Text="2. Base CS2, SteamCMD e diretórios" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
                                 <TextBlock Text="Localização dedicada dos dados V2 e da base partilhada do CS2 (independentes de C:\CS2Manager)."
                                            Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
                                 <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
@@ -1763,58 +1923,32 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Grupo 3: Interface e preferências -->
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,10,12">
+                        <!-- Grupo 10: Interface e preferências -->
+                        <Border x:Name="SettingsCardInterface10" Style="{StaticResource CardBorder}" Margin="0,0,10,0">
                             <StackPanel>
-                                <TextBlock Text="3. Interface e preferências" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                <TextBlock Text="10. Interface e preferências visuais" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
                                 <TextBlock Text="As dimensões da janela, visibilidade dos painéis e ordenação do Dashboard são guardadas automaticamente no perfil."
                                            Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel>
                                     <Button Content="Alternar menu lateral" Click="ToggleSidebar" Margin="0,0,8,6"/>
                                     <Button Content="Alternar painel direito" Click="ToggleRightPanel" Margin="0,0,8,6"/>
-                                    <Button Content="Repor layout predefinido" Click="ResetUiLayout" Margin="0,0,0,6"
+                                    <Button Content="Repor layout predefinido" Click="ResetUiLayout" Margin="0,0,8,6"
                                             AutomationProperties.AutomationId="ResetLayoutBtn"/>
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Grupo 4: Importação e recuperação -->
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
-                            <StackPanel>
-                                <TextBlock Text="4. Importação e recuperação" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="Importe instâncias a partir de um catálogo externo ou recupere perfis a partir de ficheiros protegidos e backups SHA-256."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                <WrapPanel>
                                     <Button Content="Importar cópia" Click="ImportProfile" Margin="0,0,8,6"
                                             AutomationProperties.AutomationId="SettingsImportProfileBtn"/>
-                                    <Button Content="Recuperar backup" Click="RecoverProfile" Margin="0,0,8,6"
+                                    <Button Content="Recuperar backup" Click="RecoverProfile" Margin="0,0,0,6"
                                             AutomationProperties.AutomationId="SettingsRecoverProfileBtn"/>
-                                    <Button Content="Backups e Recuperação" Click="OpenBackups" Margin="0,0,0,6"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
 
-                        <!-- Grupo 5: Diagnósticos -->
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,10,0">
+                        <!-- Informações da aplicação (complemento Secção 1) -->
+                        <Border x:Name="SettingsCardAboutInfo" Style="{StaticResource CardBorder}">
                             <StackPanel>
-                                <TextBlock Text="5. Diagnósticos" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="Consulte entradas rejeitadas na leitura do catálogo, alertas operacionais do agendador e integridade da base V2."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                <WrapPanel>
-                                    <Button Content="Diagnósticos do catálogo" Click="ShowDiagnostics" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="Diagnostics"/>
-                                    <Button Content="Monitorização e alertas" Click="OpenAutomations" Margin="0,0,0,6"/>
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Grupo 6: Informações da aplicação -->
-                        <Border Style="{StaticResource CardBorder}">
-                            <StackPanel>
-                                <TextBlock Text="6. Informações da aplicação" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                <TextBlock Text="Identidade da aplicação" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
                                 <TextBlock Text="{Binding AppVersionDisplayText}" FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"
                                            Margin="0,0,0,4" AutomationProperties.AutomationId="SettingsAppVersionText"/>
-                                <TextBlock Text="Credenciais RCON protegidas via Windows DPAPI (CurrentUser). Aplicação WPF nativa .NET 10."
+                                <TextBlock Text="Credenciais RCON e Webhooks protegidos via Windows DPAPI (CurrentUser). Aplicação WPF nativa .NET 10."
                                            Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel>
                                     <Button Content="Sobre a aplicação" Click="OpenAbout" Margin="0,0,8,6"
@@ -1824,7 +1958,9 @@
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
-                    </UniformGrid>
+                        </UniformGrid>
+                        <views:DiagnosticsView x:Name="CentralDiagnosticsControl" Margin="0,0,0,12"/>
+                    </StackPanel>
                 </ScrollViewer>
 
                 <!-- VISTA 4: Base CS2 e SteamCMD (Etapa 15.4.1) -->
@@ -1896,6 +2032,37 @@
                         </Style>
                     </ContentControl.Style>
                 </ContentControl>
+
+                <!-- VISTA 9: Histórico Unificado (Etapa 16.7) -->
+                <ContentControl x:Name="HistoryHost">
+                    <ContentControl.Style>
+                        <Style TargetType="ContentControl">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsHistoryActive}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentControl.Style>
+                </ContentControl>
+
+                <!-- Sobreposição Central de Notificações (Etapa 16.7) -->
+                <Border x:Name="NotificationCenterOverlay" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                        Width="440" MaxWidth="520" Margin="0" Panel.ZIndex="20"
+                        AutomationProperties.AutomationId="NotificationCenterOverlay">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsNotificationCenterOpen}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <views:NotificationCenterView x:Name="NotificationCenterControl"/>
+                </Border>
             </Grid>
         </Grid>
 
@@ -1964,38 +2131,82 @@
                                                AutomationProperties.AutomationId="RightUpdCs2"/>
                                 </DockPanel>
                                 <DockPanel Margin="0,0,0,4">
-                                    <TextBlock Text="Metamod" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
-                                    <TextBlock Text="{Binding UpdateMetamodStatusText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding UpdateMetamodStatusText}"
-                                               AutomationProperties.AutomationId="RightUpdMetamod"/>
+                                    <TextBlock Text="Frameworks" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding UpdateFrameworksStatusText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding UpdateFrameworksStatusText}"
+                                               AutomationProperties.AutomationId="RightUpdFrameworks"/>
                                 </DockPanel>
                                 <DockPanel Margin="0,0,0,4">
-                                    <TextBlock Text="CounterStrikeSharp" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
-                                    <TextBlock Text="{Binding UpdateCssStatusText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding UpdateCssStatusText}"
-                                               AutomationProperties.AutomationId="RightUpdCss"/>
-                                </DockPanel>
-                                <DockPanel Margin="0,0,0,6">
                                     <TextBlock Text="Plugins" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
                                     <TextBlock Text="{Binding UpdatePluginsStatusText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding UpdatePluginsStatusText}"
                                                AutomationProperties.AutomationId="RightUpdPlugins"/>
                                 </DockPanel>
-                                <TextBlock Text="{Binding UpdatesLastCheckedText}" FontSize="11" Foreground="{StaticResource TextTertiary}"
-                                           TextTrimming="CharacterEllipsis" Margin="0,0,0,8"
-                                           AutomationProperties.AutomationId="RightUpdTimestamp"/>
-                                <Button Content="{Binding CheckUpdatesButtonText}" Click="CheckUpdatesNowClick" Padding="10,5"
-                                        HorizontalAlignment="Stretch" AutomationProperties.AutomationId="RightCheckUpdatesBtn">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="Workshop" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding UpdateWorkshopStatusText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding UpdateWorkshopStatusText}"
+                                               AutomationProperties.AutomationId="RightUpdWorkshop"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="Gestor" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding ManagerUpdateSummaryText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding ManagerUpdateSummaryText}"
+                                               AutomationProperties.AutomationId="RightUpdManager"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="Pendentes" Style="{StaticResource CaptionText}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding UpdatePendingSummaryText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"
+                                               Foreground="{StaticResource AccentPrimary}" TextTrimming="CharacterEllipsis"
+                                               AutomationProperties.AutomationId="RightUpdPending"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding ActiveMaintenanceStatusText}" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{StaticResource StatusWarning}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                           AutomationProperties.AutomationId="RightUpdMaintenance">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsCheckingUpdates}" Value="True">
-                                                    <Setter Property="IsEnabled" Value="False"/>
+                                                <DataTrigger Binding="{Binding IsMaintenanceActive}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </Button.Style>
-                                </Button>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Text="{Binding UpdatePriorityAlertText}" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{StaticResource StatusError}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                           AutomationProperties.AutomationId="RightUpdAlert">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasUpdatePriorityAlert}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Text="{Binding UpdatesLastCheckedText}" FontSize="11" Foreground="{StaticResource TextTertiary}"
+                                           TextTrimming="CharacterEllipsis" Margin="0,0,0,8"
+                                           AutomationProperties.AutomationId="RightUpdTimestamp"/>
+                                <UniformGrid Columns="2">
+                                    <Button Content="{Binding CheckUpdatesButtonText}" Click="CheckUpdatesNowClick" Padding="8,5" Margin="0,0,4,0"
+                                            HorizontalAlignment="Stretch" AutomationProperties.AutomationId="RightCheckUpdatesBtn">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsCheckingUpdates}" Value="True">
+                                                        <Setter Property="IsEnabled" Value="False"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <Button Content="Manutenção" ToolTip="Abrir central de manutenção" Click="OpenMaintenanceCenterClick" Padding="8,5" Margin="4,0,0,0"
+                                            HorizontalAlignment="Stretch" AutomationProperties.AutomationId="RightOpenMaintenanceBtn"/>
+                                </UniformGrid>
                             </StackPanel>
                         </Border>
 

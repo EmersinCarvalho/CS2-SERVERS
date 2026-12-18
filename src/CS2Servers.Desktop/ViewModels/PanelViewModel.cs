@@ -1,8 +1,11 @@
 using System.IO;
+using CS2Servers.Contracts;
 using CS2Servers.Core;
+using CS2Servers.Core.Autonomous;
 using CS2Servers.Core.Catalog;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
+using CS2Servers.Core.Updates;
 using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.Services;
 
@@ -101,12 +104,49 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     private string managerUiLatencyText = "Desconhecido";
     private string systemHealthSummaryText = "Estável";
 
-    private string updateCs2StatusText = "Desconhecido";
-    private string updateMetamodStatusText = "Desconhecido";
-    private string updateCssStatusText = "Desconhecido";
-    private string updatePluginsStatusText = "Desconhecido";
+    private string updateCs2StatusText = "Não verificado";
+    private string updateMetamodStatusText = "Não verificado";
+    private string updateCssStatusText = "Não verificado";
+    private string updateFrameworksStatusText = "Não verificado";
+    private string updatePluginsStatusText = "Não verificado";
+    private string updateWorkshopStatusText = "Não verificado";
+    private string updatePendingSummaryText = "0 atualização(ões) pendente(s)";
+    private int updatePendingCount;
+    private bool isMaintenanceActive;
+    private string activeMaintenanceStatusText = "";
+    private bool hasUpdatePriorityAlert;
+    private string updatePriorityAlertText = "";
     private string updatesLastCheckedText = "Ainda não verificado";
     private bool isCheckingUpdates;
+
+    private bool isWorkerModeEnabled;
+    private bool isWorkerConnected;
+    private WorkerStatusDto? workerStatus;
+    private AutonomousSettingsDto autonomousSettings = AutonomousSettingsStore.CreateDefaults();
+    private double? workerIpcLatencyMs;
+    private string workerStateBadgeText = "Modo local";
+    private string managerUpdateSummaryText = "Não verificado";
+    private SelfUpdateStatusDto? latestSelfUpdateStatus;
+
+    private bool isNotificationCenterOpen;
+    private int unreadNotificationsCount;
+    private SystemHealthState systemHealthState = SystemHealthState.Unknown;
+    private string systemHealthTitle = "Estado desconhecido";
+    private string systemHealthReason = "A aguardar sincronização inicial com o Worker.";
+    private string systemHealthFreshnessText = "Sem dados recentes";
+    private string systemHealthTargetModule = "Settings";
+    private string dashboardWorkerSummaryText = "Desconhecido";
+    private string dashboardWorkerSubtitle = "A aguardar ligação ao Worker";
+    private string dashboardUpdatesSummaryText = "Desconhecido";
+    private string dashboardUpdatesSubtitle = "Sem verificação recente";
+    private string dashboardMaintAlertsSummaryText = "Sem dados";
+    private string dashboardMaintAlertsSubtitle = "Sem janela configurada";
+    private string dashboardLastBackupSummaryText = "Desconhecido";
+    private string dashboardLastBackupSubtitle = "Nenhum backup registado";
+    private GovernanceSettingsDto? latestGovernanceSettings;
+    private ComponentUpdateStoreDocument? latestComponentUpdatesDocument;
+
+    public event Action? GovernanceStateUpdated;
 
     public PanelViewModel() : this((path, token) =>
         Task.Run(() => InstanceCatalogReader.ReadAsync(path, token), token), null) { }
@@ -358,6 +398,250 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         internal set => Set(ref updatePluginsStatusText, value);
     }
 
+    public string UpdateFrameworksStatusText
+    {
+        get => updateFrameworksStatusText;
+        internal set => Set(ref updateFrameworksStatusText, value);
+    }
+
+    public string UpdateWorkshopStatusText
+    {
+        get => updateWorkshopStatusText;
+        internal set => Set(ref updateWorkshopStatusText, value);
+    }
+
+    public string UpdatePendingSummaryText
+    {
+        get => updatePendingSummaryText;
+        internal set => Set(ref updatePendingSummaryText, value);
+    }
+
+    public int UpdatePendingCount
+    {
+        get => updatePendingCount;
+        internal set => Set(ref updatePendingCount, value);
+    }
+
+    public bool IsMaintenanceActive
+    {
+        get => isMaintenanceActive;
+        internal set => Set(ref isMaintenanceActive, value);
+    }
+
+    public string ActiveMaintenanceStatusText
+    {
+        get => activeMaintenanceStatusText;
+        internal set => Set(ref activeMaintenanceStatusText, value);
+    }
+
+    public bool HasUpdatePriorityAlert
+    {
+        get => hasUpdatePriorityAlert;
+        internal set => Set(ref hasUpdatePriorityAlert, value);
+    }
+
+    public string UpdatePriorityAlertText
+    {
+        get => updatePriorityAlertText;
+        internal set => Set(ref updatePriorityAlertText, value);
+    }
+
+    public bool IsNotificationCenterOpen
+    {
+        get => isNotificationCenterOpen;
+        set => Set(ref isNotificationCenterOpen, value);
+    }
+
+    public int UnreadNotificationsCount
+    {
+        get => unreadNotificationsCount;
+        internal set
+        {
+            if (Set(ref unreadNotificationsCount, value))
+                Notify(nameof(HasUnreadNotifications));
+        }
+    }
+
+    public bool HasUnreadNotifications => UnreadNotificationsCount > 0;
+
+    public SystemHealthState SystemHealthState
+    {
+        get => systemHealthState;
+        internal set
+        {
+            if (Set(ref systemHealthState, value))
+            {
+                Notify(nameof(IsSystemHealthOperational));
+                Notify(nameof(IsSystemHealthWarning));
+                Notify(nameof(IsSystemHealthCritical));
+                Notify(nameof(IsSystemHealthMaintenance));
+                Notify(nameof(IsSystemHealthUnknown));
+            }
+        }
+    }
+
+    public bool IsSystemHealthOperational => SystemHealthState == SystemHealthState.Operational;
+    public bool IsSystemHealthWarning => SystemHealthState is SystemHealthState.OperationalWithWarnings or SystemHealthState.AttentionRequired;
+    public bool IsSystemHealthCritical => SystemHealthState is SystemHealthState.CriticalFailure or SystemHealthState.WorkerUnavailable;
+    public bool IsSystemHealthMaintenance => SystemHealthState == SystemHealthState.MaintenanceInProgress;
+    public bool IsSystemHealthUnknown => SystemHealthState == SystemHealthState.Unknown;
+
+    public string SystemHealthTitle
+    {
+        get => systemHealthTitle;
+        internal set => Set(ref systemHealthTitle, value);
+    }
+
+    public string SystemHealthReason
+    {
+        get => systemHealthReason;
+        internal set => Set(ref systemHealthReason, value);
+    }
+
+    public string SystemHealthFreshnessText
+    {
+        get => systemHealthFreshnessText;
+        internal set => Set(ref systemHealthFreshnessText, value);
+    }
+
+    public string SystemHealthTargetModule
+    {
+        get => systemHealthTargetModule;
+        internal set => Set(ref systemHealthTargetModule, value);
+    }
+
+    public string DashboardWorkerSummaryText
+    {
+        get => dashboardWorkerSummaryText;
+        internal set => Set(ref dashboardWorkerSummaryText, value);
+    }
+
+    public string DashboardWorkerSubtitle
+    {
+        get => dashboardWorkerSubtitle;
+        internal set => Set(ref dashboardWorkerSubtitle, value);
+    }
+
+    public string DashboardUpdatesSummaryText
+    {
+        get => dashboardUpdatesSummaryText;
+        internal set => Set(ref dashboardUpdatesSummaryText, value);
+    }
+
+    public string DashboardUpdatesSubtitle
+    {
+        get => dashboardUpdatesSubtitle;
+        internal set => Set(ref dashboardUpdatesSubtitle, value);
+    }
+
+    public string DashboardMaintAlertsSummaryText
+    {
+        get => dashboardMaintAlertsSummaryText;
+        internal set => Set(ref dashboardMaintAlertsSummaryText, value);
+    }
+
+    public string DashboardMaintAlertsSubtitle
+    {
+        get => dashboardMaintAlertsSubtitle;
+        internal set => Set(ref dashboardMaintAlertsSubtitle, value);
+    }
+
+    public string DashboardLastBackupSummaryText
+    {
+        get => dashboardLastBackupSummaryText;
+        internal set => Set(ref dashboardLastBackupSummaryText, value);
+    }
+
+    public string DashboardLastBackupSubtitle
+    {
+        get => dashboardLastBackupSubtitle;
+        internal set => Set(ref dashboardLastBackupSubtitle, value);
+    }
+
+    public GovernanceSettingsDto? LatestGovernanceSettings
+    {
+        get => latestGovernanceSettings;
+        internal set
+        {
+            if (Set(ref latestGovernanceSettings, value))
+                GovernanceStateUpdated?.Invoke();
+        }
+    }
+
+    public ComponentUpdateStoreDocument? LatestComponentUpdatesDocument
+    {
+        get => latestComponentUpdatesDocument;
+        internal set
+        {
+            if (Set(ref latestComponentUpdatesDocument, value))
+                GovernanceStateUpdated?.Invoke();
+        }
+    }
+
+    public void ApplySystemHealth(SystemHealthSummaryDto? summary, bool isDataFresh = true)
+    {
+        if (summary is null)
+        {
+            SystemHealthState = IsWorkerModeEnabled && !IsWorkerConnected
+                ? SystemHealthState.WorkerUnavailable
+                : SystemHealthState.Unknown;
+            SystemHealthTitle = SystemHealthState == SystemHealthState.WorkerUnavailable
+                ? "Worker indisponível"
+                : "Estado desconhecido";
+            SystemHealthReason = SystemHealthState == SystemHealthState.WorkerUnavailable
+                ? "Sem ligação IPC ao serviço autónomo."
+                : "Ainda não existem dados operacionais recentes.";
+            SystemHealthFreshnessText = "Sem dados recentes";
+            SystemHealthTargetModule = "Settings";
+            SystemHealthSummaryText = SystemHealthTitle;
+            return;
+        }
+
+        SystemHealthState = summary.State;
+        SystemHealthTitle = summary.Title;
+        SystemHealthReason = summary.Reason;
+        SystemHealthTargetModule = summary.RecommendedTarget;
+        UnreadNotificationsCount = summary.UnreadNotificationsCount;
+        SystemHealthFreshnessText = isDataFresh
+            ? $"Atualizado {summary.DataCapturedAtUtc.ToLocalTime():HH:mm:ss}"
+            : $"Dados antigos ({summary.DataCapturedAtUtc.ToLocalTime():dd/MM HH:mm})";
+        SystemHealthSummaryText = summary.Title;
+    }
+
+    public void ApplyNotificationSummary(NotificationQueryResponse? resp)
+    {
+        if (resp is null) return;
+        UnreadNotificationsCount = resp.UnreadCount;
+        int activeTotal = resp.ActiveCriticalCount + resp.ActiveErrorCount + resp.ActiveWarningCount;
+        DashboardMaintAlertsSummaryText = IsMaintenanceActive
+            ? "Manutenção ativa"
+            : (activeTotal > 0 ? $"{activeTotal} alerta(s) ativo(s)" : "0 alertas ativos");
+    }
+
+    public void ApplyUpdateSummary(DashboardUpdateSummary summary)
+    {
+        UpdateCs2StatusText = summary.BaseCs2Text;
+        UpdateFrameworksStatusText = summary.FrameworksText;
+        UpdatePluginsStatusText = summary.PluginsText;
+        UpdateWorkshopStatusText = summary.WorkshopText;
+        UpdatePendingCount = summary.PendingUpdatesCount;
+        UpdatePendingSummaryText = summary.PendingUpdatesCount > 0
+            ? $"{summary.PendingUpdatesCount} atualização(ões) pendente(s)"
+            : "Sem atualizações pendentes";
+        IsMaintenanceActive = summary.IsMaintenanceActive;
+        ActiveMaintenanceStatusText = summary.ActiveMaintenanceText ?? "";
+        HasUpdatePriorityAlert = summary.HasPriorityAlert;
+        UpdatePriorityAlertText = summary.PriorityAlertText ?? "";
+        UpdatesLastCheckedText = summary.LastCheckedDisplayText;
+
+        DashboardUpdatesSummaryText = summary.PendingUpdatesCount > 0
+            ? $"{summary.PendingUpdatesCount} pendente(s)"
+            : "Atualizado";
+        DashboardUpdatesSubtitle = summary.HasPriorityAlert && !string.IsNullOrWhiteSpace(summary.PriorityAlertText)
+            ? summary.PriorityAlertText
+            : $"CS2: {summary.BaseCs2Text} · Ext: {summary.FrameworksText}";
+    }
+
     public string UpdatesLastCheckedText
     {
         get => updatesLastCheckedText;
@@ -375,6 +659,93 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     }
 
     public string CheckUpdatesButtonText => IsCheckingUpdates ? "A verificar…" : "Verificar agora";
+
+    public event Action? WorkerStateUpdated;
+    public event Action? SelfUpdateStatusUpdated;
+
+    public string ManagerUpdateSummaryText
+    {
+        get => managerUpdateSummaryText;
+        internal set => Set(ref managerUpdateSummaryText, value);
+    }
+
+    public SelfUpdateStatusDto? LatestSelfUpdateStatus
+    {
+        get => latestSelfUpdateStatus;
+        private set => Set(ref latestSelfUpdateStatus, value);
+    }
+
+    public void ApplySelfUpdateStatus(SelfUpdateStatusDto? status)
+    {
+        LatestSelfUpdateStatus = status;
+        if (status is null)
+        {
+            ManagerUpdateSummaryText = IsWorkerModeEnabled && !IsWorkerConnected ? "Worker desligado" : "Não verificado";
+        }
+        else
+        {
+            ManagerUpdateSummaryText = status.OperationState switch
+            {
+                SelfUpdateOperationState.Available when !string.IsNullOrWhiteSpace(status.AvailableVersion) => $"v{status.AvailableVersion} disponível",
+                SelfUpdateOperationState.Prepared when !string.IsNullOrWhiteSpace(status.AvailableVersion) => $"Preparada (v{status.AvailableVersion})",
+                SelfUpdateOperationState.Downloading => "A descarregar…",
+                SelfUpdateOperationState.Verifying => "A verificar…",
+                SelfUpdateOperationState.WaitingForMaintenance => "A aguardar manutenção",
+                SelfUpdateOperationState.StoppingComponents or SelfUpdateOperationState.Applying or SelfUpdateOperationState.StartingWorker or SelfUpdateOperationState.Validating => "A atualizar gestor…",
+                SelfUpdateOperationState.RollingBack => "A reverter…",
+                SelfUpdateOperationState.RolledBack => "Revertida",
+                SelfUpdateOperationState.Quarantined => "Em quarentena",
+                SelfUpdateOperationState.RecoveryRequired => "Recuperação pendente",
+                SelfUpdateOperationState.Failed => "Falhou",
+                _ => status.SignatureStatus == SignatureStatus.ChannelNotConfigured
+                    ? "Canal não configurado"
+                    : "Atualizado"
+            };
+        }
+        SelfUpdateStatusUpdated?.Invoke();
+    }
+
+    public bool IsWorkerModeEnabled
+    {
+        get => isWorkerModeEnabled;
+        internal set => Set(ref isWorkerModeEnabled, value);
+    }
+
+    public bool IsWorkerConnected
+    {
+        get => isWorkerConnected;
+        internal set => Set(ref isWorkerConnected, value);
+    }
+
+    public WorkerStatusDto? WorkerStatus
+    {
+        get => workerStatus;
+        private set => Set(ref workerStatus, value);
+    }
+
+    public AutonomousSettingsDto AutonomousSettings
+    {
+        get => autonomousSettings;
+        internal set => Set(ref autonomousSettings, value);
+    }
+
+    public double? WorkerIpcLatencyMs
+    {
+        get => workerIpcLatencyMs;
+        internal set
+        {
+            if (Set(ref workerIpcLatencyMs, value))
+                Notify(nameof(WorkerIpcLatencyText));
+        }
+    }
+
+    public string WorkerIpcLatencyText => WorkerIpcLatencyMs is double ms ? $"{ms:F1} ms" : "Desconhecido";
+
+    public string WorkerStateBadgeText
+    {
+        get => workerStateBadgeText;
+        private set => Set(ref workerStateBadgeText, value);
+    }
 
     public string ClipboardNotice
     {
@@ -408,6 +779,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                 Notify(nameof(IsExtensionsActive));
                 Notify(nameof(IsAutomationsActive));
                 Notify(nameof(IsBackupsActive));
+                Notify(nameof(IsHistoryActive));
                 Notify(nameof(IsGlobalRightPanelActive));
                 Notify(nameof(ActiveSectionTitle));
                 Notify(nameof(ActiveSectionSubtitle));
@@ -418,6 +790,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                 Notify(nameof(ExtensionsNavTag));
                 Notify(nameof(AutomationsNavTag));
                 Notify(nameof(BackupsNavTag));
+                Notify(nameof(HistoryNavTag));
                 Notify(nameof(SettingsNavTag));
                 Notify(nameof(BackButtonLabel));
             }
@@ -433,6 +806,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     public bool IsExtensionsActive => ActiveSection == NavSection.Extensions;
     public bool IsAutomationsActive => ActiveSection == NavSection.Automations;
     public bool IsBackupsActive => ActiveSection == NavSection.Backups;
+    public bool IsHistoryActive => ActiveSection == NavSection.History;
     public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail;
 
     public string AppVersionDisplayText => $"{AppMetadata.ProductName} · v{AppMetadata.Version} ({AppMetadata.Platform})";
@@ -449,6 +823,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     public string? ExtensionsNavTag => IsExtensionsActive ? "Active" : null;
     public string? AutomationsNavTag => IsAutomationsActive ? "Active" : null;
     public string? BackupsNavTag => IsBackupsActive ? "Active" : null;
+    public string? HistoryNavTag => IsHistoryActive ? "Active" : null;
     public string? SettingsNavTag => IsSettingsActive ? "Active" : null;
 
     public string ActiveSectionTitle => ActiveSection switch
@@ -462,6 +837,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         NavSection.Extensions => "Plugins e Extensões",
         NavSection.Automations => "Automatizações e Agendador",
         NavSection.Backups => "Backups e Recuperação",
+        NavSection.History => "Histórico Unificado",
         _ => "CS2 Servers V2"
     };
 
@@ -469,13 +845,14 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     {
         NavSection.Dashboard => "Visão geral dos servidores",
         NavSection.Servers => "Diretório de instâncias e acesso rápido à gestão",
-        NavSection.Settings => "Perfil V2, diretórios, preferências visuais e diagnósticos",
+        NavSection.Settings => "Centro unificado de autonomia, atualizações, manutenção, alertas e diagnósticos",
         NavSection.ServerDetail => "Administração individual, consola RCON, jogadores e configuração",
         NavSection.Cs2Base => "Instalação, atualização, integridade do AppID 730 e consola SteamCMD",
         NavSection.MapsWorkshop => "Catálogo de mapas, transferências Steam Workshop e rotações por instância",
         NavSection.Extensions => "Metamod:Source, CounterStrikeSharp, plugins partilhados e configurações",
         NavSection.Automations => "Agenda central de tarefas, monitorização e recuperação automática",
         NavSection.Backups => "Backups locais DPAPI, exportação encriptada AES-256-GCM e restauro",
+        NavSection.History => "Auditoria cronológica de arranques, atualizações, manutenção, plugins e backups",
         _ => ""
     };
 
@@ -846,6 +1223,245 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             historyCursor = -1;
         Notify(nameof(CommandHistorySummaryText));
         RebuildUnifiedConsoleLines();
+    }
+
+    public void ApplyRemoteConsoleLines(string instanceId, IReadOnlyList<string> lines)
+    {
+        if (Selected?.Data.Id != instanceId) return;
+        var mapped = lines.Select(line =>
+        {
+            var kind = line.Contains("[ERR]", StringComparison.OrdinalIgnoreCase)
+                ? ConsoleEntryKind.Error
+                : (line.TrimStart().StartsWith('>') ? ConsoleEntryKind.Command : ConsoleEntryKind.Response);
+            return new ConsoleEntry(DateTimeOffset.UtcNow, kind, line);
+        }).ToArray();
+        ConsoleEntries = mapped;
+        IsRconBusy = false;
+        Notify(nameof(CommandHistorySummaryText));
+        RebuildUnifiedConsoleLines();
+    }
+
+    public void ApplyRemoteLogLines(string instanceId, InstanceLogsResponse logs)
+    {
+        if (Selected?.Data.Id != instanceId) return;
+        IsLogsPaused = false;
+        rawLogEntries = logs.Lines.Select(l => new InstanceLogEntry(DateTimeOffset.UtcNow, l.Contains("[ERR]", StringComparison.OrdinalIgnoreCase), l)).ToArray();
+        VisibleLogs = logs.Lines.ToArray();
+        LogStatusText = logs.StatusText;
+        RebuildUnifiedConsoleLines();
+    }
+
+    public void ApplyRemotePlayers(string instanceId, PlayersSnapshotDto dto)
+    {
+        if (!byId.TryGetValue(instanceId, out var item)) return;
+        var converted = dto.Players.Select(p =>
+        {
+            int? uid = int.TryParse(p.UserId, out var parsed) ? parsed : null;
+            return new ConnectedPlayer(uid, p.Name, p.SteamId, p.ConnectedTime, p.PingMs, IsBot: false);
+        }).ToArray();
+        item.ApplyPlayerQueryResult(new PlayerQueryResult(
+            converted,
+            dto.Succeeded,
+            "worker-ipc",
+            dto.ErrorMessage ?? $"{converted.Length} jogador(es)"));
+        if (Selected == item)
+            RebuildFilteredPlayers();
+    }
+
+    public void ApplyWorkerStatus(WorkerStatusDto status, double? roundTripMs)
+    {
+        IsWorkerModeEnabled = true;
+        IsWorkerConnected = status.IsOnline;
+        WorkerStatus = status;
+        WorkerIpcLatencyMs = roundTripMs;
+        WorkerStateBadgeText = status.IsOnline
+            ? $"Worker PID {status.ProcessId} · Online"
+            : "Worker offline";
+
+        string cpu = status.CpuPercent is double c ? $"{c:F1}%" : "—";
+        string ram = $"{status.PrivateMemoryMb:F1} MiB";
+        string lat = roundTripMs is double ms ? $"{ms:F1} ms" : "—";
+        ManagerCpuText = cpu;
+        ManagerRamText = ram;
+        ManagerUiLatencyText = lat;
+        ManagerMetricsText = $"Worker (PID {status.ProcessId}): CPU {cpu} · RAM {ram} · IPC {lat}";
+
+        IsMaintenanceActive = status.HasActiveNonInterruptibleMaintenance;
+        ActiveMaintenanceStatusText = status.ActiveMaintenanceTitle ?? "";
+        DashboardWorkerSummaryText = status.IsOnline
+            ? $"Online · PID {status.ProcessId}"
+            : "Offline";
+        DashboardWorkerSubtitle = status.IsOnline
+            ? $"Ativo {TimeSpan.FromSeconds(status.UptimeSeconds):dd\\.hh\\:mm\\:ss} · {(LatestGovernanceSettings?.SelectedProfile.ToString() ?? (AutonomousSettings.StartWithWindows ? "Autónomo" : "Sessão"))}"
+            : "Worker parado";
+        WorkerStateUpdated?.Invoke();
+    }
+
+    public void ApplyWorkerOperationalSnapshot(OperationalSnapshotDto snap, double? roundTripMs)
+    {
+        AutonomousSettings = snap.Settings;
+        ApplyWorkerStatus(snap.Worker, roundTripMs);
+
+        foreach (var rt in snap.Instances)
+            ApplyLifecycleSnapshot(WorkerBridgeService.ToRuntimeSnapshot(rt));
+        foreach (var obs in snap.Observations)
+            ApplyObservation(WorkerBridgeService.ToObservationSnapshot(obs));
+
+        if (!string.IsNullOrWhiteSpace(snap.DashboardUpdateSummaryJson))
+        {
+            var summary = WorkerBridgeService.DeserializePayload<DashboardUpdateSummary>(snap.DashboardUpdateSummaryJson);
+            if (summary is not null)
+                ApplyUpdateSummary(summary);
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.ComponentUpdatesJson))
+        {
+            LatestComponentUpdatesDocument = WorkerBridgeService.DeserializePayload<ComponentUpdateStoreDocument>(snap.ComponentUpdatesJson);
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.SystemHealthJson))
+        {
+            var health = WorkerBridgeService.DeserializePayload<SystemHealthSummaryDto>(snap.SystemHealthJson);
+            ApplySystemHealth(health, isDataFresh: true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.NotificationsSummaryJson))
+        {
+            var notif = WorkerBridgeService.DeserializePayload<NotificationQueryResponse>(snap.NotificationsSummaryJson);
+            ApplyNotificationSummary(notif);
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.BackupCatalogJson))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(snap.BackupCatalogJson);
+                System.Text.Json.JsonElement arr = doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array
+                    ? doc.RootElement
+                    : (doc.RootElement.TryGetProperty("Backups", out var bArr) ? bArr : default);
+
+                if (arr.ValueKind == System.Text.Json.JsonValueKind.Array && arr.GetArrayLength() > 0)
+                {
+                    string bestName = "Backup";
+                    DateTimeOffset? bestCreated = null;
+                    foreach (var entry in arr.EnumerateArray())
+                    {
+                        DateTimeOffset? dt = entry.TryGetProperty("CreatedAtUtc", out var cEl) && cEl.TryGetDateTimeOffset(out var dParsed)
+                            ? dParsed
+                            : null;
+                        if (bestCreated is null || (dt is not null && dt > bestCreated))
+                        {
+                            bestCreated = dt;
+                            bestName = entry.TryGetProperty("Name", out var nEl) ? nEl.GetString() ?? "Backup" : "Backup";
+                        }
+                    }
+                    DashboardLastBackupSummaryText = bestCreated is DateTimeOffset d ? $"{d.ToLocalTime():dd/MM HH:mm}" : "Registado";
+                    DashboardLastBackupSubtitle = bestName;
+                }
+                else
+                {
+                    DashboardLastBackupSummaryText = "Sem backups";
+                    DashboardLastBackupSubtitle = "Nenhum ponto registado";
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.MaintenanceDocumentJson))
+        {
+            try
+            {
+                var doc = System.Text.Json.JsonDocument.Parse(snap.MaintenanceDocumentJson);
+                var cfg = LatestGovernanceSettings?.MaintenancePolicy;
+                var policyObj = cfg is null
+                    ? new CS2Servers.Core.Maintenance.MaintenancePolicy()
+                    : new CS2Servers.Core.Maintenance.MaintenancePolicy
+                    {
+                        OnlyWhenNoHumanPlayers = cfg.OnlyWhenNoHumanPlayers,
+                        NeverAssumeUnknownPlayersZero = cfg.NeverAssumeUnknownPlayersZero,
+                        AllowedDaysOfWeek = cfg.AllowedDaysOfWeek,
+                        WindowStartLocal = TimeOnly.TryParse(cfg.WindowStartLocal, out var ws) ? ws : null,
+                        WindowEndLocal = TimeOnly.TryParse(cfg.WindowEndLocal, out var we) ? we : null,
+                        TimeZoneId = cfg.TimeZoneId
+                    };
+                DateTimeOffset? nextWindow = CS2Servers.Core.Maintenance.MaintenanceWindowEvaluator.ComputeNextWindowStartUtc(DateTimeOffset.UtcNow, policyObj);
+                string winText = nextWindow is DateTimeOffset nw ? $"Próx. janela: {nw.ToLocalTime():dd/MM HH:mm}" : "Sem janela ativa";
+                if (doc.RootElement.TryGetProperty("Operations", out var ops) && ops.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    int pendingOps = 0;
+                    foreach (var op in ops.EnumerateArray())
+                    {
+                        if (op.TryGetProperty("State", out var st) && st.GetString() is "Queued" or "Running" or "WaitingWindow" or "WaitingPlayers")
+                            pendingOps++;
+                    }
+                    DashboardMaintAlertsSubtitle = pendingOps > 0 ? $"{pendingOps} op(s) · {winText}" : winText;
+                }
+                else
+                {
+                    DashboardMaintAlertsSubtitle = winText;
+                }
+            }
+            catch { }
+        }
+
+        if (snap.RecentActivities.Count > 0)
+            RecentActivities = snap.RecentActivities.ToArray();
+        WorkerStateUpdated?.Invoke();
+    }
+
+    public void ApplyWorkerDisconnected(string reason)
+    {
+        IsWorkerConnected = false;
+        WorkerStatus = null;
+        WorkerIpcLatencyMs = null;
+        WorkerStateBadgeText = reason;
+        ManagerCpuText = "Offline";
+        ManagerRamText = "Worker desligado";
+        ManagerUiLatencyText = "Sem ligação";
+        ManagerMetricsText = reason;
+        ApplySystemHealth(null, isDataFresh: false);
+        DashboardWorkerSummaryText = "Desligado";
+        DashboardWorkerSubtitle = reason;
+        DashboardUpdatesSummaryText = "Desconhecido";
+        DashboardUpdatesSubtitle = "Worker desligado";
+        DashboardMaintAlertsSummaryText = "Worker desligado";
+        DashboardLastBackupSummaryText = "Desconhecido";
+        ApplySelfUpdateStatus(null);
+        ManagerUpdateSummaryText = "Worker desligado";
+
+        // Never freeze stale live telemetry when Worker connection drops.
+        foreach (var item in all)
+        {
+            item.ApplyLifecycleSnapshot(new InstanceRuntimeSnapshot(
+                item.Data.Id,
+                InstanceLifecycleState.Unknown,
+                "Worker desligado",
+                reason,
+                null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                false,
+                false,
+                null));
+            item.ApplyObservation(new InstanceObservationSnapshot(
+                item.Data.Id,
+                null,
+                ObservationConfidence.Unknown,
+                null,
+                ObservationConfidence.Unknown,
+                null,
+                ObservationConfidence.Unknown,
+                new PlayerCountObservation(null, item.Data.MaxPlayers, ObservationConfidence.Unknown, "Desconhecido"),
+                null,
+                null,
+                ObservationConfidence.Unknown,
+                "Worker desligado"));
+        }
+        NotifySummaryProperties();
+        WorkerStateUpdated?.Invoke();
     }
 
     public bool NavigateHistoryUp()

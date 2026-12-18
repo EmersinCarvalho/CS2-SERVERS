@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -19,16 +22,29 @@ public sealed partial class FrameworkManagerService
     private const string Cs2FixesRepo = "Source2ZE/CS2Fixes";
 
     private sealed record InstalledFrameworkRecord(string Version, int? PluginApiVersion, DateTimeOffset InstalledAtUtc);
+    private sealed record CachedJsonResponse(string? ETag, string JsonBody);
 
     private readonly HttpClient http;
     private readonly ExtensionHistoryStore history;
+    private readonly Func<bool>? systemDotNetRuntimeDetector;
     private readonly SemaphoreSlim operationGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, CachedJsonResponse> jsonCache = new(StringComparer.Ordinal);
+    private long requestsSent;
+    private long cacheHits304;
+    private long rateLimitHits;
 
-    public FrameworkManagerService(HttpClient? httpClient = null, ExtensionHistoryStore? historyStore = null)
+    public FrameworkManagerService(
+        HttpClient? httpClient = null,
+        ExtensionHistoryStore? historyStore = null,
+        Func<bool>? systemDotNetRuntimeDetector = null)
     {
         http = httpClient ?? CreateDefaultHttpClient();
         history = historyStore ?? new ExtensionHistoryStore();
+        this.systemDotNetRuntimeDetector = systemDotNetRuntimeDetector;
     }
+
+    public HttpCacheStats GetHttpStats() =>
+        new(Interlocked.Read(ref requestsSent), Interlocked.Read(ref cacheHits304), Interlocked.Read(ref rateLimitHits));
 
     public static HttpClient CreateDefaultHttpClient()
     {
@@ -169,33 +185,50 @@ public sealed partial class FrameworkManagerService
         return (PluginServerLoadState.Unknown, "Presença no disco não comprova carregamento; consulte um servidor em execução via RCON.");
     }
 
-    public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(CancellationToken token = default)
+    public Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(CancellationToken token = default) =>
+        FetchLatestReleasesAsync(installation: null, includePrereleases: false, token);
+
+    public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(
+        Installation? installation,
+        bool includePrereleases = false,
+        CancellationToken token = default)
     {
         var result = new Dictionary<FrameworkKind, FrameworkReleaseInfo>();
+        var preferredCssVariant = ResolvePreferredCssRuntimeVariant(installation);
 
-        var cssRelease = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/releases/latest", token);
-        string cssTag = cssRelease.GetProperty("tag_name").GetString() ?? "";
-        var cssAsset = FindWindowsAsset(cssRelease, CssRepo, name =>
-            name.StartsWith("counterstrikesharp-with-runtime-windows-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
-
-        int? cssExpectedApi = null;
-        try
+        var cssRelease = await SelectGitHubReleaseAsync(CssRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
+        if (cssRelease is { } cssRel)
         {
-            var sub = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/contents/libraries/metamod-source?ref={Uri.EscapeDataString(cssTag)}", token);
-            string? sha = sub.TryGetProperty("sha", out var sEl) ? sEl.GetString() : null;
-            if (!string.IsNullOrWhiteSpace(sha))
-                cssExpectedApi = await FetchMetamodPluginApiAsync(sha, token);
-        }
-        catch { }
+            string cssTag = cssRel.GetProperty("tag_name").GetString() ?? "";
+            if (TrySelectCssAsset(cssRel, preferredCssVariant, out var cssAsset, out var actualVariant))
+            {
+                int? cssExpectedApi = null;
+                try
+                {
+                    var sub = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/contents/libraries/metamod-source?ref={Uri.EscapeDataString(cssTag)}", token);
+                    string? sha = sub.TryGetProperty("sha", out var sEl) ? sEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(sha))
+                        cssExpectedApi = await FetchMetamodPluginApiAsync(sha, token);
+                }
+                catch { }
 
-        result[FrameworkKind.CounterStrikeSharp] = new FrameworkReleaseInfo(
-            FrameworkKind.CounterStrikeSharp, cssTag, cssAsset.Name, cssAsset.Url, cssAsset.Sha256, cssExpectedApi,
-            cssExpectedApi.HasValue ? $"Requer Metamod PLAPI {cssExpectedApi}" : "Release Windows with-runtime");
+                string variantLabel = actualVariant == CssRuntimeVariant.WithoutRuntime ? "without-runtime" : "with-runtime";
+                result[FrameworkKind.CounterStrikeSharp] = new FrameworkReleaseInfo(
+                    FrameworkKind.CounterStrikeSharp, cssTag, cssAsset.Name, cssAsset.Url, cssAsset.Sha256, cssExpectedApi,
+                    cssExpectedApi.HasValue ? $"Requer Metamod PLAPI {cssExpectedApi} ({variantLabel})" : $"Release Windows {variantLabel}",
+                    actualVariant);
+            }
+            else
+            {
+                throw new InvalidDataException($"Pacote Windows compatível não encontrado no release de {CssRepo}.");
+            }
+        }
 
         var mmReleases = await GetJsonAsync($"https://api.github.com/repos/{MetamodRepo}/releases?per_page=15", token);
         foreach (var rel in mmReleases.EnumerateArray())
         {
             if (rel.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
+            // AlliedModders distributes CS2 2.x builds on GitHub tagged as prereleases when stable 2.0 is not finalized.
             string mmTag = rel.GetProperty("tag_name").GetString() ?? "";
             if (!mmTag.StartsWith("2.", StringComparison.Ordinal)) continue;
             if (!TryFindWindowsAsset(rel, MetamodRepo, name =>
@@ -213,26 +246,207 @@ public sealed partial class FrameworkManagerService
 
         try
         {
-            var fxRelease = await GetJsonAsync($"https://api.github.com/repos/{Cs2FixesRepo}/releases/latest", token);
-            string fxTag = fxRelease.GetProperty("tag_name").GetString() ?? "";
-            if (TryFindWindowsAsset(fxRelease, Cs2FixesRepo, name =>
-                    name.Contains("windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
-                    out var fxAsset))
+            var fxRelease = await SelectGitHubReleaseAsync(Cs2FixesRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
+            if (fxRelease is { } fxRel)
             {
-                result[FrameworkKind.Cs2Fixes] = new FrameworkReleaseInfo(
-                    FrameworkKind.Cs2Fixes, fxTag, fxAsset.Name, fxAsset.Url, fxAsset.Sha256, null, "Extensão Windows para Metamod");
+                string fxTag = fxRel.GetProperty("tag_name").GetString() ?? "";
+                if (TryFindWindowsAsset(fxRel, Cs2FixesRepo, name =>
+                        name.Contains("windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                        out var fxAsset))
+                {
+                    result[FrameworkKind.Cs2Fixes] = new FrameworkReleaseInfo(
+                        FrameworkKind.Cs2Fixes, fxTag, fxAsset.Name, fxAsset.Url, fxAsset.Sha256, null, "Extensão Windows para Metamod");
+                }
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { }
 
         return result;
     }
 
-    public async Task InstallOrUpdateAsync(
+    public async Task<FrameworkReleaseInfo?> FetchSpecificReleaseAsync(
+        FrameworkKind kind,
+        string versionTag,
+        Installation? installation = null,
+        CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(versionTag))
+            return null;
+
+        string repo = kind switch
+        {
+            FrameworkKind.MetamodSource => MetamodRepo,
+            FrameworkKind.CounterStrikeSharp => CssRepo,
+            FrameworkKind.Cs2Fixes => Cs2FixesRepo,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        var rel = await SelectGitHubReleaseAsync(repo, includePrereleases: true, targetTag: versionTag.Trim(), token).ConfigureAwait(false);
+        if (rel is not { } releaseEl)
+            return null;
+
+        string tag = releaseEl.GetProperty("tag_name").GetString() ?? versionTag.Trim();
+        switch (kind)
+        {
+            case FrameworkKind.MetamodSource:
+                if (!TryFindWindowsAsset(releaseEl, MetamodRepo, name =>
+                        name.StartsWith("mmsource-2.", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-windows.zip", StringComparison.OrdinalIgnoreCase),
+                        out var mmAsset))
+                    return null;
+                int? mmApi = null;
+                try { mmApi = await FetchMetamodPluginApiAsync(tag, token); } catch { }
+                return new FrameworkReleaseInfo(kind, tag, mmAsset.Name, mmAsset.Url, mmAsset.Sha256, mmApi, mmApi.HasValue ? $"Metamod PLAPI {mmApi}" : "Release fixada");
+
+            case FrameworkKind.CounterStrikeSharp:
+                var pref = ResolvePreferredCssRuntimeVariant(installation);
+                if (!TrySelectCssAsset(releaseEl, pref, out var cssAsset, out var actualVariant))
+                    return null;
+                int? cssApi = null;
+                try
+                {
+                    var sub = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/contents/libraries/metamod-source?ref={Uri.EscapeDataString(tag)}", token);
+                    string? sha = sub.TryGetProperty("sha", out var sEl) ? sEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(sha))
+                        cssApi = await FetchMetamodPluginApiAsync(sha, token);
+                }
+                catch { }
+                return new FrameworkReleaseInfo(kind, tag, cssAsset.Name, cssAsset.Url, cssAsset.Sha256, cssApi, "Release fixada", actualVariant);
+
+            case FrameworkKind.Cs2Fixes:
+                if (!TryFindWindowsAsset(releaseEl, Cs2FixesRepo, name =>
+                        name.Contains("windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                        out var fxAsset))
+                    return null;
+                return new FrameworkReleaseInfo(kind, tag, fxAsset.Name, fxAsset.Url, fxAsset.Sha256, null, "Release fixada");
+
+            default:
+                return null;
+        }
+    }
+
+    public CssRuntimeVariant DetectCssRuntimeVariant(Installation? installation)
+    {
+        if (installation is null)
+            return CssRuntimeVariant.Unknown;
+
+        string cssDir = Path.Combine(installation.BaseDirectory, "game", "csgo", "addons", "counterstrikesharp");
+        if (!File.Exists(Path.Combine(cssDir, "bin", "win64", "counterstrikesharp.dll")))
+            return CssRuntimeVariant.Unknown;
+
+        string dotnetDir = Path.Combine(cssDir, "dotnet");
+        bool hasBundledRuntime = Directory.Exists(Path.Combine(dotnetDir, "host", "fxr")) ||
+                                 File.Exists(Path.Combine(dotnetDir, "dotnet.exe"));
+        return hasBundledRuntime ? CssRuntimeVariant.WithRuntime : CssRuntimeVariant.WithoutRuntime;
+    }
+
+    public CssRuntimeVariant ResolvePreferredCssRuntimeVariant(Installation? installation)
+    {
+        var current = DetectCssRuntimeVariant(installation);
+        if (current == CssRuntimeVariant.WithoutRuntime)
+        {
+            bool hostRuntimePresent = systemDotNetRuntimeDetector?.Invoke() ?? IsSystemDotNetRuntimePresent();
+            return hostRuntimePresent ? CssRuntimeVariant.WithoutRuntime : CssRuntimeVariant.WithRuntime;
+        }
+        return CssRuntimeVariant.WithRuntime;
+    }
+
+    private static bool IsSystemDotNetRuntimePresent()
+    {
+        try
+        {
+            string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+            if (!string.IsNullOrWhiteSpace(dotnetRoot) &&
+                Directory.Exists(Path.Combine(dotnetRoot, "shared", "Microsoft.NETCore.App")))
+                return true;
+            string progFiles = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "shared", "Microsoft.NETCore.App");
+            return Directory.Exists(progFiles) && Directory.EnumerateDirectories(progFiles).Any();
+        }
+        catch { return false; }
+    }
+
+    private static bool TrySelectCssAsset(
+        JsonElement release,
+        CssRuntimeVariant preferredVariant,
+        out (string Name, string Url, string? Sha256) asset,
+        out CssRuntimeVariant selectedVariant)
+    {
+        if (preferredVariant == CssRuntimeVariant.WithoutRuntime &&
+            TryFindWindowsAsset(release, CssRepo, name =>
+                name.StartsWith("counterstrikesharp-windows-", StringComparison.OrdinalIgnoreCase) &&
+                !name.Contains("with-runtime", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), out asset))
+        {
+            selectedVariant = CssRuntimeVariant.WithoutRuntime;
+            return true;
+        }
+
+        if (TryFindWindowsAsset(release, CssRepo, name =>
+                name.StartsWith("counterstrikesharp-with-runtime-windows-", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), out asset))
+        {
+            selectedVariant = CssRuntimeVariant.WithRuntime;
+            return true;
+        }
+
+        selectedVariant = CssRuntimeVariant.Unknown;
+        return false;
+    }
+
+    private async Task<JsonElement?> SelectGitHubReleaseAsync(
+        string repo,
+        bool includePrereleases,
+        string? targetTag,
+        CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(targetTag))
+        {
+            var list = await GetJsonAsync($"https://api.github.com/repos/{repo}/releases?per_page=30", token).ConfigureAwait(false);
+            foreach (var rel in list.EnumerateArray())
+            {
+                if (rel.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
+                string tag = rel.GetProperty("tag_name").GetString() ?? "";
+                if (string.Equals(tag.TrimStart('v', 'V'), targetTag.TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase))
+                    return rel.Clone();
+            }
+            return null;
+        }
+
+        if (!includePrereleases)
+        {
+            try
+            {
+                return await GetJsonAsync($"https://api.github.com/repos/{repo}/releases/latest", token).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                // Fall back to releases list below.
+            }
+        }
+
+        var releases = await GetJsonAsync($"https://api.github.com/repos/{repo}/releases?per_page=15", token).ConfigureAwait(false);
+        foreach (var rel in releases.EnumerateArray())
+        {
+            if (rel.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
+            if (!includePrereleases && rel.TryGetProperty("prerelease", out var p) && p.GetBoolean()) continue;
+            return rel.Clone();
+        }
+        return null;
+    }
+
+    public Task InstallOrUpdateAsync(
         Installation installation,
         FrameworkReleaseInfo release,
         IProgress<string>? progress = null,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        InstallOrUpdateAsync(installation, release, progress, token, acquireMaintenanceLock: true);
+
+    public async Task InstallOrUpdateAsync(
+        Installation installation,
+        FrameworkReleaseInfo release,
+        IProgress<string>? progress,
+        CancellationToken token,
+        bool acquireMaintenanceLock)
     {
         if (!await operationGate.WaitAsync(0, token))
             throw new InvalidOperationException("Já existe uma operação de frameworks ou plugins em curso.");
@@ -243,7 +457,7 @@ public sealed partial class FrameworkManagerService
         try
         {
             installation.PrepareRoot();
-            await using var maintenance = installation.AcquireMaintenance();
+            using var maintenance = acquireMaintenanceLock ? installation.AcquireMaintenance() : null;
             ArchiveSecurity.EnsureNoReparsePoints(installation.BaseDirectory);
 
             if (release.Kind is FrameworkKind.CounterStrikeSharp or FrameworkKind.Cs2Fixes)
@@ -460,7 +674,7 @@ public sealed partial class FrameworkManagerService
                 break;
 
             case FrameworkKind.CounterStrikeSharp:
-                ArchiveSecurity.CopyDirectorySafely(Path.Combine(stagedAddons, "counterstrikesharp"), Path.Combine(targetAddons, "counterstrikesharp"));
+                ApplyCssPreservingUserContent(Path.Combine(stagedAddons, "counterstrikesharp"), Path.Combine(targetAddons, "counterstrikesharp"));
                 string metamodVdf = Path.Combine(stagedAddons, "metamod", "counterstrikesharp.vdf");
                 if (File.Exists(metamodVdf))
                 {
@@ -537,10 +751,172 @@ public sealed partial class FrameworkManagerService
     private async Task<JsonElement> GetJsonAsync(string url, CancellationToken token)
     {
         ArchiveSecurity.ValidateOfficialHttpsUri(url);
-        using var response = await http.GetAsync(url, token);
-        response.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-        return doc.RootElement.Clone();
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        if (jsonCache.TryGetValue(url, out var cached) && !string.IsNullOrWhiteSpace(cached.ETag))
+            req.Headers.TryAddWithoutValidation("If-None-Match", cached.ETag);
+
+        Interlocked.Increment(ref requestsSent);
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(req, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new HttpRequestException($"Tempo limite excedido ao consultar {url}.");
+        }
+
+        using (response)
+        {
+            if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
+            {
+                Interlocked.Increment(ref cacheHits304);
+                using var cachedDoc = JsonDocument.Parse(cached.JsonBody);
+                return cachedDoc.RootElement.Clone();
+            }
+
+            if (response.StatusCode == HttpStatusCode.TooManyRequests ||
+                (response.StatusCode == HttpStatusCode.Forbidden &&
+                 response.Headers.TryGetValues("X-RateLimit-Remaining", out var rem) &&
+                 rem.Any(v => v == "0")))
+            {
+                Interlocked.Increment(ref rateLimitHits);
+                throw new HttpRequestException($"Limite de pedidos GitHub (rate limit) atingido ({(int)response.StatusCode}).", null, response.StatusCode);
+            }
+
+            response.EnsureSuccessStatusCode();
+            string body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            string? etag = response.Headers.ETag?.ToString();
+            if (string.IsNullOrWhiteSpace(etag) && response.Headers.TryGetValues("ETag", out var etagVals))
+                etag = etagVals.FirstOrDefault();
+
+            if (!string.IsNullOrWhiteSpace(etag))
+                jsonCache[url] = new CachedJsonResponse(etag, body);
+
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.Clone();
+        }
+    }
+
+    public async Task<FrameworkSnapshotInfo> CreateVerifiableSnapshotAsync(
+        Installation installation,
+        FrameworkKind kind,
+        CancellationToken token = default)
+    {
+        string csgoDir = Path.Combine(installation.BaseDirectory, "game", "csgo");
+        string addonsDir = Path.Combine(csgoDir, "addons");
+        string backupDir = Path.Combine(installation.Root, "extensions-backups", DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmssfff") + "-verified-" + kind);
+        CreateBackup(csgoDir, addonsDir, kind, backupDir);
+        var state = await LoadStateAsync(installation.Root, token).ConfigureAwait(false);
+        string stateFile = Path.Combine(installation.Root, "extensions-state.json");
+        if (File.Exists(stateFile))
+            File.Copy(stateFile, Path.Combine(backupDir, "extensions-state.json"), overwrite: true);
+
+        var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (Directory.Exists(backupDir))
+        {
+            foreach (string f in Directory.EnumerateFiles(backupDir, "*", SearchOption.AllDirectories))
+            {
+                token.ThrowIfCancellationRequested();
+                string rel = Path.GetRelativePath(backupDir, f).Replace('\\', '/');
+                if (rel.Equals("snapshot-manifest.json", StringComparison.OrdinalIgnoreCase)) continue;
+                await using var fs = File.OpenRead(f);
+                byte[] digest = await SHA256.HashDataAsync(fs, token).ConfigureAwait(false);
+                hashes[rel] = Convert.ToHexString(digest).ToLowerInvariant();
+            }
+
+            string manifestPath = Path.Combine(backupDir, "snapshot-manifest.json");
+            await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(hashes, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false), token).ConfigureAwait(false);
+        }
+
+        return new FrameworkSnapshotInfo(kind, backupDir, csgoDir, addonsDir, hashes, DateTimeOffset.UtcNow);
+    }
+
+    public async Task<(bool Succeeded, string Summary)> RestoreVerifiableSnapshotAsync(
+        Installation installation,
+        FrameworkSnapshotInfo snapshot,
+        CancellationToken token = default)
+    {
+        if (!Directory.Exists(snapshot.SnapshotDirectory))
+            return (false, "Snapshot de framework inexistente no disco.");
+
+        var expectedHashes = snapshot.FileHashesSha256;
+        if (expectedHashes.Count == 0)
+        {
+            string manifestPath = Path.Combine(snapshot.SnapshotDirectory, "snapshot-manifest.json");
+            if (File.Exists(manifestPath))
+            {
+                try
+                {
+                    expectedHashes = JsonSerializer.Deserialize<Dictionary<string, string>>(
+                        await File.ReadAllTextAsync(manifestPath, token).ConfigureAwait(false)) ?? new();
+                }
+                catch { }
+            }
+        }
+
+        // Verify SHA-256 of every snapshot file before mutating target addons
+        foreach (var kv in expectedHashes)
+        {
+            string full = Path.Combine(snapshot.SnapshotDirectory, kv.Key.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(full))
+                return (false, $"Ficheiro '{kv.Key}' ausente no snapshot de rollback.");
+            await using var fs = File.OpenRead(full);
+            byte[] actual = await SHA256.HashDataAsync(fs, token).ConfigureAwait(false);
+            string hex = Convert.ToHexString(actual).ToLowerInvariant();
+            if (!string.Equals(hex, kv.Value, StringComparison.OrdinalIgnoreCase))
+                return (false, $"Integridade SHA-256 do snapshot falhou em '{kv.Key}'.");
+        }
+
+        RestoreBackup(snapshot.CsgoDirectory, snapshot.AddonsDirectory, snapshot.Kind, snapshot.SnapshotDirectory);
+        string backedState = Path.Combine(snapshot.SnapshotDirectory, "extensions-state.json");
+        string liveState = Path.Combine(installation.Root, "extensions-state.json");
+        if (File.Exists(backedState))
+            File.Copy(backedState, liveState, overwrite: true);
+
+        await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
+            DateTimeOffset.UtcNow,
+            "Rollback",
+            snapshot.Kind.ToString(),
+            "Revertida",
+            $"Rollback verificado por SHA-256 ({expectedHashes.Count} ficheiros)."), CancellationToken.None).ConfigureAwait(false);
+
+        return (true, $"Snapshot SHA-256 restaurado ({expectedHashes.Count} ficheiro(s)).");
+    }
+
+    private static void ApplyCssPreservingUserContent(string sourceCssDir, string targetCssDir)
+    {
+        bool existingCss = Directory.Exists(targetCssDir);
+        Directory.CreateDirectory(targetCssDir);
+        if (!existingCss)
+        {
+            ArchiveSecurity.CopyDirectorySafely(sourceCssDir, targetCssDir);
+            return;
+        }
+
+        foreach (string dir in Directory.EnumerateDirectories(sourceCssDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(sourceCssDir, dir);
+            ArchiveSecurity.EnsureNoReparsePoints(dir);
+            Directory.CreateDirectory(Path.Combine(targetCssDir, rel));
+        }
+
+        foreach (string file in Directory.EnumerateFiles(sourceCssDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(sourceCssDir, file).Replace('\\', '/');
+            string dest = Path.Combine(targetCssDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            ArchiveSecurity.EnsureNoReparsePoints(file);
+            bool isProtectedUserArea =
+                rel.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) ||
+                rel.StartsWith("configs/", StringComparison.OrdinalIgnoreCase);
+
+            // Preserve user plugins & custom configs on upgrades; overwrite only missing defaults or core runtime/bin/api files.
+            if (isProtectedUserArea && File.Exists(dest))
+                continue;
+
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(file, dest, overwrite: true);
+        }
     }
 
     private static (string Name, string Url, string? Sha256) FindWindowsAsset(JsonElement release, string repo, Func<string, bool> predicate)

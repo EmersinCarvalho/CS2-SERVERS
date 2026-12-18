@@ -1,0 +1,265 @@
+<UserControl x:Class="CS2Servers.Desktop.Views.SettingsGovernanceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel>
+        <!-- Secção 3 complemento: Perfis de Funcionamento Autónomo -->
+        <Border x:Name="SectionProfileCard" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="16">
+            <StackPanel>
+                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <ComboBox x:Name="GovProfileCombo" Width="210" Margin="0,0,8,0"
+                                  AutomationProperties.AutomationId="GovProfileCombo">
+                            <ComboBoxItem Content="Manual (Conservador)" Tag="Manual"/>
+                            <ComboBoxItem Content="Assistido (Verificar apenas)" Tag="Assisted"/>
+                            <ComboBoxItem Content="Autónomo Conservador" Tag="ConservativeAutonomous"/>
+                            <ComboBoxItem Content="Personalizado" Tag="Custom"/>
+                        </ComboBox>
+                        <Button x:Name="GovPreviewProfileBtn" Content="Pré-visualizar alterações" Click="OnPreviewProfileClick"
+                                Margin="0,0,8,0" AutomationProperties.AutomationId="GovPreviewProfileBtn"/>
+                        <Button x:Name="GovApplyProfileBtn" Content="Aplicar perfil" Style="{StaticResource PrimaryButton}"
+                                Click="OnApplyProfileClick" AutomationProperties.AutomationId="GovApplyProfileBtn"/>
+                    </WrapPanel>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="3. Perfis de funcionamento autónomo (Manual / Assistido / Autónomo / Personalizado)" Style="{StaticResource SectionHeadingText}"/>
+                        <TextBlock Text="Nota de scope: o arranque automático usa registo Windows por utilizador (HKCU Run) e aplica-se com sessão iniciada do utilizador atual."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <Border x:Name="GovProfilePreviewBox" Visibility="Collapsed"
+                        Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                        BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,4,0,0"
+                        AutomationProperties.AutomationId="GovProfilePreviewBox">
+                    <StackPanel>
+                        <TextBlock x:Name="GovProfilePreviewTitle" FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}" FontSize="12"/>
+                        <ItemsControl x:Name="GovProfileDiffList" Margin="0,6,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,2">
+                                        <Run Text="{Binding Area}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <Run Text=" · "/>
+                                        <Run Text="{Binding SettingName}"/>
+                                        <Run Text=": "/>
+                                        <Run Text="{Binding BeforeValue}"/>
+                                        <Run Text=" → "/>
+                                        <Run Text="{Binding AfterValue}" Foreground="{StaticResource AccentPrimary}"/>
+                                        <Run Text="{Binding SecurityNote}" Foreground="{StaticResource StatusWarning}"/>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Secção 4: Atualizações Automáticas Centralizadas (8 componentes) -->
+        <Border x:Name="SectionUpdatesCard" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="16">
+            <StackPanel>
+                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <Button Content="Verificar todos os componentes" Click="OnOpenAutomationsClick"
+                                Margin="0,0,8,0" AutomationProperties.AutomationId="GovOpenUpdatesQueueBtn"/>
+                        <Button Content="Gerir Base CS2" Click="OnOpenCs2BaseClick" Margin="0,0,8,0"/>
+                        <Button Content="Plugins e Frameworks" Click="OnOpenExtensionsClick" Margin="0,0,0,0"/>
+                    </WrapPanel>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="4. Atualizações automáticas centralizadas (8 componentes)" Style="{StaticResource SectionHeadingText}"/>
+                        <TextBlock Text="Matriz unificada de políticas, estado atual, versões e próxima verificação (inclui Próprio gestor)."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <ItemsControl x:Name="ComponentMatrixList" AutomationProperties.AutomationId="GovComponentMatrixList">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                                    CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="155"/>
+                                        <ColumnDefinition Width="115"/>
+                                        <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="140"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" FontSize="12"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Policy}" Foreground="{StaticResource AccentPrimary}" FontSize="11.5"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding VersionPair}" Foreground="{StaticResource TextSecondary}" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding OriginAndNextCheck}" Foreground="{StaticResource TextTertiary}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding StateLabel}" FontWeight="SemiBold" Foreground="{Binding StateBrush}" FontSize="11.5" HorizontalAlignment="Right"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <!-- Secção 5: Janela de Manutenção e Avisos RCON aos Jogadores -->
+        <Border x:Name="SectionMaintenanceCard" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="16">
+            <StackPanel>
+                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                    <Button x:Name="GovSaveMaintBtn" DockPanel.Dock="Right" Content="Guardar política" Style="{StaticResource PrimaryButton}"
+                            Click="OnSaveGovernanceClick" VerticalAlignment="Center" AutomationProperties.AutomationId="GovSaveMaintBtn"/>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="5. Manutenção global, janela horária e avisos RCON" Style="{StaticResource SectionHeadingText}"/>
+                        <TextBlock Text="Controla janelas com suporte a meia-noite/fuso horário (DST) e avisos in-game antes da paragem coordenada."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <WrapPanel Margin="0,0,0,8">
+                    <TextBlock Text="Dias permitidos:" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <CheckBox x:Name="DayMonChk" Content="Seg" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DayTueChk" Content="Ter" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DayWedChk" Content="Qua" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DayThuChk" Content="Qui" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DayFriChk" Content="Sex" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DaySatChk" Content="Sáb" Margin="0,0,8,4"/>
+                    <CheckBox x:Name="DaySunChk" Content="Dom" Margin="0,0,8,4"/>
+                </WrapPanel>
+
+                <UniformGrid Columns="4" Margin="0,0,0,8">
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Início janela (HH:mm)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintStartBox" Height="30" Text="03:00" AutomationProperties.AutomationId="GovMaintStartBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Fim janela (HH:mm)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintEndBox" Height="30" Text="06:00" AutomationProperties.AutomationId="GovMaintEndBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Fuso horário (IANA/Windows)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintTzBox" Height="30" AutomationProperties.AutomationId="GovMaintTzBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,0,6">
+                        <TextBlock Text="Adiamento máximo (min)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintMaxDeferBox" Height="30" Text="120" AutomationProperties.AutomationId="GovMaintMaxDeferBox"/>
+                    </StackPanel>
+                </UniformGrid>
+
+                <UniformGrid Columns="3" Margin="0,0,0,8">
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Política jogadores conectados" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="MaintPlayersPolicyCombo" Height="30" AutomationProperties.AutomationId="GovMaintPlayersPolicyCombo">
+                            <ComboBoxItem Content="Adiar até servidor vazio" Tag="DeferUntilEmpty"/>
+                            <ComboBoxItem Content="Avisar e avançar após adiamento" Tag="WarnAndProceedWhenUrgent"/>
+                            <ComboBoxItem Content="Bloquear sempre com jogadores" Tag="BlockAlways"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Marcos aviso RCON (seg)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintWarningsBox" Height="30" Text="600, 300, 60, 30" AutomationProperties.AutomationId="GovMaintWarningsBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,0,6">
+                        <TextBlock Text="Modelo mensagem RCON ({time})" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MaintTemplateBox" Height="30" Text="Servidor em manutencao em {time}." AutomationProperties.AutomationId="GovMaintTemplateBox"/>
+                    </StackPanel>
+                </UniformGrid>
+
+                <WrapPanel>
+                    <CheckBox x:Name="MaintOnlyEmptyChk" Content="Exigir 0 jogadores humanos por defeito" IsChecked="True" Margin="0,0,14,4"/>
+                    <CheckBox x:Name="MaintNeverZeroChk" Content="Nunca assumir contagem desconhecida como zero" IsChecked="True" Margin="0,0,14,4"/>
+                    <CheckBox x:Name="MaintUrgentBypassChk" Content="Permitir emergência crítica fora da janela" Margin="0,0,0,4"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Secções 6 & 7: Recuperação Automática & Backups e Retenção -->
+        <UniformGrid x:Name="SectionRecoveryBackupGrid" Columns="2" Margin="0,0,0,12">
+            <Border x:Name="SectionRecoveryCard" Style="{StaticResource CardBorder}" Margin="0,0,6,0" Padding="16">
+                <StackPanel>
+                    <TextBlock Text="6. Recuperação automática e Circuit Breaker" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                    <TextBlock Text="Políticas de reinício progressivo por instância e proteção anti-loop são configuradas centralmente no módulo de Automatizações (gerido pelo Worker)."
+                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                    <Button Content="Configurar recuperação e automatizações" Click="OnOpenAutomationsClick"
+                            HorizontalAlignment="Left" AutomationProperties.AutomationId="GovOpenAutoRecoveryBtn"/>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="SectionBackupsCard" Style="{StaticResource CardBorder}" Margin="6,0,0,0" Padding="16">
+                <StackPanel>
+                    <TextBlock Text="7. Backups e retenção" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="GovBackupRetentionSummary" Text="Pontos de recuperação pré-manutenção e verificação SHA-256 geridos no módulo Backups e Recuperação."
+                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                    <Button Content="Abrir Backups e Recuperação" Click="OnOpenBackupsClick"
+                            HorizontalAlignment="Left" AutomationProperties.AutomationId="GovOpenBackupsBtn"/>
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Secção 8: Notificações e Alertas Externos (Discord Webhook DPAPI) -->
+        <Border x:Name="SectionNotificationsCard" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="16">
+            <StackPanel>
+                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <Button x:Name="GovTestAlertBtn" Content="Testar Discord" Click="OnTestAlertClick"
+                                Margin="0,0,8,0" AutomationProperties.AutomationId="GovTestAlertBtn"/>
+                        <Button x:Name="GovSaveAlertsBtn" Content="Guardar notificações" Style="{StaticResource PrimaryButton}"
+                                Click="OnSaveGovernanceClick" AutomationProperties.AutomationId="GovSaveAlertsBtn"/>
+                    </WrapPanel>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="8. Notificações e alertas externos (Discord Webhook DPAPI)" Style="{StaticResource SectionHeadingText}"/>
+                        <TextBlock Text="O URL do webhook Discord é cifrado com Windows DPAPI CurrentUser, nunca guardado em texto simples nem exposto nos diagnósticos."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <UniformGrid Columns="3" Margin="0,0,0,8">
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Máx. notificações retidas" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="NotifMaxRetainedBox" Height="30" Text="500" AutomationProperties.AutomationId="GovNotifMaxBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,8,6">
+                        <TextBlock Text="Retenção (dias)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="NotifRetentionDaysBox" Height="30" Text="30" AutomationProperties.AutomationId="GovNotifDaysBox"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,0,6">
+                        <TextBlock Text="Intervalo mínimo externo (seg)" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="AlertMinIntervalBox" Height="30" Text="30" AutomationProperties.AutomationId="GovAlertIntervalBox"/>
+                    </StackPanel>
+                </UniformGrid>
+
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox x:Name="AlertEnabledChk" Content="Ativar alertas externos" VerticalAlignment="Center" Margin="0,0,12,0"
+                              AutomationProperties.AutomationId="GovAlertEnabledChk"/>
+                    <TextBox x:Name="AlertWebhookInputBox" Grid.Column="1" Height="30"
+                             ToolTip="Cole um novo URL HTTPS https://discord.com/api/webhooks/... para atualizar; deixe vazio para preservar o atual."
+                             AutomationProperties.AutomationId="GovWebhookInputBox"/>
+                    <TextBlock x:Name="AlertMaskedStatusText" Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0"
+                               FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                               Text="Webhook: Não configurado" AutomationProperties.AutomationId="GovMaskedWebhookText"/>
+                </Grid>
+
+                <WrapPanel>
+                    <CheckBox x:Name="NotifBadgesChk" Content="Contador no cabeçalho" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertCritChk" Content="Críticos" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertFailChk" Content="Falhas CS2" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertRecChk" Content="Recuperações" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertUpdChk" Content="Atualizações" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertRbChk" Content="Rollbacks" IsChecked="True" Margin="0,0,12,4"/>
+                    <CheckBox x:Name="AlertBkChk" Content="Falhas backup" IsChecked="True" Margin="0,0,0,4"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Secção 9: Segurança -->
+        <Border x:Name="SectionSecurityCard" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="16">
+            <StackPanel>
+                <TextBlock Text="9. Segurança e integridade operacional" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                <TextBlock x:Name="GovSecurityAuditText"
+                           Text="✓ Credenciais RCON e Webhooks Discord protegidos via Windows DPAPI (CurrentUser)&#x0a;✓ Verificação estrita HTTPS (discord.com / discordapp.com) e anti-SSRF · Sem exposição de tokens em logs/histórico/diagnósticos&#x0a;✓ Atualizações automáticas do gestor bloqueadas sem canal oficial autenticado&#x0a;✓ Proteção anti-path traversal e validação SHA-256 em pacotes e backups"
+                           FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="GovFeedbackText" Text="" FontSize="12" Foreground="{StaticResource AccentPrimary}" Margin="0,0,0,8"
+                   AutomationProperties.AutomationId="GovFeedbackText"/>
+    </StackPanel>
+</UserControl>

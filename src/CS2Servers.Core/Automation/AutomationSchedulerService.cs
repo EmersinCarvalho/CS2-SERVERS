@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Extensions;
+using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Operations;
 
@@ -29,6 +30,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     private readonly TimeProvider timeProvider;
     private readonly TimeZoneInfo timeZone;
     private readonly IProcessRunner processRunner;
+    private readonly MaintenanceOrchestratorService? orchestrator;
 
     private readonly SemaphoreSlim stateGate = new(1, 1);
     private readonly SemaphoreSlim maintenanceGate = new(1, 1);
@@ -46,12 +48,14 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     private DateTimeOffset lastTickUtc;
     private bool initialized;
     private bool disposed;
+    private int periodicTickBusy;
 
     public bool IsInitialized => initialized;
 
     public event Action? TasksChanged;
     public event Action? HistoryChanged;
     public event Action? RunningTasksChanged;
+    public event Func<CancellationToken, Task>? PeriodicTickAsync;
 
     public AutomationSchedulerService(
         AutomationStore store,
@@ -67,7 +71,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         TimeProvider? timeProvider = null,
         TimeZoneInfo? timeZone = null,
         IProcessRunner? processRunner = null,
-        BackupService? backupService = null)
+        BackupService? backupService = null,
+        MaintenanceOrchestratorService? orchestrator = null)
     {
         this.store = store;
         this.autoRecovery = autoRecovery;
@@ -83,6 +88,7 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.timeZone = timeZone ?? TimeZoneInfo.Local;
         this.processRunner = processRunner ?? new ProcessRunner();
+        this.orchestrator = orchestrator;
 
         this.autoRecovery.RecoveryEventRecorded += OnRecoveryEventRecorded;
         this.autoRecovery.StateChanged += OnRecoveryStateChanged;
@@ -387,6 +393,21 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         if (disposed) return;
         try { await EvaluateDueTasksAsync(false, CancellationToken.None); }
         catch { }
+
+        if (disposed) return;
+        var handler = PeriodicTickAsync;
+        if (Interlocked.CompareExchange(ref periodicTickBusy, 1, 0) == 0)
+        {
+            try
+            {
+                if (handler is not null)
+                    await handler(CancellationToken.None);
+                if (!disposed && orchestrator is not null)
+                    await orchestrator.ProcessPendingAsync(CancellationToken.None);
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref periodicTickBusy, 0); }
+        }
     }
 
     private async Task<AutomationHistoryEntry> ExecuteTaskInternalAsync(
@@ -520,6 +541,54 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         if (targets.Count == 0)
             return (AutomationExecutionStatus.SkippedOrDeferred, "Nenhuma instância válida selecionada.");
 
+        if (action == ServerAction.Restart && orchestrator is not null && resolveInstallation() is { } restartInst && !string.IsNullOrWhiteSpace(restartInst.BaseDirectory))
+        {
+            try
+            {
+                return await orchestrator.ExecuteCoordinatedActionAsync(
+                    new MaintenanceOperationRequest(
+                        MaintenanceOperationKind.ScheduledRestart,
+                        MaintenanceOperationOrigin.Automatic,
+                        task.Name,
+                        restartInst.BaseDirectory,
+                        targets.Select(t => t.Instance.Id).ToArray(),
+                        ForceAuthorization: true),
+                    async (_, ctx, ct) =>
+                    {
+                        await ctx.ReportStateAsync(MaintenanceOperationState.RestartingServers, "A reiniciar instâncias", null, null, ct).ConfigureAwait(false);
+                        int restartedCount = 0;
+                        var restartMsgs = new List<string>();
+                        foreach (var prof in targets)
+                        {
+                            if (!ctx.PreviouslyActiveInstanceIds.Contains(prof.Instance.Id, StringComparer.Ordinal))
+                                continue;
+                            var rSnap = await lifecycle.StartAsync(prof, ct).ConfigureAwait(false);
+                            if (rSnap.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                            {
+                                restartedCount++;
+                                restartMsgs.Add($"{prof.Instance.Id}: reiniciado");
+                            }
+                            else
+                            {
+                                restartMsgs.Add($"{prof.Instance.Id}: falha ({rSnap.Message})");
+                            }
+                        }
+
+                        var st = restartedCount == ctx.PreviouslyActiveInstanceIds.Count
+                            ? AutomationExecutionStatus.Succeeded
+                            : AutomationExecutionStatus.Failed;
+                        string msg = restartMsgs.Count > 0 ? string.Join(" | ", restartMsgs) : "Nenhuma instância ativa para reiniciar.";
+                        return ((st, msg), new MaintenanceHandlerResult(st == AutomationExecutionStatus.Succeeded, msg));
+                    },
+                    token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                return (AutomationExecutionStatus.SkippedOrDeferred, ex.Message);
+            }
+        }
+
         int ok = 0;
         int deferred = 0;
         int failed = 0;
@@ -618,6 +687,53 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
             return (AutomationExecutionStatus.SkippedOrDeferred, "Nenhuma instância válida selecionada.");
         if (rconService is null)
             return (AutomationExecutionStatus.SkippedOrDeferred, "RCON indisponível para confirmar ausência de jogadores.");
+
+        if (orchestrator is not null && resolveInstallation() is { } restartEmptyInst && !string.IsNullOrWhiteSpace(restartEmptyInst.BaseDirectory))
+        {
+            try
+            {
+                return await orchestrator.ExecuteCoordinatedActionAsync(
+                    new MaintenanceOperationRequest(
+                        MaintenanceOperationKind.ScheduledRestart,
+                        MaintenanceOperationOrigin.Automatic,
+                        task.Name,
+                        restartEmptyInst.BaseDirectory,
+                        targets.Select(t => t.Instance.Id).ToArray(),
+                        ForceAuthorization: !task.DelayIfPlayersConnected),
+                    async (_, ctx, ct) =>
+                    {
+                        await ctx.ReportStateAsync(MaintenanceOperationState.RestartingServers, "A reiniciar instâncias vazias confirmadas", null, null, ct).ConfigureAwait(false);
+                        int restartedEmpty = 0;
+                        var msgs = new List<string>();
+                        foreach (var prof in targets)
+                        {
+                            if (!ctx.PreviouslyActiveInstanceIds.Contains(prof.Instance.Id, StringComparer.Ordinal))
+                                continue;
+                            var rSnap = await lifecycle.StartAsync(prof, ct).ConfigureAwait(false);
+                            if (rSnap.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                            {
+                                restartedEmpty++;
+                                msgs.Add($"{prof.Instance.Id}: reiniciado sem jogadores");
+                            }
+                            else
+                            {
+                                msgs.Add($"{prof.Instance.Id}: falha ao reiniciar ({rSnap.Message})");
+                            }
+                        }
+                        var st = restartedEmpty == ctx.PreviouslyActiveInstanceIds.Count
+                            ? AutomationExecutionStatus.Succeeded
+                            : AutomationExecutionStatus.Failed;
+                        string msg = msgs.Count > 0 ? string.Join(" | ", msgs) : "Nenhuma instância ativa selecionada.";
+                        return ((st, msg), new MaintenanceHandlerResult(st == AutomationExecutionStatus.Succeeded, msg));
+                    },
+                    token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                return (AutomationExecutionStatus.SkippedOrDeferred, ex.Message);
+            }
+        }
 
         int restarted = 0;
         int deferred = 0;
@@ -733,6 +849,108 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         var installation = resolveInstallation();
         if (installation is null)
             return (AutomationExecutionStatus.Failed, "Base CS2 V2 não configurada.");
+
+        if (orchestrator is not null)
+        {
+            var preInspect = await installation.InspectAsync(token).ConfigureAwait(false);
+            if (!preInspect.SteamCmdPresent)
+                return (AutomationExecutionStatus.Failed, "SteamCMD não encontrado na instalação V2.");
+
+            if (checkCs2UpdateFunc is not null)
+            {
+                var check = await checkCs2UpdateFunc(installation, token).ConfigureAwait(false);
+                if (!check.UpdateAvailable)
+                    return (AutomationExecutionStatus.Succeeded, check.Message);
+            }
+
+            try
+            {
+                return await orchestrator.ExecuteCoordinatedActionAsync(
+                    new MaintenanceOperationRequest(
+                        MaintenanceOperationKind.Cs2BaseUpdate,
+                        MaintenanceOperationOrigin.Automatic,
+                        task.Name,
+                        installation.BaseDirectory,
+                        resolveProfiles().Select(p => p.Instance.Id).ToArray(),
+                        ForceAuthorization: !task.DelayIfPlayersConnected),
+                    async (_, ctx, ct) =>
+                    {
+                        var stoppedProfiles = resolveProfiles()
+                            .Where(p => ctx.PreviouslyActiveInstanceIds.Contains(p.Instance.Id, StringComparer.Ordinal))
+                            .ToArray();
+
+                        if (backupService is not null)
+                        {
+                            await ctx.ReportStateAsync(MaintenanceOperationState.BackingUp, "Ponto de recuperação pré-CS2", null, null, ct).ConfigureAwait(false);
+                            try
+                            {
+                                await backupService.CreateRecoveryPointAsync("Pré-atualização CS2", BackupComponents.DefaultFull, null, ct).ConfigureAwait(false);
+                            }
+                            catch (IOException ex)
+                            {
+                                await ctx.ReportStateAsync(MaintenanceOperationState.RestartingServers, "A reiniciar após falha no backup pré-CS2", null, null, CancellationToken.None).ConfigureAwait(false);
+                                foreach (var p in stoppedProfiles)
+                                {
+                                    try { await lifecycle.StartAsync(p, CancellationToken.None).ConfigureAwait(false); }
+                                    catch { }
+                                }
+                                string deferMsg = $"Atualização adiada: falha ao criar ponto de recuperação ({ex.Message}).";
+                                return ((AutomationExecutionStatus.SkippedOrDeferred, deferMsg), new MaintenanceHandlerResult(false, deferMsg, RequiresRecovery: false));
+                            }
+                        }
+
+                        string csgoDir = Path.Combine(installation.BaseDirectory, "game", "csgo");
+                        string giPath = Path.Combine(csgoDir, "gameinfo.gi");
+                        bool metamodInstalled = FrameworkManagerService.IsGameInfoConfigured(giPath)
+                            || File.Exists(Path.Combine(csgoDir, "addons", "metamod.vdf"))
+                            || File.Exists(Path.Combine(csgoDir, "addons", "metamod", "bin", "win64", "metamod.2.cs2.dll"));
+
+                        var installResult = await installation.InstallAsync(null, ct).ConfigureAwait(false);
+                        if (!string.Equals(installResult.Status, "Concluída", StringComparison.Ordinal))
+                        {
+                            string fail = $"Atualização falhou ou foi cancelada: {installResult.Message}";
+                            return ((AutomationExecutionStatus.Failed, fail), new MaintenanceHandlerResult(false, fail));
+                        }
+
+                        var postInspect = await installation.InspectAsync(ct).ConfigureAwait(false);
+                        if (!postInspect.IsBaseVerified)
+                        {
+                            string fail = "Atualização terminou, mas a verificação de integridade da base CS2 falhou.";
+                            return ((AutomationExecutionStatus.Failed, fail), new MaintenanceHandlerResult(false, fail, RequiresRecovery: true));
+                        }
+
+                        if (metamodInstalled && !FrameworkManagerService.IsGameInfoConfigured(giPath))
+                            FrameworkManagerService.EnsureGameInfoConfigured(giPath);
+
+                        await ctx.ReportStateAsync(MaintenanceOperationState.RestartingServers, "A reiniciar instâncias ativas", null, null, CancellationToken.None).ConfigureAwait(false);
+                        int restarted = 0;
+                        var restartNotes = new List<string>();
+                        foreach (var p in stoppedProfiles)
+                        {
+                            var snap = await lifecycle.StartAsync(p, ct).ConfigureAwait(false);
+                            if (snap.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+                                restarted++;
+                            else
+                                restartNotes.Add($"{p.Instance.Id}: {snap.Message}");
+                        }
+
+                        if (restartNotes.Count > 0)
+                        {
+                            string rFail = $"Base CS2 verificada (Build {postInspect.BuildId ?? "?"}), mas falha ao reiniciar: {string.Join("; ", restartNotes)}";
+                            return ((AutomationExecutionStatus.Failed, rFail), new MaintenanceHandlerResult(false, rFail));
+                        }
+
+                        string summary = $"Base CS2 atualizada/verificada (Build {preInspect.BuildId ?? "?"} -> {postInspect.BuildId ?? "?"}). {restarted}/{stoppedProfiles.Length} instância(s) reiniciada(s).";
+                        return ((AutomationExecutionStatus.Succeeded, summary), new MaintenanceHandlerResult(true, summary));
+                    },
+                    token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                return (AutomationExecutionStatus.SkippedOrDeferred, ex.Message);
+            }
+        }
 
         await maintenanceGate.WaitAsync(token);
         try

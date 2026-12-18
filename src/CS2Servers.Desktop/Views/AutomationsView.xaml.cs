@@ -4,7 +4,9 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CS2Servers.Core.Automation;
+using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.Operations;
+using CS2Servers.Core.Updates;
 using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.Services;
 
@@ -69,6 +71,113 @@ public partial class AutomationsView : UserControl, IModuleView
         };
     }
 
+    internal sealed class MaintenanceRowItem
+    {
+        public MaintenanceRowItem(MaintenanceOperationRecord record)
+        {
+            Record = record;
+            StateBadge = record.State.ToDisplayLabel();
+            StateColor = record.State switch
+            {
+                MaintenanceOperationState.Completed or MaintenanceOperationState.RolledBack => EnabledBrush,
+                MaintenanceOperationState.Failed or MaintenanceOperationState.Quarantined or MaintenanceOperationState.RecoveryRequired => ErrorBrush,
+                MaintenanceOperationState.Deferred or MaintenanceOperationState.WaitingForMaintenance
+                    or MaintenanceOperationState.Preparing or MaintenanceOperationState.BackingUp
+                    or MaintenanceOperationState.StoppingServers or MaintenanceOperationState.Applying
+                    or MaintenanceOperationState.RestartingServers or MaintenanceOperationState.Validating
+                    or MaintenanceOperationState.RollingBack => RunningBrush,
+                _ => DisabledBrush
+            };
+
+            string instText = record.AffectedInstanceIds.Count == 0 ? "Base partilhada" : string.Join(", ", record.AffectedInstanceIds);
+            TargetLine = $"{record.Kind.ToKindDisplayLabel()} · Base: {record.DisplayBasePath} · Instâncias: {instText}";
+
+            string nextText = record.NextAttemptUtc.HasValue ? $" · Próx. tentativa: {record.NextAttemptUtc.Value.LocalDateTime:g}" : "";
+            string batchText = string.IsNullOrWhiteSpace(record.BatchGroupId) ? "" : $" · Lote {record.BatchGroupId}";
+            TimingLine = $"Origem: {record.Origin} · Prioridade: {record.Priority} · Tentativas: {record.AttemptCount}/{record.MaxAttempts}{batchText}{nextText}";
+
+            string? info = record.FailureReason ?? record.DeferReason ?? record.ResultSummary ?? record.Progress.Detail;
+            DetailLine = info ?? "";
+            DetailColor = record.State is MaintenanceOperationState.Failed or MaintenanceOperationState.Quarantined or MaintenanceOperationState.RecoveryRequired
+                ? ErrorBrush
+                : (string.IsNullOrWhiteSpace(record.DeferReason) ? DisabledBrush : RunningBrush);
+            DetailVisibility = string.IsNullOrWhiteSpace(info) ? Visibility.Collapsed : Visibility.Visible;
+
+            CancelVisibility = record.State.CanCancelSafely() ? Visibility.Visible : Visibility.Collapsed;
+            RetryVisibility = record.State is MaintenanceOperationState.Failed or MaintenanceOperationState.Deferred
+                ? Visibility.Visible : Visibility.Collapsed;
+            ResolveRecoveryVisibility = record.State == MaintenanceOperationState.RecoveryRequired
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        public MaintenanceOperationRecord Record { get; }
+        public string StateBadge { get; }
+        public Brush StateColor { get; }
+        public string TargetLine { get; }
+        public string TimingLine { get; }
+        public string DetailLine { get; }
+        public Brush DetailColor { get; }
+        public Visibility DetailVisibility { get; }
+        public Visibility CancelVisibility { get; }
+        public Visibility RetryVisibility { get; }
+        public Visibility ResolveRecoveryVisibility { get; }
+    }
+
+    internal sealed class ComponentUpdateRowItem
+    {
+        public ComponentUpdateRowItem(ComponentUpdateRecord record)
+        {
+            Record = record;
+            StateBadge = record.State.ToDisplayLabel();
+            StateColor = record.State switch
+            {
+                ComponentUpdateState.UpToDate or ComponentUpdateState.Restored => EnabledBrush,
+                ComponentUpdateState.Failed or ComponentUpdateState.Incompatible => ErrorBrush,
+                ComponentUpdateState.UpdateAvailable or ComponentUpdateState.Checking or ComponentUpdateState.Downloading
+                    or ComponentUpdateState.WaitingForMaintenance or ComponentUpdateState.Updating or ComponentUpdateState.Validating => RunningBrush,
+                _ => DisabledBrush
+            };
+
+            CompatibilityBadge = record.CompatibilityState.ToDisplayLabel();
+            CompatibilityColor = record.CompatibilityState switch
+            {
+                ComponentCompatibilityState.Compatible => EnabledBrush,
+                ComponentCompatibilityState.Warning => RunningBrush,
+                ComponentCompatibilityState.Incompatible or ComponentCompatibilityState.DependencyMissing => ErrorBrush,
+                _ => DisabledBrush
+            };
+
+            string inst = string.IsNullOrWhiteSpace(record.InstalledVersion) ? "Não instalada/desconhecida" : record.InstalledVersion;
+            string avail = string.IsNullOrWhiteSpace(record.LatestAvailableVersion) ? "Não consultada" : record.LatestAvailableVersion;
+            VersionLine = $"Instalada: {inst} · Disponível: {avail} · Fonte: {record.OfficialSource}";
+
+            string pin = record.Policy == ComponentUpdatePolicy.Pinned && !string.IsNullOrWhiteSpace(record.PinnedVersion)
+                ? $" ({record.PinnedVersion})"
+                : "";
+            string lastC = record.LastCheckUtc.HasValue ? record.LastCheckUtc.Value.LocalDateTime.ToString("g") : "Nunca";
+            string nextC = record.NextCheckUtc.HasValue ? record.NextCheckUtc.Value.LocalDateTime.ToString("g") : "—";
+            PolicyTimingLine = $"Política: {record.Policy.ToDisplayLabel()}{pin} · A cada {record.CheckIntervalMinutes} min · Última: {lastC} · Próxima: {nextC}";
+
+            string? detail = record.RecoveryState ?? record.LastResultSummary ?? record.CompatibilityDetail;
+            DetailLine = detail ?? "";
+            DetailColor = record.State is ComponentUpdateState.Failed or ComponentUpdateState.Incompatible ? ErrorBrush : DisabledBrush;
+            DetailVisibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+            CanApplyNow = record.Policy != ComponentUpdatePolicy.Pinned && record.State != ComponentUpdateState.Incompatible;
+        }
+
+        public ComponentUpdateRecord Record { get; }
+        public string StateBadge { get; }
+        public Brush StateColor { get; }
+        public string CompatibilityBadge { get; }
+        public Brush CompatibilityColor { get; }
+        public string VersionLine { get; }
+        public string PolicyTimingLine { get; }
+        public string DetailLine { get; }
+        public Brush DetailColor { get; }
+        public Visibility DetailVisibility { get; }
+        public bool CanApplyNow { get; }
+    }
+
     internal sealed class RecoveryStateItem(string headerLine, string detailLine, string circuitBadge, Brush circuitBrush)
     {
         public string HeaderLine { get; } = headerLine;
@@ -83,11 +192,18 @@ public partial class AutomationsView : UserControl, IModuleView
     private readonly Func<IReadOnlyList<(string Id, string Label)>> resolveInstances;
     private readonly Func<bool> isProfileModeActive;
     private readonly Action onAutomationsChanged;
+    private readonly MaintenanceOrchestratorService? orchestrator;
+    private readonly CentralUpdateCoordinatorService? centralUpdates;
+    private readonly WorkerBridgeService? workerBridge;
+    private readonly Func<bool>? isWorkerModeActive;
+
+    private bool ShouldDelegateToWorker => workerBridge is not null && isWorkerModeActive?.Invoke() == true && isProfileModeActive();
 
     private IReadOnlyList<AutomationTaskDefinition> allTasks = [];
     private IReadOnlyList<AutomationHistoryEntry> allHistory = [];
     private IReadOnlySet<string> runningIds = new HashSet<string>(StringComparer.Ordinal);
     private bool loadingPolicy;
+    private bool loadingBaseAutoToggle;
     private bool disposed;
     private int refreshQueued;
 
@@ -97,7 +213,11 @@ public partial class AutomationsView : UserControl, IModuleView
         InstanceLifecycleManager? lifecycle,
         Func<IReadOnlyList<(string Id, string Label)>> resolveInstances,
         Func<bool> isProfileModeActive,
-        Action onAutomationsChanged)
+        Action onAutomationsChanged,
+        MaintenanceOrchestratorService? orchestrator = null,
+        CentralUpdateCoordinatorService? centralUpdates = null,
+        WorkerBridgeService? workerBridge = null,
+        Func<bool>? isWorkerModeActive = null)
     {
         InitializeComponent();
         this.scheduler = scheduler;
@@ -106,11 +226,32 @@ public partial class AutomationsView : UserControl, IModuleView
         this.resolveInstances = resolveInstances;
         this.isProfileModeActive = isProfileModeActive;
         this.onAutomationsChanged = onAutomationsChanged;
+        this.orchestrator = orchestrator;
+        this.centralUpdates = centralUpdates;
+        this.workerBridge = workerBridge;
+        this.isWorkerModeActive = isWorkerModeActive;
 
         scheduler.TasksChanged += OnSchedulerUpdated;
         scheduler.HistoryChanged += OnSchedulerUpdated;
         scheduler.RunningTasksChanged += OnSchedulerUpdated;
         autoRecovery.StateChanged += OnRecoveryStateChanged;
+        if (this.orchestrator is not null)
+            this.orchestrator.StateChanged += OnOrchestratorUpdated;
+        if (this.centralUpdates is not null)
+            this.centralUpdates.StateChanged += OnCentralUpdatesUpdated;
+    }
+
+    public void SelectTab(string tabAutomationId)
+    {
+        if (AutomationsTabs is null) return;
+        foreach (var item in AutomationsTabs.Items.OfType<TabItem>())
+        {
+            if (string.Equals(System.Windows.Automation.AutomationProperties.GetAutomationId(item), tabAutomationId, StringComparison.Ordinal))
+            {
+                AutomationsTabs.SelectedItem = item;
+                break;
+            }
+        }
     }
 
     public bool HasActiveOperation => runningIds.Count > 0;
@@ -217,9 +358,14 @@ public partial class AutomationsView : UserControl, IModuleView
     {
         if (disposed) return;
         bool profileMode = isProfileModeActive();
-        SchedulerStatusText.Text = profileMode
-            ? "Agendador central ativo apenas enquanto o gestor permanecer aberto (nenhum serviço Windows separado)."
-            : "Modo de demonstração ativo: é possível visualizar, mas automatizações reais permanecem bloqueadas.";
+        SchedulerStatusText.Text = ShouldDelegateToWorker
+            ? "Agendador central gerido pelo Worker autónomo 24/7 (continua ativo após fechar a interface)."
+            : (profileMode
+                ? "Agendador central ativo no modo autónomo local (sem processo Worker separado)."
+                : "Modo de demonstração ativo: é possível visualizar, mas automatizações reais permanecem bloqueadas.");
+
+        if (ShouldDelegateToWorker)
+            _ = RefreshFromWorkerSnapshotAsync();
 
         bool hadRunning = runningIds.Count > 0;
         allTasks = scheduler.GetTasksSnapshot();
@@ -242,6 +388,457 @@ public partial class AutomationsView : UserControl, IModuleView
         ApplyTaskFilter();
         RefreshMonitoringTab();
         ApplyHistoryFilter();
+        RefreshMaintenanceCenter();
+        RefreshComponentUpdatesTab();
+    }
+
+    private int workerSnapshotRefreshing;
+
+    private async Task RefreshFromWorkerSnapshotAsync()
+    {
+        if (disposed || workerBridge is null || Interlocked.Exchange(ref workerSnapshotRefreshing, 1) == 1)
+            return;
+        try
+        {
+            var snap = await workerBridge.GetOperationalSnapshotAsync();
+            if (disposed) return;
+            var workerTasks = WorkerBridgeService.DeserializePayload<IReadOnlyList<AutomationTaskDefinition>>(snap.AutomationsJson);
+            if (workerTasks is not null)
+            {
+                allTasks = workerTasks;
+                ActiveTasksKpi.Value = allTasks.Count(t => t.IsEnabled).ToString();
+                ActiveTasksKpi.Subtitle = $"Total de {allTasks.Count} tarefa(s)";
+                ApplyTaskFilter();
+            }
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref workerSnapshotRefreshing, 0);
+        }
+    }
+
+    private void OnCentralUpdatesUpdated()
+    {
+        if (disposed) return;
+        if (Interlocked.Exchange(ref refreshQueued, 1) == 1) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref refreshQueued, 0);
+            if (!disposed) RefreshComponentUpdatesTab();
+        });
+    }
+
+    private void RefreshComponentUpdatesTab()
+    {
+        if (disposed || ComponentUpdatesList is null) return;
+        if (centralUpdates is null)
+        {
+            UpdSummaryMonitoredText.Text = "Monitorizados: 0";
+            UpdLastStatusText.Text = "Coordenador de atualizações indisponível neste modo.";
+            ComponentUpdatesList.ItemsSource = Array.Empty<ComponentUpdateRowItem>();
+            return;
+        }
+
+        var doc = centralUpdates.GetSnapshot();
+        var records = doc.Components.ToArray();
+        int available = records.Count(r => r.UpdatePending);
+        int autoCount = records.Count(r => r.Policy == ComponentUpdatePolicy.Automatic && r.AutomaticEnabled);
+        int alertCount = records.Count(r => r.State is ComponentUpdateState.Incompatible or ComponentUpdateState.Failed ||
+                                            r.CompatibilityState is ComponentCompatibilityState.Incompatible or ComponentCompatibilityState.DependencyMissing);
+
+        UpdSummaryMonitoredText.Text = $"Monitorizados: {records.Length}";
+        UpdSummaryAvailableText.Text = $"Disponíveis: {available}";
+        UpdSummaryAutoText.Text = $"Automáticas ativas: {autoCount}";
+        UpdSummaryAlertsText.Text = $"Alertas/Incompat.: {alertCount}";
+
+        var activeBs = doc.BaseSettings.Values.FirstOrDefault();
+        loadingBaseAutoToggle = true;
+        try
+        {
+            BaseAutoUpdatesCheck.IsChecked = activeBs?.AutomaticUpdatesEnabled == true;
+            BaseAutoUpdatesCheck.IsEnabled = activeBs is not null && isProfileModeActive();
+        }
+        finally
+        {
+            loadingBaseAutoToggle = false;
+        }
+
+        if (activeBs?.HasPriorityAlert == true && !string.IsNullOrWhiteSpace(activeBs.PriorityAlertMessage))
+        {
+            UpdPriorityAlertText.Text = activeBs.PriorityAlertMessage;
+            UpdPriorityAlertBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdPriorityAlertBanner.Visibility = Visibility.Collapsed;
+        }
+
+        var httpStats = centralUpdates.GetAggregatedHttpStats();
+        UpdHttpMetricsText.Text =
+            $"Intervalos padrão: Base CS2 15m, SteamCMD 24h, Frameworks/Plugins/Workshop 60m · HTTP enviados: {httpStats.RequestsSent} · Cache 304: {httpStats.CacheHits304} · Rate limits: {httpStats.RateLimitHits}";
+
+        var rows = records.Select(r => new ComponentUpdateRowItem(r)).ToArray();
+        ComponentUpdatesList.ItemsSource = rows;
+        var summary = centralUpdates.GetDashboardSummary();
+        UpdLastStatusText.Text = summary.LastCheckedDisplayText;
+        UpdCheckAllBtn.IsEnabled = isProfileModeActive();
+        UpdApplyBatchBtn.IsEnabled = isProfileModeActive() && available > 0;
+    }
+
+    private async void BaseAutoUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        if (loadingBaseAutoToggle || centralUpdates is null || !isProfileModeActive()) return;
+        var doc = centralUpdates.GetSnapshot();
+        string? basePath = doc.Components.Select(c => c.BasePhysicalPath).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+        if (string.IsNullOrWhiteSpace(basePath)) return;
+        try
+        {
+            await centralUpdates.SetBaseAutomaticUpdatesAsync(basePath, BaseAutoUpdatesCheck.IsChecked == true);
+            RefreshComponentUpdatesTab();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Atualizações automáticas", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void DismissPriorityAlertClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null) return;
+        string? basePath = centralUpdates.GetSnapshot().Components.Select(c => c.BasePhysicalPath).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+        if (!string.IsNullOrWhiteSpace(basePath))
+            await centralUpdates.ClearBasePriorityAlertAsync(basePath);
+        RefreshComponentUpdatesTab();
+    }
+
+    private async void UpdCheckAllClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null || !isProfileModeActive()) return;
+        UpdCheckAllBtn.IsEnabled = false;
+        UpdLastStatusText.Text = "A verificar todos os componentes nas fontes oficiais…";
+        try
+        {
+            if (ShouldDelegateToWorker)
+            {
+                var resp = await workerBridge!.CheckAllUpdatesAsync();
+                UpdLastStatusText.Text = resp.Summary;
+            }
+            else
+            {
+                await centralUpdates.CheckAllNowAsync();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Verificar atualizações", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            RefreshComponentUpdatesTab();
+        }
+    }
+
+    private async void UpdApplyBatchClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null || !isProfileModeActive()) return;
+        UpdApplyBatchBtn.IsEnabled = false;
+        try
+        {
+            if (ShouldDelegateToWorker)
+            {
+                var resp = await workerBridge!.EnqueueGroupedUpdatesAsync();
+                UpdLastStatusText.Text = resp.Summary;
+            }
+            else
+            {
+                int count = await centralUpdates.EnqueueGroupedPendingUpdatesAsync();
+                UpdLastStatusText.Text = count > 0
+                    ? $"Lote coordenado executado ({count} componente(s))."
+                    : "Nenhuma atualização elegível pendente.";
+            }
+            onAutomationsChanged();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Atualização em lote", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            RefreshComponentUpdatesTab();
+            RefreshMaintenanceCenter();
+        }
+    }
+
+    private async void UpdCheckSingleClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null || !isProfileModeActive() || sender is not Button { Tag: ManagedComponentKind kind }) return;
+        try
+        {
+            if (ShouldDelegateToWorker)
+                await workerBridge!.CheckComponentUpdateAsync(kind);
+            else
+                await centralUpdates.CheckComponentNowAsync(kind);
+            RefreshComponentUpdatesTab();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Verificar componente", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void UpdApplySingleClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null || !isProfileModeActive() || sender is not Button { Tag: ManagedComponentKind kind }) return;
+        try
+        {
+            if (ShouldDelegateToWorker)
+                await workerBridge!.EnqueueComponentUpdateAsync(kind);
+            else
+                await centralUpdates.EnqueueUpdateNowAsync(kind);
+            onAutomationsChanged();
+            RefreshComponentUpdatesTab();
+            RefreshMaintenanceCenter();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Atualizar componente", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void UpdConfigureSingleClick(object sender, RoutedEventArgs e)
+    {
+        if (centralUpdates is null || !isProfileModeActive() || sender is not Button { Tag: ComponentUpdateRecord rec }) return;
+        var dlg = new ComponentUpdatePolicyDialog(OwnerWindow, rec);
+        if (dlg.ShowDialog() == true)
+        {
+            try
+            {
+                await centralUpdates.UpdateComponentPolicyAsync(
+                    rec.ComponentKind,
+                    dlg.SelectedPolicy,
+                    dlg.SelectedAutomaticEnabled,
+                    dlg.SelectedIntervalMinutes,
+                    dlg.SelectedPinnedVersion);
+                RefreshComponentUpdatesTab();
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or InvalidOperationException)
+            {
+                MessageBox.Show(OwnerWindow, ex.Message, "Política de atualização", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private void UpdOpenHistoryClick(object sender, RoutedEventArgs e)
+    {
+        SelectTab("AutoTabMaintenance");
+    }
+
+    private void OnOrchestratorUpdated()
+    {
+        if (disposed) return;
+        if (Interlocked.Exchange(ref refreshQueued, 1) == 1) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref refreshQueued, 0);
+            if (!disposed) RefreshMaintenanceCenter();
+        });
+    }
+
+    private void RefreshMaintenanceCenter()
+    {
+        if (disposed || MaintOperationsList is null) return;
+        if (orchestrator is null)
+        {
+            MaintActiveTitleText.Text = "Orquestrador de manutenção indisponível neste modo.";
+            MaintActiveProgressBar.IsIndeterminate = false;
+            MaintActiveProgressBar.Value = 0;
+            MaintOperationsList.ItemsSource = Array.Empty<MaintenanceRowItem>();
+            MaintCountText.Text = "0 operação(ões)";
+            return;
+        }
+
+        var doc = orchestrator.GetSnapshot();
+        int pending = doc.Queue.Count(q => q.State is MaintenanceOperationState.Pending or MaintenanceOperationState.WaitingForMaintenance);
+        int running = doc.Queue.Count(q => q.State.IsInProgress());
+        int deferred = doc.Queue.Count(q => q.State == MaintenanceOperationState.Deferred);
+        int completed = doc.History.Count(h => h.State is MaintenanceOperationState.Completed or MaintenanceOperationState.RolledBack);
+        int failedRec = doc.Queue.Count(q => q.State is MaintenanceOperationState.Failed or MaintenanceOperationState.RecoveryRequired) +
+                        doc.History.Count(h => h.State is MaintenanceOperationState.Failed or MaintenanceOperationState.Quarantined);
+
+        MaintSummaryPendingText.Text = $"Pendentes: {pending}";
+        MaintSummaryRunningText.Text = $"Em execução: {running}";
+        MaintSummaryDeferredText.Text = $"Adiadas: {deferred}";
+        MaintSummaryCompletedText.Text = $"Concluídas: {completed}";
+        MaintSummaryFailedText.Text = $"Falhas/Recup.: {failedRec}";
+
+        if (doc.BlockedBasesRequiringRecovery.Count > 0)
+        {
+            MaintRecoveryBannerText.Visibility = Visibility.Visible;
+            MaintRecoveryBannerText.Text = $"Recuperação necessária ({doc.BlockedBasesRequiringRecovery.Count} base(s) bloqueada(s)): " +
+                string.Join(" | ", doc.BlockedBasesRequiringRecovery.Values);
+        }
+        else
+        {
+            MaintRecoveryBannerText.Visibility = Visibility.Collapsed;
+            MaintRecoveryBannerText.Text = "";
+        }
+
+        var featured = doc.Queue.FirstOrDefault(q => q.State.IsInProgress())
+            ?? doc.Queue.FirstOrDefault(q => q.State == MaintenanceOperationState.RecoveryRequired)
+            ?? doc.Queue.FirstOrDefault();
+
+        if (featured is not null)
+        {
+            MaintActiveTitleText.Text = featured.Title;
+            MaintActiveStateBadge.Text = featured.State.ToDisplayLabel();
+            MaintActiveStateBadge.Foreground = featured.State.IsInProgress()
+                ? RunningBrush
+                : featured.State is MaintenanceOperationState.Failed or MaintenanceOperationState.RecoveryRequired
+                    ? ErrorBrush
+                    : DisabledBrush;
+            string instLabel = featured.AffectedInstanceIds.Count == 0 ? "Base partilhada" : string.Join(", ", featured.AffectedInstanceIds);
+            MaintActiveBaseText.Text = $"Base CS2: {featured.DisplayBasePath} · Instâncias afetadas: {instLabel}";
+            MaintActivePhaseText.Text = $"Fase atual: {featured.Progress.PhaseLabel}" +
+                (string.IsNullOrWhiteSpace(featured.Progress.Detail) ? "" : $" — {featured.Progress.Detail}");
+
+            if (featured.Progress.Percent is double pct)
+            {
+                MaintActiveProgressBar.IsIndeterminate = false;
+                MaintActiveProgressBar.Value = Math.Clamp(pct, 0, 100);
+            }
+            else if (featured.State.IsInProgress())
+            {
+                // Do not invent fake numeric percentages when service provides no deterministic percentage
+                MaintActiveProgressBar.IsIndeterminate = true;
+            }
+            else
+            {
+                MaintActiveProgressBar.IsIndeterminate = false;
+                MaintActiveProgressBar.Value = 0;
+            }
+        }
+        else
+        {
+            var latestDone = doc.History.LastOrDefault();
+            MaintActiveTitleText.Text = latestDone is not null
+                ? $"Última concluída: {latestDone.Title} ({latestDone.State.ToDisplayLabel()})"
+                : "Sem operações de manutenção em curso.";
+            MaintActiveStateBadge.Text = latestDone is not null ? latestDone.State.ToDisplayLabel() : "Inativo";
+            MaintActiveStateBadge.Foreground = latestDone?.State == MaintenanceOperationState.Completed ? EnabledBrush : DisabledBrush;
+            MaintActiveBaseText.Text = latestDone is not null
+                ? $"Base CS2: {latestDone.DisplayBasePath} · Resultado: {latestDone.ResultSummary ?? "—"}"
+                : "Base CS2: — · Instâncias afetadas: —";
+            MaintActivePhaseText.Text = "Fases: Preparação → Backup → Paragem → Aplicação → Reinício → Validação";
+            MaintActiveProgressBar.IsIndeterminate = false;
+            MaintActiveProgressBar.Value = latestDone?.State == MaintenanceOperationState.Completed ? 100 : 0;
+        }
+
+        int filterIdx = MaintFilterCombo.SelectedIndex;
+        IEnumerable<MaintenanceOperationRecord> combined = doc.Queue.Concat(doc.History.Reverse());
+        combined = filterIdx switch
+        {
+            1 => doc.Queue.Where(q => q.State.IsInProgress() || q.State is MaintenanceOperationState.Pending or MaintenanceOperationState.WaitingForMaintenance),
+            2 => doc.Queue.Where(q => q.State == MaintenanceOperationState.Deferred),
+            3 => combined.Where(o => o.State is MaintenanceOperationState.Failed or MaintenanceOperationState.Quarantined or MaintenanceOperationState.RecoveryRequired),
+            4 => doc.History.Reverse().Where(h => h.State is MaintenanceOperationState.Completed or MaintenanceOperationState.RolledBack or MaintenanceOperationState.Cancelled),
+            _ => combined
+        };
+
+        var rows = combined.Select(r => new MaintenanceRowItem(r)).ToArray();
+        MaintOperationsList.ItemsSource = rows;
+        MaintCountText.Text = $"{rows.Length} registo(s)";
+        MaintProcessBtn.IsEnabled = orchestrator is not null && isProfileModeActive() &&
+            doc.Queue.Any(q => q.State is MaintenanceOperationState.Pending or MaintenanceOperationState.WaitingForMaintenance or MaintenanceOperationState.Deferred or MaintenanceOperationState.Failed);
+    }
+
+    private void MaintFilterChanged(object sender, SelectionChangedEventArgs e) => RefreshMaintenanceCenter();
+
+    private async void MaintProcessClick(object sender, RoutedEventArgs e)
+    {
+        if (orchestrator is null || !isProfileModeActive()) return;
+        MaintProcessBtn.IsEnabled = false;
+        try
+        {
+            if (ShouldDelegateToWorker)
+                await workerBridge!.ProcessMaintenancePendingAsync();
+            else
+                await orchestrator.ProcessPendingAsync();
+            RefreshMaintenanceCenter();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Central de manutenção", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            RefreshMaintenanceCenter();
+        }
+    }
+
+    private void MaintDetailsClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: MaintenanceOperationRecord rec }) return;
+        string details =
+            $"ID: {rec.Id}\n" +
+            $"Tipo: {rec.Kind.ToKindDisplayLabel()} ({rec.Origin})\n" +
+            $"Estado: {rec.State.ToDisplayLabel()}\n" +
+            $"Base: {rec.DisplayBasePath}\n" +
+            $"Instâncias: {(rec.AffectedInstanceIds.Count == 0 ? "Base partilhada" : string.Join(", ", rec.AffectedInstanceIds))}\n" +
+            $"Prioridade: {rec.Priority} · Tentativas: {rec.AttemptCount}/{rec.MaxAttempts}\n" +
+            $"Criada: {rec.CreatedUtc.LocalDateTime:g}\n" +
+            $"Backup ref.: {rec.BackupReference ?? "—"}\n" +
+            $"Recuperação ref.: {rec.RecoveryReference ?? "—"}\n" +
+            $"Motivo adiamento: {rec.DeferReason ?? "—"}\n" +
+            $"Erro: {rec.FailureReason ?? "—"}\n" +
+            $"Resultado: {rec.ResultSummary ?? rec.Progress.Detail ?? "—"}";
+        MessageBox.Show(OwnerWindow, details, $"Detalhes · {rec.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void MaintRetryClick(object sender, RoutedEventArgs e)
+    {
+        if (orchestrator is null || sender is not Button { Tag: MaintenanceOperationRecord rec }) return;
+        try
+        {
+            if (ShouldDelegateToWorker)
+                await workerBridge!.RetryMaintenanceAsync(rec.Id);
+            else
+                await orchestrator.RetryOperationAsync(rec.Id);
+            RefreshMaintenanceCenter();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Repetir operação", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void MaintResolveRecoveryClick(object sender, RoutedEventArgs e)
+    {
+        if (orchestrator is null || sender is not Button { Tag: MaintenanceOperationRecord rec }) return;
+        if (MessageBox.Show(OwnerWindow,
+            $"Confirmar que a base '{rec.DisplayBasePath}' foi verificada e desbloquear novas operações?",
+            "Resolver bloqueio de recuperação", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        await orchestrator.ResolveRecoveryRequiredAsync(rec.Id, "Resolvido manualmente pelo utilizador na Central de manutenção.");
+        RefreshMaintenanceCenter();
+    }
+
+    private async void MaintCancelClick(object sender, RoutedEventArgs e)
+    {
+        if (orchestrator is null || sender is not Button { Tag: MaintenanceOperationRecord rec }) return;
+        try
+        {
+            if (ShouldDelegateToWorker)
+                await workerBridge!.CancelMaintenanceAsync(rec.Id);
+            else
+                await orchestrator.CancelOperationAsync(rec.Id);
+            RefreshMaintenanceCenter();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            MessageBox.Show(OwnerWindow, ex.Message, "Cancelar operação", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void ApplyTaskFilter()
@@ -376,7 +973,10 @@ public partial class AutomationsView : UserControl, IModuleView
         var dialog = new AutomationTaskDialog(OwnerWindow, resolveInstances());
         if (dialog.ShowDialog() == true && dialog.Result is not null)
         {
-            await scheduler.UpsertTaskAsync(dialog.Result);
+            if (ShouldDelegateToWorker)
+                await workerBridge!.UpsertAutomationTaskAsync(dialog.Result);
+            else
+                await scheduler.UpsertTaskAsync(dialog.Result);
             onAutomationsChanged();
             RefreshAllViews();
         }
@@ -388,7 +988,10 @@ public partial class AutomationsView : UserControl, IModuleView
         var dialog = new AutomationTaskDialog(OwnerWindow, resolveInstances(), task);
         if (dialog.ShowDialog() == true && dialog.Result is not null)
         {
-            await scheduler.UpsertTaskAsync(dialog.Result);
+            if (ShouldDelegateToWorker)
+                await workerBridge!.UpsertAutomationTaskAsync(dialog.Result);
+            else
+                await scheduler.UpsertTaskAsync(dialog.Result);
             onAutomationsChanged();
             RefreshAllViews();
         }
@@ -397,7 +1000,10 @@ public partial class AutomationsView : UserControl, IModuleView
     private async void ToggleTaskClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: AutomationTaskDefinition task }) return;
-        await scheduler.SetTaskEnabledAsync(task.Id, !task.IsEnabled);
+        if (ShouldDelegateToWorker)
+            await workerBridge!.SetAutomationTaskEnabledAsync(task.Id, !task.IsEnabled);
+        else
+            await scheduler.SetTaskEnabledAsync(task.Id, !task.IsEnabled);
         onAutomationsChanged();
         RefreshAllViews();
     }
@@ -412,15 +1018,25 @@ public partial class AutomationsView : UserControl, IModuleView
         }
         try
         {
-            var entry = await scheduler.RunTaskNowAsync(task.Id);
+            if (ShouldDelegateToWorker)
+            {
+                var resp = await workerBridge!.RunAutomationNowAsync(task.Id);
+                if (!disposed)
+                    SchedulerStatusText.Text = resp.Summary;
+            }
+            else
+            {
+                var entry = await scheduler.RunTaskNowAsync(task.Id);
+                if (!disposed)
+                    SchedulerStatusText.Text = $"Execução manual '{task.Name}': {entry.Status} — {entry.Message}";
+            }
             if (!disposed)
             {
-                SchedulerStatusText.Text = $"Execução manual '{task.Name}': {entry.Status} — {entry.Message}";
                 onAutomationsChanged();
                 RefreshAllViews();
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or TimeoutException)
         {
             MessageBox.Show(OwnerWindow, ex.Message, "Execução de tarefa", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -436,7 +1052,21 @@ public partial class AutomationsView : UserControl, IModuleView
     private async void DuplicateTaskClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: AutomationTaskDefinition task }) return;
-        await scheduler.DuplicateTaskAsync(task.Id);
+        if (ShouldDelegateToWorker)
+        {
+            var copy = task with
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                Name = task.Name + " (Cópia)",
+                IsEnabled = false,
+                LastRunUtc = null
+            };
+            await workerBridge!.UpsertAutomationTaskAsync(copy);
+        }
+        else
+        {
+            await scheduler.DuplicateTaskAsync(task.Id);
+        }
         onAutomationsChanged();
         RefreshAllViews();
     }
@@ -446,7 +1076,10 @@ public partial class AutomationsView : UserControl, IModuleView
         if (sender is not Button { Tag: AutomationTaskDefinition task }) return;
         if (MessageBox.Show(OwnerWindow, $"Remover a tarefa '{task.Name}'?", "Remover automatização", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
-        await scheduler.DeleteTaskAsync(task.Id);
+        if (ShouldDelegateToWorker)
+            await workerBridge!.DeleteAutomationTaskAsync(task.Id);
+        else
+            await scheduler.DeleteTaskAsync(task.Id);
         onAutomationsChanged();
         RefreshAllViews();
     }
@@ -490,14 +1123,19 @@ public partial class AutomationsView : UserControl, IModuleView
         }
 
         var prev = autoRecovery.GetPolicy(id);
-        await scheduler.SetRecoveryPolicyAsync(new AutoRecoveryPolicy(
+        var nextPolicy = new AutoRecoveryPolicy(
             id,
             RecoveryEnabledCheck.IsChecked == true,
             delay,
             max,
             win,
             RecoveryBackoffCheck.IsChecked == true,
-            prev.IsCircuitBroken));
+            prev.IsCircuitBroken);
+
+        if (ShouldDelegateToWorker)
+            await workerBridge!.SaveRecoveryPolicyAsync(nextPolicy);
+        else
+            await scheduler.SetRecoveryPolicyAsync(nextPolicy);
 
         SchedulerStatusText.Text = $"Política de recuperação automática guardada para {id}.";
         RefreshMonitoringTab();
@@ -507,7 +1145,10 @@ public partial class AutomationsView : UserControl, IModuleView
     {
         string? id = SelectedRecoveryInstanceId;
         if (string.IsNullOrEmpty(id)) return;
-        await scheduler.ResetRecoveryCircuitBreakerAsync(id);
+        if (ShouldDelegateToWorker)
+            await workerBridge!.ResetCircuitBreakerAsync(id);
+        else
+            await scheduler.ResetRecoveryCircuitBreakerAsync(id);
         ResetCircuitBtn.IsEnabled = false;
         SchedulerStatusText.Text = $"Bloqueio de recuperação automática rearmado em {id}.";
         RefreshMonitoringTab();
@@ -521,12 +1162,20 @@ public partial class AutomationsView : UserControl, IModuleView
         scheduler.HistoryChanged -= OnSchedulerUpdated;
         scheduler.RunningTasksChanged -= OnSchedulerUpdated;
         autoRecovery.StateChanged -= OnRecoveryStateChanged;
+        if (orchestrator is not null)
+            orchestrator.StateChanged -= OnOrchestratorUpdated;
+        if (centralUpdates is not null)
+            centralUpdates.StateChanged -= OnCentralUpdatesUpdated;
         TasksList.ItemsSource = null;
         RunningTasksList.ItemsSource = null;
         UpcomingTasksList.ItemsSource = null;
         RecoveryStatesList.ItemsSource = null;
         AlertsList.ItemsSource = null;
         HistoryList.ItemsSource = null;
+        if (MaintOperationsList is not null)
+            MaintOperationsList.ItemsSource = null;
+        if (ComponentUpdatesList is not null)
+            ComponentUpdatesList.ItemsSource = null;
         allTasks = [];
         allHistory = [];
         ActiveOperationCompleted = null;

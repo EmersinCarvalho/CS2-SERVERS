@@ -1,5 +1,6 @@
 using System.IO;
 using CS2Servers.Core;
+using CS2Servers.Core.Autonomous;
 
 namespace CS2Servers.Desktop.Services;
 
@@ -14,9 +15,9 @@ public static class InstallationPathStore
     private static DateTime cachedRootWriteUtc;
     private static bool hasCachedRoot;
 
-    public static string SettingsPath => Path.Combine(AppMetadata.GetProfileDirectory(), "installation-path.txt");
+    public static string SettingsPath => InstallationPathConfig.GetSettingsPath();
 
-    public static string DefaultRoot => Path.Combine(AppMetadata.GetProfileDirectory(), "Laboratory");
+    public static string DefaultRoot => InstallationPathConfig.GetDefaultRoot();
 
     public static void InvalidateSelectedRootCache()
     {

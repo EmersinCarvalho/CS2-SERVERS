@@ -25,7 +25,7 @@ Esta etapa reformula a apresentação e organização da interface WPF do **CS2 
 | **15.3** | Página de gestão individual do servidor e polimento de consola/jogadores | **Concluída e validada em 16/12/2026** | [15.3 — Gestão individual do servidor](15.3-gestao-individual-servidor.md) |
 | **15.4** | Alinhamento visual dos módulos embutidos, configurações e diálogos secundários ao Design System | **Concluída e validada em 16/12/2026** | [15.4 — Módulos Integrados](15.4-modulos/README.md) |
 | **15.5** | Auditoria visual, padronização Design System (`Colors`/`Controls`), acessibilidade, responsividade e otimização de memória/CPU | **Concluída e validada em 16/12/2026** | [15.5 — Responsividade e Acessibilidade](15.5-responsividade-acessibilidade.md) · [Design System V2.1](design-system.md) |
-| **15.6** | Regressão integrada, soak/memória e pacote `v2.1.0` | Pendente | — |
+| **15.6** | Auditoria final, `2.1.0`, 17 capturas reais, instalador/upgrade e soak 30 min (3 servidores) | **Concluída e aprovada em 17/12/2026** | [15.6 — Validação e publicação](15.6-validacao-publicacao.md) · [Relatório final](relatorio-final-reformulacao.md) · [Notas `v2.1.0`](../release/v2.1.0.md) |
 
 > [!IMPORTANT]
-> Os artefactos estáveis da versão `v2.0.0` em `artifacts/releases/v2.0.0/` e `artifacts/CS2Servers-win-x64/` não foram alterados. A pré-visualização visual desta etapa é publicada isoladamente em `artifacts/dev/v2.1-ui-preview-win-x64/`.
+> Os artefactos originais da versão `v2.0.0` em `artifacts/releases/v2.0.0/` e `artifacts/CS2Servers-win-x64/` foram integralmente preservados. Os artefactos definitivos da versão **`v2.1.0`** encontram-se publicados em `artifacts/CS2Servers-v2.1.0-win-x64/` e `artifacts/releases/v2.1.0/`.

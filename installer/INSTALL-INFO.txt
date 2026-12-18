@@ -1,4 +1,4 @@
-CS2 Servers V2 — Versão 2.0.0 (Windows x64)
+CS2 Servers V2 — Versão 2.1.0 (Windows x64)
 
 Resumo antes de instalar:
 - Instalação por utilizador, sem necessidade de privilégios de administrador.

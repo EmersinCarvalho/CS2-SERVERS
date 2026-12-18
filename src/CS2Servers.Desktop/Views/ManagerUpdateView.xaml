@@ -1,0 +1,210 @@
+<UserControl x:Class="CS2Servers.Desktop.Views.ManagerUpdateView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{StaticResource CardBorder}" Padding="16">
+        <StackPanel>
+            <!-- Cabeçalho + badges de estado operacional e assinatura -->
+            <DockPanel LastChildFill="True" Margin="0,0,0,10">
+                <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="SignatureBadgeBorder"
+                            CornerRadius="12" Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center"
+                            Background="{StaticResource StatusWarningSubtle}"
+                            BorderBrush="{StaticResource StatusWarning}" BorderThickness="1">
+                        <TextBlock x:Name="SignatureBadgeText" Text="Canal não configurado" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource StatusWarning}"
+                                   AutomationProperties.AutomationId="SelfUpdateSignatureBadge"/>
+                    </Border>
+                    <Border x:Name="OperationStateBadgeBorder"
+                            CornerRadius="12" Padding="10,4" VerticalAlignment="Center"
+                            Background="{StaticResource BgInput}"
+                            BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
+                        <TextBlock x:Name="OperationStateBadgeText" Text="Em espera" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   AutomationProperties.AutomationId="SelfUpdateStateBadge"/>
+                    </Border>
+                </WrapPanel>
+                <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="Atualização segura do gestor (Updater independente)" Style="{StaticResource SectionHeadingText}"/>
+                    <TextBlock x:Name="OfficialOriginText"
+                               Text="Origem: Canal oficial de produção não configurado"
+                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               AutomationProperties.AutomationId="SelfUpdateOriginText"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Banner de erro / recuperação necessária -->
+            <Border x:Name="ErrorBanner" Visibility="Collapsed"
+                    Background="{StaticResource StatusErrorSubtle}"
+                    BorderBrush="{StaticResource StatusError}" BorderThickness="1"
+                    CornerRadius="6" Padding="12,8" Margin="0,0,0,10"
+                    AutomationProperties.AutomationId="SelfUpdateErrorBanner">
+                <TextBlock x:Name="ErrorText" Text="" Foreground="{StaticResource StatusError}"
+                           FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- Banner de versões em quarentena -->
+            <Border x:Name="QuarantineBanner" Visibility="Collapsed"
+                    Background="{StaticResource StatusWarningSubtle}"
+                    BorderBrush="{StaticResource StatusWarning}" BorderThickness="1"
+                    CornerRadius="6" Padding="12,8" Margin="0,0,0,10"
+                    AutomationProperties.AutomationId="SelfUpdateQuarantineBanner">
+                <TextBlock x:Name="QuarantineText" Text="" Foreground="{StaticResource StatusWarning}"
+                           FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- Indicadores principais responsivos -->
+            <WrapPanel Margin="0,0,0,10">
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,7" Margin="0,0,8,8" MinWidth="135">
+                    <StackPanel>
+                        <TextBlock Text="Versão instalada" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="InstalledVersionText" Text="Desconhecido" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimary}" AutomationProperties.AutomationId="SelfUpdateInstalledVersion"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,7" Margin="0,0,8,8" MinWidth="145">
+                    <StackPanel>
+                        <TextBlock Text="Versão disponível" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="AvailableVersionText" Text="Nenhuma" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource AccentPrimary}" AutomationProperties.AutomationId="SelfUpdateAvailableVersion"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,7" Margin="0,0,8,8" MinWidth="165">
+                    <StackPanel>
+                        <TextBlock Text="Última verificação" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="LastCheckText" Text="Ainda não verificado" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimary}" AutomationProperties.AutomationId="SelfUpdateLastCheck"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,7" Margin="0,0,8,8" MinWidth="165">
+                    <StackPanel>
+                        <TextBlock Text="Próxima verificação" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="NextCheckText" Text="Manual" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimary}" AutomationProperties.AutomationId="SelfUpdateNextCheck"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,7" Margin="0,0,0,8" MinWidth="185">
+                    <StackPanel>
+                        <TextBlock Text="Impacto nos servidores CS2" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="RequiresStopText" Text="Preservados (sem paragem prevista)" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimary}" AutomationProperties.AutomationId="SelfUpdateRequiresStop"/>
+                    </StackPanel>
+                </Border>
+            </WrapPanel>
+
+            <!-- Mensagem descritiva da fase atual (sem percentagens fictícias) -->
+            <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                    CornerRadius="6" Padding="10,8" Margin="0,0,0,12">
+                <TextBlock x:Name="PhaseMessageText"
+                           Text="Ligue o Worker autónomo para consultar o estado das atualizações do gestor."
+                           Foreground="{StaticResource TextSecondary}" FontSize="12" TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="SelfUpdatePhaseMessage"/>
+            </Border>
+
+            <!-- Botões de ação -->
+            <WrapPanel Margin="0,0,0,12">
+                <Button x:Name="CheckNowBtn" Content="Verificar atualização"
+                        Click="OnCheckNowClick" Margin="0,0,8,6"
+                        AutomationProperties.AutomationId="SelfUpdateCheckBtn"/>
+                <Button x:Name="DownloadBtn" Content="Descarregar atualização"
+                        Click="OnDownloadClick" Margin="0,0,8,6"
+                        AutomationProperties.AutomationId="SelfUpdateDownloadBtn"/>
+                <Button x:Name="ApplyBtn" Content="Atualizar agora" Style="{StaticResource PrimaryButton}"
+                        Click="OnApplyClick" Margin="0,0,8,6"
+                        AutomationProperties.AutomationId="SelfUpdateApplyBtn"/>
+                <Button x:Name="CancelBtn" Content="Cancelar"
+                        Click="OnCancelClick" Margin="0,0,8,6"
+                        AutomationProperties.AutomationId="SelfUpdateCancelBtn"/>
+                <Button x:Name="RollbackBtn" Content="Restaurar versão anterior" Style="{StaticResource DangerButton}"
+                        Click="OnRollbackClick" Margin="0,0,8,6"
+                        AutomationProperties.AutomationId="SelfUpdateRollbackBtn"/>
+                <Button x:Name="ClearQuarantineBtn" Content="Limpar quarentena"
+                        Click="OnClearQuarantineClick" Margin="0,0,0,6"
+                        AutomationProperties.AutomationId="SelfUpdateClearQuarantineBtn"/>
+            </WrapPanel>
+
+            <!-- Política / Canal / Intervalo vs Notas da versão & Histórico -->
+            <Grid x:Name="BottomSectionGrid">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="ConfigCol" Width="*"/>
+                    <ColumnDefinition x:Name="GapCol" Width="16"/>
+                    <ColumnDefinition x:Name="DetailsCol" Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Border x:Name="ConfigCard" Grid.Column="0" Grid.Row="0" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                        BorderThickness="1" CornerRadius="6" Padding="12">
+                    <StackPanel>
+                        <TextBlock Text="Política e canal de distribuição" Style="{StaticResource FieldLabel}" Margin="0,0,0,8"/>
+
+                        <TextBlock Text="Canal" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="ChannelCombo" SelectionChanged="OnSettingSelectionChanged" Margin="0,0,0,8"
+                                  AutomationProperties.AutomationId="SelfUpdateChannelCombo">
+                            <ComboBoxItem Content="Estável (Stable)" Tag="Stable"/>
+                            <ComboBoxItem Content="Pré-visualização (Preview)" Tag="Preview"/>
+                        </ComboBox>
+
+                        <TextBlock Text="Política de atualização" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="PolicyCombo" SelectionChanged="OnSettingSelectionChanged" Margin="0,0,0,8"
+                                  AutomationProperties.AutomationId="SelfUpdatePolicyCombo">
+                            <ComboBoxItem Content="Manual (verificar apenas a pedido)" Tag="Manual"/>
+                            <ComboBoxItem Content="Verificar e notificar" Tag="CheckAndNotify"/>
+                            <ComboBoxItem x:Name="AutomaticPolicyItem" Content="Automática (apenas canal autenticado)" Tag="Automatic"/>
+                        </ComboBox>
+
+                        <TextBlock x:Name="ChannelPolicyNoticeText"
+                                   Text="Atualização automática bloqueada enquanto não existir chave pública de produção autenticada."
+                                   Foreground="{StaticResource StatusWarning}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   AutomationProperties.AutomationId="SelfUpdatePolicyNotice"/>
+
+                        <TextBlock Text="Intervalo de verificação periódica" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="IntervalCombo" SelectionChanged="OnSettingSelectionChanged"
+                                  AutomationProperties.AutomationId="SelfUpdateIntervalCombo">
+                            <ComboBoxItem Content="A cada 1 hora" Tag="1"/>
+                            <ComboBoxItem Content="A cada 3 horas" Tag="3"/>
+                            <ComboBoxItem Content="A cada 6 horas" Tag="6"/>
+                            <ComboBoxItem Content="A cada 12 horas" Tag="12"/>
+                            <ComboBoxItem Content="A cada 24 horas" Tag="24"/>
+                        </ComboBox>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="DetailsCard" Grid.Column="2" Grid.Row="0" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                        BorderThickness="1" CornerRadius="6" Padding="12">
+                    <StackPanel>
+                        <TextBlock Text="Notas da versão" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                        <TextBlock x:Name="ReleaseNotesText"
+                                   Text="Sem notas da versão disponíveis."
+                                   Foreground="{StaticResource TextSecondary}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   AutomationProperties.AutomationId="SelfUpdateReleaseNotes"/>
+
+                        <TextBlock Text="Histórico recente do atualizador" Style="{StaticResource FieldLabel}" Margin="0,0,0,6"/>
+                        <ItemsControl x:Name="HistoryItemsControl" MaxHeight="150" AutomationProperties.AutomationId="SelfUpdateHistoryList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,2,0,3">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampDisplay}"
+                                                   Foreground="{StaticResource TextTertiary}" FontSize="11" Margin="8,0,0,0"/>
+                                        <TextBlock Text="{Binding VersionLine}" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimary}" FontSize="11.5" Margin="0,0,6,0"/>
+                                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource TextSecondary}"
+                                                   FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Summary}"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="HistoryEmptyText" Text="Sem operações de atualização registadas neste perfil."
+                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </Border>
+</UserControl>

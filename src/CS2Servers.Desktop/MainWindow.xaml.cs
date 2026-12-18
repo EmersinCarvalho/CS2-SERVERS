@@ -144,6 +144,7 @@ public partial class MainWindow : Window
             case NavSection.Extensions: ExtensionsHost.Content = null; break;
             case NavSection.Automations: AutomationsHost.Content = null; break;
             case NavSection.Backups: BackupsHost.Content = null; break;
+            case NavSection.History: HistoryHost.Content = null; break;
         }
     }
 
@@ -170,6 +171,7 @@ public partial class MainWindow : Window
         if (ExtensionsHost.Content is IModuleView ext) yield return ext;
         if (AutomationsHost.Content is IModuleView auto) yield return auto;
         if (BackupsHost.Content is IModuleView bk) yield return bk;
+        if (HistoryHost.Content is IModuleView hist) yield return hist;
     }
 
     private IModuleView? GetModuleViewForSection(NavSection section) => section switch
@@ -179,6 +181,7 @@ public partial class MainWindow : Window
         NavSection.Extensions => ExtensionsHost.Content as IModuleView,
         NavSection.Automations => AutomationsHost.Content as IModuleView,
         NavSection.Backups => BackupsHost.Content as IModuleView,
+        NavSection.History => HistoryHost.Content as IModuleView,
         _ => null
     };
 
@@ -234,7 +237,10 @@ public partial class MainWindow : Window
                             if (backupService is not null)
                                 await backupService.CreateRecoveryPointAsync(trigger, comps);
                         },
-                        () => _ = RefreshPersistedActivityFeedAsync()));
+                        () => _ = RefreshPersistedActivityFeedAsync(),
+                        sharedPluginService,
+                        sharedFrameworkService,
+                        pluginAutoUpdate));
                     ExtensionsHost.Content = extView;
                 }
                 return extView;
@@ -255,7 +261,11 @@ public partial class MainWindow : Window
                         {
                             _ = RefreshPersistedActivityFeedAsync();
                             _ = RefreshSelectedInstanceContextAsync();
-                        }));
+                        },
+                        maintenanceOrchestrator,
+                        centralUpdateCoordinator,
+                        workerBridge,
+                        () => workerModeActive));
                     AutomationsHost.Content = autoView;
                 }
                 return AutomationsHost.Content as IModuleView;
@@ -282,10 +292,22 @@ public partial class MainWindow : Window
                         {
                             _ = RefreshPersistedActivityFeedAsync();
                             _ = RefreshSelectedInstanceContextAsync();
-                        }));
+                        },
+                        workerBridge,
+                        () => workerModeActive));
                     BackupsHost.Content = bkView;
                 }
                 return BackupsHost.Content as IModuleView;
+            case NavSection.History:
+                if (HistoryHost.Content is not HistoryView histView)
+                {
+                    histView = AttachModuleLifecycle(NavSection.History, new HistoryView(
+                        QueryUnifiedHistoryFromHostAsync,
+                        ExportUnifiedHistoryFromHostAsync,
+                        SaveHistoryExportToFile));
+                    HistoryHost.Content = histView;
+                }
+                return HistoryHost.Content as IModuleView;
             default:
                 return null;
         }
@@ -300,6 +322,7 @@ public partial class MainWindow : Window
         ExtensionsHost.Content = null;
         AutomationsHost.Content = null;
         BackupsHost.Content = null;
+        HistoryHost.Content = null;
     }
 
     private void BackFromServerDetail(object sender, RoutedEventArgs e)
@@ -436,6 +459,13 @@ public partial class MainWindow : Window
     private async void CheckUpdatesNowClick(object sender, RoutedEventArgs e) =>
         await CheckUpdatesNowAsync();
 
+    private void OpenMaintenanceCenterClick(object sender, RoutedEventArgs e)
+    {
+        NavigateToSection(NavSection.Automations);
+        if (AutomationsHost.Content is AutomationsView autoView)
+            autoView.SelectTab("AutoTabMaintenance");
+    }
+
     private void ToggleSidebar(object sender, RoutedEventArgs e)
     {
         userWantsSidebarCollapsed = !panel.IsSidebarCollapsed;
@@ -569,6 +599,8 @@ public partial class MainWindow : Window
         ContentHost.Margin = compactCentral ? new Thickness(12, 10, 12, 10) : new Thickness(18, 16, 18, 16);
 
         DashboardKpiGrid.Columns = centralWidth < 540 ? 1 : (centralWidth < 860 ? 2 : 4);
+        DashOpsKpiGrid.Columns = DashboardKpiGrid.Columns;
+        NotificationCenterOverlay.Width = Math.Min(440, Math.Max(280, centralWidth - 16));
         panel.DashboardColumns = centralWidth >= 1220 ? 4 : (centralWidth >= 820 ? 3 : (centralWidth >= 540 ? 2 : 1));
         DashSearchBox.Width = compactCentral ? 190 : 250;
 

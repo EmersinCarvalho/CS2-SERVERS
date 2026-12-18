@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.0"
+  #define MyAppVersion "2.2.0"
 #endif
 #ifndef AppNumericVersion
-  #define AppNumericVersion "2.0.0.0"
+  #define AppNumericVersion "2.2.0.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\CS2Servers-win-x64"
+  #define SourceDir "..\artifacts\CS2Servers-v2.2.0-win-x64"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\artifacts\releases\v2.0.0"
+  #define OutputDir "..\artifacts\releases\v2.2.0"
 #endif
 
 [Setup]
@@ -115,6 +115,15 @@ begin
     Result := True;
 end;
 
+function HasActiveWorkerLock(): Boolean;
+var
+  DataDir, LockPath: string;
+begin
+  DataDir := GetEffectiveDataDir();
+  LockPath := DataDir + '\worker.lock';
+  Result := FileExists(LockPath);
+end;
+
 function InitializeSetup(): Boolean;
 var
   ParamDir: string;
@@ -133,6 +142,14 @@ begin
   begin
     if not WizardSilent then
       MsgBox('Existe uma instalação ou atualização da base CS2 em curso neste momento. Conclua ou cancele essa operação antes de atualizar ou instalar.', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+
+  if HasActiveWorkerLock() then
+  begin
+    if not WizardSilent then
+      MsgBox('O Worker autónomo do CS2 Servers V2 encontra-se ativo. Pare primeiro o Worker nas Configurações -> Autonomia (preservando os seus servidores, se desejar) antes de atualizar os executáveis.', mbError, MB_OK);
     Result := False;
   end;
 end;
@@ -175,6 +192,14 @@ begin
     if not UninstallSilent then
       MsgBox('Existe uma operação da base CS2/SteamCMD em curso. Cancele ou conclua essa operação antes de desinstalar.', mbError, MB_OK);
     Result := False;
+    Exit;
+  end;
+
+  if HasActiveWorkerLock() then
+  begin
+    if not UninstallSilent then
+      MsgBox('O Worker autónomo do CS2 Servers V2 encontra-se ativo. Pare primeiro o Worker antes de desinstalar.', mbError, MB_OK);
+    Result := False;
   end;
 end;
 
@@ -182,8 +207,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: string;
 begin
-  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  if CurUninstallStep = usPostUninstall then
   begin
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CS2ServersV2_Worker_Autostart');
+    if not UninstallSilent then
+    begin
     DataDir := GetEffectiveDataDir();
     if DirExists(DataDir) and (not IsV1ProtectedPath(DataDir)) then
     begin
@@ -202,6 +230,7 @@ begin
           DelTree(DataDir, True, True, True);
         end;
       end;
+    end;
     end;
   end;
 end;

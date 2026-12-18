@@ -43,7 +43,7 @@
             <!-- Aviso transparente da arquitetura partilhada -->
             <Border Grid.Row="1" Style="{StaticResource InfoBannerBorder}" Margin="0,0,0,10">
                 <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}">
-                    Arquitetura de base partilhada: Metamod:Source, CounterStrikeSharp e plugins operam sobre a base CS2 partilhada V2 (alterações exigem todas as instâncias paradas e refletem-se em todas as instâncias dessa base). Para plugins isolados, utilize um diretório de base V2 dedicado.
+                    Arquitetura de base partilhada: Metamod:Source, CounterStrikeSharp e plugins operam sobre a base CS2 partilhada V2 (alterações exigem paragem controlada e refletem-se em todas as instâncias dessa base). Para plugins isolados, utilize um diretório de base V2 dedicado.
                 </TextBlock>
             </Border>
 
@@ -97,9 +97,9 @@
                                             </WrapPanel>
 
                                             <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <TextBlock Text="{Binding Status.DisplayName}" Style="{StaticResource SectionHeadingText}" Margin="0,0,10,0"/>
-                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                <WrapPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="{Binding Status.DisplayName}" Style="{StaticResource SectionHeadingText}" Margin="0,0,10,2"/>
+                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,6,2" VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding Status.ServerLoadLabel}" FontSize="11" FontWeight="SemiBold">
                                                             <TextBlock.Style>
                                                                 <Style TargetType="TextBlock">
@@ -107,6 +107,9 @@
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="ConfirmedLoaded">
                                                                             <Setter Property="Foreground" Value="{StaticResource StatusSuccess}"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="Loading">
+                                                                            <Setter Property="Foreground" Value="{StaticResource StatusWarning}"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding Status.ServerLoadState}" Value="FailedToLoad">
                                                                             <Setter Property="Foreground" Value="{StaticResource StatusError}"/>
@@ -119,10 +122,10 @@
                                                             </TextBlock.Style>
                                                         </TextBlock>
                                                     </Border>
-                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" VerticalAlignment="Center">
+                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,0,2" VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding CompatibilityLabel}" FontSize="11" Foreground="{Binding CompatibilityBrush}"/>
                                                     </Border>
-                                                </StackPanel>
+                                                </WrapPanel>
 
                                                 <TextBlock Text="{Binding DescriptionText}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,6"/>
 
@@ -143,28 +146,90 @@
                     </Grid>
                 </TabItem>
 
-                <!-- Aba 2: Plugins -->
+                <!-- Aba 2: Plugins (Resumo + Agendamento + Cards V2.2) -->
                 <TabItem Header="Plugins" AutomationProperties.AutomationId="ExtTabPlugins">
                     <Grid Margin="0,10,0,0">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Border Style="{StaticResource CompactCardBorder}" Margin="0,0,0,8">
+                        <!-- Faixa compacta de métricas, agendamento e atualizações em massa -->
+                        <Border Grid.Row="0" Style="{StaticResource CompactCardBorder}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryTotalText" Text="Total: 0" FontSize="11.5" Foreground="{StaticResource TextPrimary}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryTotal"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryUpToDateText" Text="Atualizados: 0" FontSize="11.5" Foreground="{StaticResource StatusSuccess}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryUpToDate"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryAvailableText" Text="Disponíveis: 0" FontSize="11.5" Foreground="{StaticResource StatusWarning}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryAvailable"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryAutoText" Text="Auto-update: 0" FontSize="11.5" Foreground="{StaticResource AccentPrimary}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryAuto"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryPendingText" Text="Pendentes: 0" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryPending"/>
+                                    </Border>
+                                    <Border Style="{StaticResource StatusPillBorder}" Padding="8,3" Margin="0,2,6,2">
+                                        <TextBlock x:Name="SummaryFailuresText" Text="Falhas/Quar.: 0" FontSize="11.5" Foreground="{StaticResource StatusError}"
+                                                   AutomationProperties.AutomationId="PluginsSummaryFailures"/>
+                                    </Border>
+                                </WrapPanel>
+
+                                <WrapPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Verificação periódica:" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="0,2,6,2"/>
+                                    <ComboBox x:Name="CheckIntervalCombo" Width="115" Padding="6,4" Margin="0,2,8,2"
+                                              SelectionChanged="CheckIntervalChanged"
+                                              AutomationProperties.AutomationId="PluginCheckIntervalCombo">
+                                        <ComboBoxItem Tag="15" Content="15 min"/>
+                                        <ComboBoxItem Tag="30" Content="30 min"/>
+                                        <ComboBoxItem Tag="60" Content="1 hora"/>
+                                        <ComboBoxItem Tag="180" Content="3 horas"/>
+                                        <ComboBoxItem Tag="360" Content="6 horas"/>
+                                        <ComboBoxItem Tag="720" Content="12 horas"/>
+                                        <ComboBoxItem Tag="1440" Content="24 horas"/>
+                                    </ComboBox>
+                                    <TextBlock x:Name="NextCheckText" Text="Próx.: —" Style="{StaticResource CaptionText}"
+                                               VerticalAlignment="Center" Margin="0,2,10,2" AutomationProperties.AutomationId="PluginNextCheckText"/>
+                                    <Button x:Name="BatchUpdateBtn" Content="Atualizar disponíveis" Click="BatchUpdatePluginsClick"
+                                            Padding="10,5" Margin="0,2,6,2" AutomationProperties.AutomationId="BatchUpdatePluginsBtn"/>
+                                    <Button x:Name="OpenQueueBtn" Content="Fila e histórico…" Click="OpenUpdateQueueClick"
+                                            Padding="10,5" Margin="0,2,0,2" AutomationProperties.AutomationId="OpenUpdateQueueBtn"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Barra de ações de importação/verificação -->
+                        <Border Grid.Row="1" Style="{StaticResource CompactCardBorder}" Margin="0,0,0,8">
                             <WrapPanel>
+                                <Button x:Name="ImportSmartBtn" Content="Importar inteligente…" Click="OpenSmartImportClick"
+                                        Style="{StaticResource PrimaryButton}" Padding="12,6" Margin="0,2,8,2"
+                                        ToolTip="Analisar URL GitHub, releases, asset ZIP ou arquivo local"
+                                        AutomationProperties.AutomationId="ImportPluginSmartBtn"/>
                                 <Button x:Name="ImportZipBtn" Content="Importar ZIP local" Click="ImportZipClick"
-                                        Style="{StaticResource PrimaryButton}" Padding="11,6" Margin="0,2,8,2"
+                                        Padding="11,6" Margin="0,2,8,2"
                                         AutomationProperties.AutomationId="ImportPluginZipBtn"/>
-                                <TextBox x:Name="GitHubRepoBox" Width="195" Padding="8,6" Margin="0,2,6,2"
-                                         controls:TextBoxAssist.Placeholder="autor/repositorio (GitHub)"
-                                         ToolTip="Repositório GitHub (ex: autor/repositorio)"
+                                <TextBox x:Name="GitHubRepoBox" Width="210" Padding="8,6" Margin="0,2,6,2"
+                                         controls:TextBoxAssist.Placeholder="URL GitHub, releases ou autor/repo…"
+                                         ToolTip="Aceita github.com/autor/repo(.git), /releases, /releases/tag/v, asset .zip ou autor/repo"
                                          AutomationProperties.Name="Repositório GitHub do plugin"
                                          AutomationProperties.AutomationId="PluginGitHubRepoBox"/>
-                                <Button x:Name="ImportGitHubBtn" Content="Importar GitHub" Click="ImportGitHubClick"
+                                <Button x:Name="ImportGitHubBtn" Content="Analisar / Importar" Click="ImportGitHubClick"
                                         Padding="11,6" Margin="0,2,8,2"
                                         AutomationProperties.AutomationId="ImportPluginGitHubBtn"/>
+                                <Button x:Name="CheckUpdatesAllBtn" Content="Verificar atualizações" Click="CheckAllPluginUpdatesClick"
+                                        Padding="11,6" Margin="0,2,8,2"
+                                        AutomationProperties.AutomationId="CheckAllPluginUpdatesBtn"/>
                                 <Button Content="Verificar via RCON" Click="CheckServerPluginsClick"
                                         Padding="11,6" Margin="0,2,8,2"
                                         AutomationProperties.AutomationId="CheckServerPluginsBtn"/>
@@ -174,26 +239,29 @@
                             </WrapPanel>
                         </Border>
 
-                        <WrapPanel Grid.Row="1" Margin="0,0,0,8">
-                            <TextBox x:Name="PluginSearchBox" Width="230" Margin="0,2,8,2" Padding="8,6"
-                                     controls:TextBoxAssist.Placeholder="Pesquisar nome, autor ou descrição…"
+                        <!-- Filtros -->
+                        <WrapPanel Grid.Row="2" Margin="0,0,0,8">
+                            <TextBox x:Name="PluginSearchBox" Width="240" Margin="0,2,8,2" Padding="8,6"
+                                     controls:TextBoxAssist.Placeholder="Pesquisar nome, autor, repo ou versão…"
                                      TextChanged="OnPluginFilterChanged"
-                                     ToolTip="Pesquisar plugins por nome, autor ou descrição"
+                                     ToolTip="Pesquisar plugins por nome, autor, repositório ou descrição"
                                      AutomationProperties.Name="Pesquisar plugins instalados"
                                      AutomationProperties.AutomationId="PluginSearchBox"/>
-                            <ComboBox x:Name="PluginFilterBox" Width="180" Margin="0,2,8,2"
+                            <ComboBox x:Name="PluginFilterBox" Width="205" Margin="0,2,8,2"
                                       SelectionChanged="OnPluginFilterChanged" SelectedIndex="0"
                                       AutomationProperties.AutomationId="PluginFilterBox">
                                 <ComboBoxItem Content="Todos os plugins"/>
                                 <ComboBoxItem Content="Ativos na base"/>
                                 <ComboBoxItem Content="Desativados na base"/>
-                                <ComboBoxItem Content="Dependência em falta"/>
+                                <ComboBoxItem Content="Atualização disponível"/>
+                                <ComboBoxItem Content="Dependência ausente"/>
+                                <ComboBoxItem Content="Falha / Incompatível"/>
                             </ComboBox>
                             <TextBlock x:Name="PluginCountText" VerticalAlignment="Center" Style="{StaticResource CaptionText}"
                                        AutomationProperties.AutomationId="PluginCountText"/>
                         </WrapPanel>
 
-                        <ListBox x:Name="PluginsList" Grid.Row="2" MinHeight="180"
+                        <ListBox x:Name="PluginsList" Grid.Row="3" MinHeight="220"
                                  Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                  ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -202,52 +270,119 @@
                                 <Style TargetType="ListBoxItem">
                                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                     <Setter Property="Padding" Value="0"/>
-                                    <Setter Property="Margin" Value="4"/>
+                                    <Setter Property="Margin" Value="6,5"/>
                                 </Style>
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-                                            BorderThickness="1" CornerRadius="8" Padding="12,9">
-                                        <DockPanel LastChildFill="True">
-                                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="240" Margin="10,0,0,0">
-                                                <Button Content="{Binding ToggleLabel}" Click="TogglePluginClick" Tag="{Binding}"
-                                                        Padding="9,5" Margin="2"/>
-                                                <Button Content="Configurar" Click="EditSinglePluginConfigClick" Tag="{Binding}"
-                                                        Padding="9,5" Margin="2"/>
-                                                <Button Content="Pasta" Click="OpenPluginFolderClick" Tag="{Binding}"
-                                                        Padding="9,5" Margin="2"/>
-                                                <Button Content="Remover" Click="RemovePluginClick" Tag="{Binding}"
-                                                        Style="{StaticResource DangerButton}" Padding="9,5" Margin="2"/>
-                                            </WrapPanel>
+                                            BorderThickness="1" CornerRadius="10" Padding="14,12">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
 
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                                    <TextBlock Text="{Binding Plugin.Name}" Style="{StaticResource CardTitleText}" Margin="0,0,8,0"/>
-                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="7,1" Margin="0,0,6,0" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Plugin.Version}" FontSize="11" Foreground="{StaticResource AccentPrimary}"/>
-                                                    </Border>
-                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="7,1" Margin="0,0,6,0" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Plugin.EnabledLabel}" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
-                                                    </Border>
-                                                    <Border Style="{StaticResource StatusPillBorder}" Padding="7,1" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Plugin.ServerStateLabel}" FontSize="11" Foreground="{StaticResource StatusWarning}"/>
-                                                    </Border>
+                                            <!-- Linha 0: Ícone + Identidade + Badges sem sobreposição -->
+                                            <DockPanel Grid.Row="0" LastChildFill="True">
+                                                <Border DockPanel.Dock="Left" Width="40" Height="40" CornerRadius="8"
+                                                        Background="#182638" BorderBrush="{StaticResource BorderDefault}"
+                                                        BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Top">
+                                                    <TextBlock Text="{Binding IconGlyph}" FontWeight="Bold" FontSize="13"
+                                                               Foreground="{StaticResource AccentPrimary}"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+
+                                                <StackPanel>
+                                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                                        <TextBlock Text="{Binding Plugin.Name}" Style="{StaticResource CardTitleText}"
+                                                                   FontSize="15" Margin="0,0,8,2" VerticalAlignment="Center"/>
+                                                        <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding InstalledVersionBadge}" FontSize="11.5" FontWeight="SemiBold"
+                                                                       Foreground="{StaticResource AccentPrimary}"/>
+                                                        </Border>
+                                                        <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Plugin.OperationalStateLabel}" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{Binding OperationalStateBrush}"/>
+                                                        </Border>
+                                                        <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Plugin.ServerStateLabel}" FontSize="11"
+                                                                       Foreground="{Binding ServerLoadBrush}"/>
+                                                        </Border>
+                                                        <Border Style="{StaticResource StatusPillBorder}" Padding="8,2" Margin="0,0,0,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding AutoUpdateBadgeText}" FontSize="11"
+                                                                       Foreground="{Binding AutoUpdateBrush}"/>
+                                                        </Border>
+                                                    </WrapPanel>
+
+                                                    <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap">
+                                                        <Run Text="Autor: "/><Run Text="{Binding Plugin.Author, Mode=OneWay}" Foreground="{StaticResource TextPrimary}"/>
+                                                        <Run Text=" · Framework: "/><Run Text="{Binding Plugin.Framework, Mode=OneWay}" Foreground="{StaticResource TextPrimary}"/>
+                                                        <Run Text="{Binding RepoSuffixText, Mode=OneWay}"/>
+                                                    </TextBlock>
                                                 </StackPanel>
+                                            </DockPanel>
 
-                                                <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,2">
-                                                    <Run Text="Framework: "/><Run Text="{Binding Plugin.Framework, Mode=OneWay}"/>
-                                                    <Run Text=" · Autor: "/><Run Text="{Binding Plugin.Author, Mode=OneWay}"/>
-                                                </TextBlock>
-                                                <TextBlock Text="{Binding Plugin.Description}" FontSize="12" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding WarningOrDetail}" FontSize="11.5" Foreground="{StaticResource StatusWarning}" TextWrapping="Wrap"/>
+                                            <!-- Linha 1: Descrição, metadados de versão/fila e detalhes -->
+                                            <StackPanel Grid.Row="1" Margin="52,8,0,10">
+                                                <TextBlock Text="{Binding Plugin.Description}" FontSize="12.5"
+                                                           Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+
+                                                <WrapPanel Margin="0,0,0,4">
+                                                    <TextBlock FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,14,2" TextWrapping="Wrap">
+                                                        <Run Text="Instalada: "/><Run Text="{Binding Plugin.DisplayVersion, Mode=OneWay}" Foreground="{StaticResource TextPrimary}" FontWeight="SemiBold"/>
+                                                    </TextBlock>
+                                                    <TextBlock FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,14,2" TextWrapping="Wrap">
+                                                        <Run Text="Disponível: "/><Run Text="{Binding LatestVersionText, Mode=OneWay}" Foreground="{Binding LatestVersionBrush}" FontWeight="SemiBold"/>
+                                                    </TextBlock>
+                                                    <TextBlock FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,14,2" TextWrapping="Wrap">
+                                                        <Run Text="Última verificação: "/><Run Text="{Binding LastCheckedText, Mode=OneWay}" Foreground="{StaticResource TextPrimary}"/>
+                                                    </TextBlock>
+                                                    <TextBlock FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,2" TextWrapping="Wrap">
+                                                        <Run Text="Dependências: "/><Run Text="{Binding DependenciesSummaryText, Mode=OneWay}" Foreground="{StaticResource TextPrimary}"/>
+                                                    </TextBlock>
+                                                </WrapPanel>
+
+                                                <TextBlock Text="{Binding WarningOrDetail}" FontSize="11.5"
+                                                           Foreground="{Binding DetailTextBrush}" TextWrapping="Wrap"/>
                                             </StackPanel>
-                                        </DockPanel>
+
+                                            <!-- Linha 2: Ações contextuais limpas + menu completo -->
+                                            <Border Grid.Row="2" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="52,9,0,0">
+                                                <DockPanel LastChildFill="False">
+                                                    <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                                        <Button Content="Atualizar agora" Click="UpdateSinglePluginClick" Tag="{Binding}"
+                                                                IsEnabled="{Binding CanUpdateNow}" Padding="10,5" Margin="0,2,6,2">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding Plugin.HasUpdateAvailable}" Value="True">
+                                                                            <Setter Property="Background" Value="#1B3B3A"/>
+                                                                            <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                                                            <Setter Property="Foreground" Value="{StaticResource AccentPrimary}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
+                                                        </Button>
+                                                        <Button Content="Configurar" Click="EditSinglePluginConfigClick" Tag="{Binding}"
+                                                                Padding="10,5" Margin="0,2,6,2"/>
+                                                        <Button Content="{Binding ToggleLabel}" Click="TogglePluginClick" Tag="{Binding}"
+                                                                Padding="10,5" Margin="0,2,6,2"/>
+                                                    </WrapPanel>
+
+                                                    <Button DockPanel.Dock="Right" Content="⋯ Mais opções" Click="OpenPluginMoreMenuClick" Tag="{Binding}"
+                                                            Padding="10,5" Margin="6,2,0,2"
+                                                            ToolTip="Atualização automática, fixar versão, cancelar pendente, histórico, pasta e remoção"/>
+                                                </DockPanel>
+                                            </Border>
+                                        </Grid>
                                     </Border>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                        <Border Grid.Row="2" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
+                        <Border Grid.Row="3" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
                             <Border.Style>
                                 <Style TargetType="Border" BasedOn="{StaticResource EmptyStateBorder}">
                                     <Setter Property="Visibility" Value="Collapsed"/>
@@ -305,7 +440,7 @@
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <TextBlock Text="Sem registos de frameworks ou plugins para o filtro atual." Style="{StaticResource CaptionText}" TextWrapping="Wrap" TextAlignment="Center"/>
+                            <TextBlock Text="Nenhuma operação registada no histórico para esta pesquisa." Style="{StaticResource CaptionText}" TextWrapping="Wrap" TextAlignment="Center"/>
                         </Border>
                     </Grid>
                 </TabItem>

@@ -1,0 +1,146 @@
+<UserControl x:Class="CS2Servers.Desktop.Views.NotificationCenterView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{StaticResource CardBorder}" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource AccentPrimary}"
+            BorderThickness="1" Padding="14">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Cabeçalho -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="MarkAllReadBtn" Content="Marcar todas como lidas" Click="OnMarkAllReadClick"
+                            Padding="10,5" Margin="0,0,8,0" AutomationProperties.AutomationId="NotifMarkAllReadBtn"/>
+                    <Button x:Name="CloseBtn" Content="Fechar" Click="OnCloseClick" Padding="10,5"
+                            AutomationProperties.AutomationId="NotifCloseBtn"/>
+                </WrapPanel>
+                <StackPanel Margin="0,0,12,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Central de notificações e alertas" Style="{StaticResource SectionHeadingText}"/>
+                        <Border Background="{StaticResource AccentPrimarySubtle}" BorderBrush="{StaticResource AccentPrimary}"
+                                BorderThickness="1" CornerRadius="10" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="SummaryBadgeText" Text="0 não lidas" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource AccentPrimary}" AutomationProperties.AutomationId="NotifSummaryBadge"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="Marcar como lida não resolve uma falha operacional ativa."
+                               Style="{StaticResource CaptionText}" Margin="0,2,0,0"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Filtros -->
+            <WrapPanel Grid.Row="1" Margin="0,0,0,10">
+                <TextBox x:Name="SearchBox" Width="190" Padding="8,5" Margin="0,0,8,6"
+                         TextChanged="OnFilterChanged" ToolTip="Pesquisar título, descrição ou correlação"
+                         AutomationProperties.AutomationId="NotifSearchBox"/>
+                <ComboBox x:Name="CategoryCombo" Width="140" Margin="0,0,8,6" SelectionChanged="OnFilterChanged"
+                          AutomationProperties.AutomationId="NotifCategoryCombo">
+                    <ComboBoxItem Content="Todas as categorias" Tag="All" IsSelected="True"/>
+                    <ComboBoxItem Content="Crítico" Tag="Critical"/>
+                    <ComboBoxItem Content="Erro" Tag="Error"/>
+                    <ComboBoxItem Content="Aviso" Tag="Warning"/>
+                    <ComboBoxItem Content="Sucesso" Tag="Success"/>
+                    <ComboBoxItem Content="Informação" Tag="Info"/>
+                </ComboBox>
+                <ComboBox x:Name="SourceCombo" Width="165" Margin="0,0,8,6" SelectionChanged="OnFilterChanged"
+                          AutomationProperties.AutomationId="NotifSourceCombo">
+                    <ComboBoxItem Content="Todas as origens" Tag="All" IsSelected="True"/>
+                    <ComboBoxItem Content="Worker" Tag="Worker"/>
+                    <ComboBoxItem Content="Servidores CS2" Tag="Cs2Server"/>
+                    <ComboBoxItem Content="Recuperação automática" Tag="AutoRecovery"/>
+                    <ComboBoxItem Content="Base CS2" Tag="Cs2Base"/>
+                    <ComboBoxItem Content="SteamCMD" Tag="SteamCmd"/>
+                    <ComboBoxItem Content="Frameworks" Tag="Frameworks"/>
+                    <ComboBoxItem Content="Plugins" Tag="Plugins"/>
+                    <ComboBoxItem Content="Workshop" Tag="Workshop"/>
+                    <ComboBoxItem Content="Backups" Tag="Backups"/>
+                    <ComboBoxItem Content="Manutenção" Tag="Maintenance"/>
+                    <ComboBoxItem Content="Updater" Tag="Updater"/>
+                    <ComboBoxItem Content="Segurança" Tag="Security"/>
+                </ComboBox>
+                <CheckBox x:Name="UnreadOnlyCheck" Content="Apenas não lidas" Foreground="{StaticResource TextPrimary}"
+                          VerticalAlignment="Center" Margin="4,0,10,6" Checked="OnFilterChanged" Unchecked="OnFilterChanged"
+                          AutomationProperties.AutomationId="NotifUnreadOnlyCheck"/>
+                <CheckBox x:Name="IncludeArchivedCheck" Content="Incluir arquivadas" Foreground="{StaticResource TextSecondary}"
+                          VerticalAlignment="Center" Margin="0,0,0,6" Checked="OnFilterChanged" Unchecked="OnFilterChanged"
+                          AutomationProperties.AutomationId="NotifIncludeArchivedCheck"/>
+            </WrapPanel>
+
+            <!-- Lista virtualizada -->
+            <Border Grid.Row="2" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6">
+                <Grid>
+                    <ListBox x:Name="NotificationsList" Background="Transparent" BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingStackPanel.IsVirtualizing="True"
+                             VirtualizingStackPanel.VirtualizationMode="Recycling"
+                             SelectionChanged="OnSelectionChanged"
+                             AutomationProperties.AutomationId="NotificationsList">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}"
+                                        BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="4,3">
+                                    <DockPanel LastChildFill="True">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                            <Button Content="Lida" Padding="7,3" Margin="0,0,4,0" Tag="{Binding Id}"
+                                                    Click="OnMarkItemReadClick" IsEnabled="{Binding CanMarkRead}"/>
+                                            <Button Content="Abrir" Padding="7,3" Margin="0,0,4,0" Tag="{Binding TargetModule}"
+                                                    Click="OnOpenModuleItemClick" Visibility="{Binding OpenModuleVisibility}"/>
+                                            <Button Content="Arquivar" Padding="7,3" Tag="{Binding Id}"
+                                                    Click="OnArchiveItemClick" IsEnabled="{Binding CanArchive}"/>
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <WrapPanel>
+                                                <Border CornerRadius="8" Padding="6,1" Margin="0,0,6,2"
+                                                        Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1">
+                                                    <TextBlock Text="{Binding CategoryLabel}" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{Binding CategoryBrush}"/>
+                                                </Border>
+                                                <Border CornerRadius="8" Padding="6,1" Margin="0,0,6,2"
+                                                        Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                                                        Visibility="{Binding ResolutionVisibility}">
+                                                    <TextBlock Text="{Binding ResolutionLabel}" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{Binding ResolutionBrush}"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5"
+                                                           Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding OccurrenceBadge}" FontSize="11" Foreground="{StaticResource AccentPrimary}"
+                                                           Margin="6,1,0,0" Visibility="{Binding OccurrenceVisibility}"/>
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
+                                                       TextWrapping="Wrap" Margin="0,3,0,2"/>
+                                            <TextBlock Text="{Binding MetadataLine}" FontSize="10.5" Foreground="{StaticResource TextTertiary}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <StackPanel x:Name="EmptyStatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
+                        <TextBlock Style="{StaticResource Icon}" Text="&#xEA8F;" FontSize="24"
+                                   Foreground="{StaticResource TextTertiary}" HorizontalAlignment="Center" Margin="0,0,0,6"/>
+                        <TextBlock Text="Sem notificações correspondentes aos filtros atuais."
+                                   Style="{StaticResource CaptionText}" TextAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Detalhe expansível -->
+            <Expander x:Name="DetailsExpander" Grid.Row="3" Header="Detalhes técnicos da notificação selecionada"
+                      Foreground="{StaticResource TextPrimary}" Margin="0,8,0,0" IsExpanded="False"
+                      AutomationProperties.AutomationId="NotifDetailsExpander">
+                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        CornerRadius="6" Padding="10" Margin="0,6,0,0">
+                    <TextBlock x:Name="DetailsText" Text="Selecione uma notificação acima para ver correlação, ocorrências e estado de resolução."
+                               FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                </Border>
+            </Expander>
+        </Grid>
+    </Border>
+</UserControl>

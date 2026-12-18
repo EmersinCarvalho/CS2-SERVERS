@@ -124,7 +124,7 @@ public static partial class ServerConfigGenerator
         return cfgPath;
     }
 
-    public static IReadOnlyList<string> BuildLaunchArguments(CatalogInstance instance, string rconPassword, InstanceMapRotation? rotation = null)
+    public static IReadOnlyList<string> BuildLaunchArguments(CatalogInstance instance, string? rconPassword = null, InstanceMapRotation? rotation = null)
     {
         var (gameType, gameMode, skirmishId) = instance.GameMode switch
         {
@@ -136,13 +136,13 @@ public static partial class ServerConfigGenerator
             _ => ("0", "0", "0")
         };
 
+        // Never pass +rcon_password on the cs2.exe CLI so it is not exposed in process listings or CounterStrikeSharp startup logs;
+        // CS2 loads rcon_password securely from +servercfgfile (servermaster-<id>.cfg).
         var args = new List<string>
         {
             "-dedicated",
             "-console",
             "-usercon",
-            "+rcon_password",
-            rconPassword,
             "-port",
             instance.Port.ToString(),
             "+game_type",

@@ -7,6 +7,26 @@ public enum FrameworkKind
     Cs2Fixes
 }
 
+public sealed record HttpCacheStats(
+    long RequestsSent,
+    long CacheHits304,
+    long RateLimitHits);
+
+public enum CssRuntimeVariant
+{
+    Unknown,
+    WithRuntime,
+    WithoutRuntime
+}
+
+public sealed record FrameworkSnapshotInfo(
+    FrameworkKind Kind,
+    string SnapshotDirectory,
+    string CsgoDirectory,
+    string AddonsDirectory,
+    IReadOnlyDictionary<string, string> FileHashesSha256,
+    DateTimeOffset CreatedAtUtc);
+
 public sealed record FrameworkReleaseInfo(
     FrameworkKind Kind,
     string Version,
@@ -14,7 +34,8 @@ public sealed record FrameworkReleaseInfo(
     string DownloadUrl,
     string? Sha256,
     int? PluginApiVersion,
-    string CompatibilityNote);
+    string CompatibilityNote,
+    CssRuntimeVariant RuntimeVariant = CssRuntimeVariant.Unknown);
 
 public sealed record FrameworkStatus(
     FrameworkKind Kind,
@@ -61,10 +82,139 @@ public enum PluginSourceKind
 public enum PluginServerLoadState
 {
     Unknown,
+    Loading,
     ConfirmedLoaded,
     ConfirmedNotLoaded,
     FailedToLoad
 }
+
+public enum PluginUpdatePolicy
+{
+    Manual,
+    Automatic,
+    Pinned
+}
+
+public enum PluginOperationalState
+{
+    Installed,
+    Loading,
+    Loaded,
+    Disabled,
+    UpToDate,
+    UpdateAvailable,
+    AwaitingMaintenance,
+    MissingDependency,
+    Incompatible,
+    LoadFailed,
+    Unknown
+}
+
+public enum PluginInputKind
+{
+    GitHubRepository,
+    GitHubReleaseTag,
+    GitHubAssetZip,
+    DirectAssetZip,
+    LocalZip,
+    Invalid
+}
+
+public enum PluginCompatibilityStatus
+{
+    Compatible,
+    IncompatibleWebApp,
+    IncompatibleSourceOnly,
+    IncompatibleNoAssets,
+    IncompatibleDangerousPackage,
+    IncompatibleNoCompiledPlugin,
+    Unknown
+}
+
+public sealed record PluginVersionHistoryEntry(
+    string ReleaseVersion,
+    string? InternalDllVersion,
+    string? AssetName,
+    string? PackageSha256,
+    PluginSourceKind SourceKind,
+    string SourceReference,
+    DateTimeOffset InstalledAtUtc,
+    string? BackupDirectory = null);
+
+public sealed record ParsedPluginSource(
+    PluginInputKind InputKind,
+    string RawInput,
+    string NormalizedSource,
+    string? GitHubRepository,
+    string? ReleaseTag,
+    string? AssetName,
+    string? DirectDownloadUrl,
+    string? LocalFilePath,
+    string? ErrorMessage)
+{
+    public bool IsValid => InputKind != PluginInputKind.Invalid && string.IsNullOrEmpty(ErrorMessage);
+}
+
+public sealed record GitHubReleaseAssetInfo(
+    string Name,
+    string DownloadUrl,
+    long SizeBytes,
+    string? Sha256Digest,
+    string ContentType);
+
+public sealed record GitHubReleaseSummary(
+    string TagName,
+    string NormalizedVersion,
+    string ReleaseName,
+    bool IsPrerelease,
+    bool IsDraft,
+    DateTimeOffset? PublishedAtUtc,
+    string HtmlUrl,
+    IReadOnlyList<GitHubReleaseAssetInfo> CompatibleZipAssets,
+    IReadOnlyList<GitHubReleaseAssetInfo> AllAssets)
+{
+    public GitHubReleaseAssetInfo? PreferredAsset => CompatibleZipAssets.FirstOrDefault();
+    public bool HasCompatibleAsset => PreferredAsset is not null;
+}
+
+public sealed record CompanionRepositorySuggestion(
+    string Repository,
+    string OfficialUrl,
+    string Reason);
+
+public sealed record PluginDependencyReport(
+    bool AllSatisfied,
+    bool MetamodInstalled,
+    bool GameInfoConfigured,
+    bool CounterStrikeSharpInstalled,
+    string? InstalledCssVersion,
+    string? RequiredCssApiVersion,
+    IReadOnlyList<string> MissingOrBrokenItems,
+    IReadOnlyList<string> RepairActions)
+{
+    public string SummaryText => AllSatisfied
+        ? "Dependências satisfeitas (Metamod:Source, gameinfo.gi e CounterStrikeSharp prontos)."
+        : "Dependências em falta: " + string.Join("; ", MissingOrBrokenItems);
+}
+
+public sealed record PluginInspectionResult(
+    ParsedPluginSource Source,
+    bool IsCompatible,
+    PluginCompatibilityStatus CompatibilityStatus,
+    string CompatibilityReason,
+    string? ProjectName,
+    string? Author,
+    string? Description,
+    string? OfficialRepositoryUrl,
+    string? PrimaryLanguage,
+    IReadOnlyList<string> Topics,
+    IReadOnlyList<GitHubReleaseSummary> AvailableReleases,
+    GitHubReleaseSummary? SelectedRelease,
+    GitHubReleaseAssetInfo? SelectedAsset,
+    CompanionRepositorySuggestion? CompanionSuggestion,
+    IReadOnlyList<string> Dependencies,
+    bool FromHttpCache,
+    string? CacheETag);
 
 public sealed record InstalledPluginInfo(
     string Id,
@@ -81,15 +231,101 @@ public sealed record InstalledPluginInfo(
     bool HasMissingDependency,
     string? CompatibilityWarning,
     PluginServerLoadState ServerLoadState,
-    string ServerLoadDetail)
+    string ServerLoadDetail,
+    string? GitHubRepository = null,
+    string? OfficialRepoUrl = null,
+    string? InstalledRelease = null,
+    string? InternalDllVersion = null,
+    string? LatestAvailableVersion = null,
+    string? AssetUsed = null,
+    string? PackageSha256 = null,
+    DateTimeOffset? InstalledAtUtc = null,
+    DateTimeOffset? UpdatedAtUtc = null,
+    DateTimeOffset? LastCheckedUtc = null,
+    PluginUpdatePolicy UpdatePolicy = PluginUpdatePolicy.Manual,
+    bool IncludePrereleases = false,
+    IReadOnlyList<PluginVersionHistoryEntry>? VersionHistory = null,
+    bool AwaitingMaintenance = false,
+    bool IsIncompatible = false,
+    string? PinnedVersion = null,
+    PluginUpdateQueueState? ActiveQueueState = null,
+    string? QueueStatusDetail = null,
+    bool IsQuarantined = false,
+    string? QuarantineReason = null)
 {
+    public string DisplayVersion
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(InstalledRelease))
+                return PluginSourceResolver.NormalizeDisplayVersion(InstalledRelease);
+            string normalized = PluginSourceResolver.NormalizeDisplayVersion(Version);
+            return string.IsNullOrWhiteSpace(normalized) ? Version : normalized;
+        }
+    }
+
+    public bool HasUpdateAvailable =>
+        !string.IsNullOrWhiteSpace(LatestAvailableVersion) &&
+        UpdatePolicy != PluginUpdatePolicy.Pinned &&
+        PluginSourceResolver.TryCompareVersionsSafely(LatestAvailableVersion, DisplayVersion, out int cmp) &&
+        cmp > 0;
+
+    public PluginOperationalState OperationalState
+    {
+        get
+        {
+            if (IsIncompatible) return PluginOperationalState.Incompatible;
+            if (!IsEnabled) return PluginOperationalState.Disabled;
+            if (AwaitingMaintenance || ActiveQueueState == PluginUpdateQueueState.AwaitingMaintenance)
+                return PluginOperationalState.AwaitingMaintenance;
+            if (HasMissingDependency) return PluginOperationalState.MissingDependency;
+            if (ServerLoadState == PluginServerLoadState.FailedToLoad || IsQuarantined) return PluginOperationalState.LoadFailed;
+            if (ServerLoadState == PluginServerLoadState.Loading) return PluginOperationalState.Loading;
+            if (HasUpdateAvailable) return PluginOperationalState.UpdateAvailable;
+            if (ServerLoadState == PluginServerLoadState.ConfirmedLoaded) return PluginOperationalState.Loaded;
+            if (!string.IsNullOrWhiteSpace(LatestAvailableVersion) && LastCheckedUtc.HasValue)
+                return PluginOperationalState.UpToDate;
+            if (string.Equals(Version, "Desconhecida", StringComparison.OrdinalIgnoreCase) &&
+                SourceKind == PluginSourceKind.SharedBase &&
+                ServerLoadState == PluginServerLoadState.Unknown)
+                return PluginOperationalState.Unknown;
+            return PluginOperationalState.Installed;
+        }
+    }
+
+    public string OperationalStateLabel => OperationalState switch
+    {
+        PluginOperationalState.Loading => "A carregar",
+        PluginOperationalState.Loaded => "Carregado",
+        PluginOperationalState.Disabled => "Desativado",
+        PluginOperationalState.UpToDate => "Atualizado",
+        PluginOperationalState.UpdateAvailable => "Atualização disponível",
+        PluginOperationalState.AwaitingMaintenance => "Aguardando manutenção",
+        PluginOperationalState.MissingDependency => "Dependência ausente",
+        PluginOperationalState.Incompatible => "Incompatível",
+        PluginOperationalState.LoadFailed => "Falha de carregamento",
+        PluginOperationalState.Unknown => "Estado desconhecido",
+        _ => "Instalado"
+    };
+
+    public string UpdatePolicyLabel => UpdatePolicy switch
+    {
+        PluginUpdatePolicy.Automatic => "Atualização automática: Ativa",
+        PluginUpdatePolicy.Pinned => string.IsNullOrWhiteSpace(PinnedVersion)
+            ? "Versão fixa (auto-update desligado)"
+            : $"Versão fixa (v{PinnedVersion})",
+        _ => "Atualização automática: Manual"
+    };
+
     public string EnabledLabel => IsEnabled ? "Ativo na base" : "Desativado na base";
+
     public string ServerStateLabel => ServerLoadState switch
     {
+        PluginServerLoadState.Loading => "A carregar no servidor",
         PluginServerLoadState.ConfirmedLoaded => "Carregado no servidor",
         PluginServerLoadState.ConfirmedNotLoaded => "Não carregado no servidor",
-        PluginServerLoadState.FailedToLoad => "Falha ao carregar",
-        _ => "Estado no servidor desconhecido"
+        PluginServerLoadState.FailedToLoad => "Falha de carregamento",
+        _ => "Estado desconhecido"
     };
 }
 

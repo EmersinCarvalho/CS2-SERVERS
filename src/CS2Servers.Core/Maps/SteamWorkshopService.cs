@@ -1,9 +1,14 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Operations;
 
 namespace CS2Servers.Core.Maps;
+
+public sealed record WorkshopBatchQueryResult(
+    IReadOnlyDictionary<string, WorkshopItemMetadata> Found,
+    IReadOnlySet<string> UnavailableIds);
 
 public sealed partial class SteamWorkshopService
 {
@@ -20,12 +25,15 @@ public sealed partial class SteamWorkshopService
     private readonly IProcessRunner runner;
     private readonly ConcurrentDictionary<string, byte> activeDownloads = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim libraryGate = new(1, 1);
+    private long requestsSent;
 
     public SteamWorkshopService(HttpClient? httpClient = null, IProcessRunner? processRunner = null)
     {
         http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
         runner = processRunner ?? new ProcessRunner();
     }
+
+    public HttpCacheStats GetHttpStats() => new(Interlocked.Read(ref requestsSent), 0, 0);
 
     public IReadOnlySet<string> GetActiveDownloadsSnapshot() =>
         new HashSet<string>(activeDownloads.Keys, StringComparer.Ordinal);
@@ -245,67 +253,101 @@ public sealed partial class SteamWorkshopService
         }
     }
 
-    private async Task<List<WorkshopItemMetadata>> FetchPublishedFileDetailsAsync(IReadOnlyList<string> ids, CancellationToken token)
+    public async Task<WorkshopBatchQueryResult> FetchPublishedFileQueryAsync(IReadOnlyList<string> ids, CancellationToken token = default)
     {
-        if (ids.Count == 0) return [];
-        var fields = new List<KeyValuePair<string, string>> { new("itemcount", ids.Count.ToString()) };
-        for (int i = 0; i < ids.Count; i++)
-            fields.Add(new($"publishedfileids[{i}]", ids[i]));
+        var found = new Dictionary<string, WorkshopItemMetadata>(StringComparer.Ordinal);
+        var unavailable = new HashSet<string>(StringComparer.Ordinal);
+        if (ids.Count == 0)
+            return new WorkshopBatchQueryResult(found, unavailable);
 
-        using var content = new FormUrlEncodedContent(fields);
-        using var response = await http.PostAsync(PublishedFileDetailsUrl, content, token);
-        response.EnsureSuccessStatusCode();
-
-        string json = await response.Content.ReadAsStringAsync(token);
-        using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("response", out var resp) ||
-            !resp.TryGetProperty("publishedfiledetails", out var details) ||
-            details.ValueKind != JsonValueKind.Array)
+        foreach (var chunk in ids.Where(IsValidWorkshopId).Distinct(StringComparer.Ordinal).Chunk(50))
         {
-            return [];
-        }
+            var fields = new List<KeyValuePair<string, string>> { new("itemcount", chunk.Length.ToString()) };
+            for (int i = 0; i < chunk.Length; i++)
+                fields.Add(new($"publishedfileids[{i}]", chunk[i]));
 
-        var result = new List<WorkshopItemMetadata>();
-        foreach (var el in details.EnumerateArray())
-        {
-            if (el.TryGetProperty("result", out var resCode) && resCode.TryGetInt32(out int rc) && rc != 1)
-                continue;
-
-            string wid = el.TryGetProperty("publishedfileid", out var idEl) ? (idEl.GetString() ?? "") : "";
-            if (!IsValidWorkshopId(wid)) continue;
-
-            string title = el.TryGetProperty("title", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString())
-                ? tEl.GetString()!.Trim() : $"Workshop {wid}";
-            string author = el.TryGetProperty("creator", out var cEl) && !string.IsNullOrWhiteSpace(cEl.GetString())
-                ? cEl.GetString()!.Trim() : "Desconhecido";
-            string? thumb = el.TryGetProperty("preview_url", out var pEl) && Uri.TryCreate(pEl.GetString(), UriKind.Absolute, out var thumbUri) &&
-                (thumbUri.Scheme == Uri.UriSchemeHttps || thumbUri.Scheme == Uri.UriSchemeHttp)
-                ? thumbUri.ToString() : null;
-
-            long size = 0;
-            if (el.TryGetProperty("file_size", out var sEl))
+            using var content = new FormUrlEncodedContent(fields);
+            Interlocked.Increment(ref requestsSent);
+            HttpResponseMessage response;
+            try
             {
-                if (sEl.ValueKind == JsonValueKind.Number) sEl.TryGetInt64(out size);
-                else if (sEl.ValueKind == JsonValueKind.String) long.TryParse(sEl.GetString(), out size);
+                response = await http.PostAsync(PublishedFileDetailsUrl, content, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw new HttpRequestException("Tempo limite excedido ao consultar Steam Workshop API.");
             }
 
-            DateTimeOffset? updated = null;
-            if (el.TryGetProperty("time_updated", out var uEl) && uEl.TryGetInt64(out long unix) && unix > 0)
-                updated = DateTimeOffset.FromUnixTimeSeconds(unix);
+            using (response)
+            {
+                response.EnsureSuccessStatusCode();
+                string json = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("response", out var resp) ||
+                    !resp.TryGetProperty("publishedfiledetails", out var details) ||
+                    details.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
 
-            int appId = 0;
-            if (el.TryGetProperty("consumer_app_id", out var appEl))
-                appEl.TryGetInt32(out appId);
+                var seenInResp = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var el in details.EnumerateArray())
+                {
+                    string wid = el.TryGetProperty("publishedfileid", out var idEl) ? (idEl.GetString() ?? "") : "";
+                    if (!IsValidWorkshopId(wid)) continue;
+                    seenInResp.Add(wid);
 
-            bool isCollection = el.TryGetProperty("file_type", out var ftEl) && ftEl.TryGetInt32(out int ft) && ft == 2;
+                    if (el.TryGetProperty("result", out var resCode) && resCode.TryGetInt32(out int rc) && rc != 1)
+                    {
+                        unavailable.Add(wid);
+                        continue;
+                    }
 
-            result.Add(new WorkshopItemMetadata(wid, title, author, thumb, size, updated, isCollection, [], appId));
+                    string title = el.TryGetProperty("title", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString())
+                        ? tEl.GetString()!.Trim() : $"Workshop {wid}";
+                    string author = el.TryGetProperty("creator", out var cEl) && !string.IsNullOrWhiteSpace(cEl.GetString())
+                        ? cEl.GetString()!.Trim() : "Desconhecido";
+                    string? thumb = el.TryGetProperty("preview_url", out var pEl) && Uri.TryCreate(pEl.GetString(), UriKind.Absolute, out var thumbUri) &&
+                        (thumbUri.Scheme == Uri.UriSchemeHttps || thumbUri.Scheme == Uri.UriSchemeHttp)
+                        ? thumbUri.ToString() : null;
+
+                    long size = 0;
+                    if (el.TryGetProperty("file_size", out var sEl))
+                    {
+                        if (sEl.ValueKind == JsonValueKind.Number) sEl.TryGetInt64(out size);
+                        else if (sEl.ValueKind == JsonValueKind.String) long.TryParse(sEl.GetString(), out size);
+                    }
+
+                    DateTimeOffset? updated = null;
+                    if (el.TryGetProperty("time_updated", out var uEl) && uEl.TryGetInt64(out long unix) && unix > 0)
+                        updated = DateTimeOffset.FromUnixTimeSeconds(unix);
+
+                    int appId = 0;
+                    if (el.TryGetProperty("consumer_app_id", out var appEl))
+                        appEl.TryGetInt32(out appId);
+
+                    bool isCollection = el.TryGetProperty("file_type", out var ftEl) && ftEl.TryGetInt32(out int ft) && ft == 2;
+                    found[wid] = new WorkshopItemMetadata(wid, title, author, thumb, size, updated, isCollection, [], appId);
+                }
+
+                foreach (string queriedId in chunk)
+                {
+                    if (!seenInResp.Contains(queriedId))
+                        unavailable.Add(queriedId);
+                }
+            }
         }
 
-        return result;
+        return new WorkshopBatchQueryResult(found, unavailable);
     }
 
-    private async Task<IReadOnlyList<string>> FetchCollectionChildrenAsync(string collectionId, CancellationToken token)
+    private async Task<List<WorkshopItemMetadata>> FetchPublishedFileDetailsAsync(IReadOnlyList<string> ids, CancellationToken token)
+    {
+        var query = await FetchPublishedFileQueryAsync(ids, token).ConfigureAwait(false);
+        return query.Found.Values.ToList();
+    }
+
+    public async Task<IReadOnlyList<string>> FetchCollectionChildrenAsync(string collectionId, CancellationToken token = default)
     {
         var fields = new List<KeyValuePair<string, string>>
         {
@@ -314,34 +356,47 @@ public sealed partial class SteamWorkshopService
         };
 
         using var content = new FormUrlEncodedContent(fields);
-        using var response = await http.PostAsync(CollectionDetailsUrl, content, token);
-        if (!response.IsSuccessStatusCode) return [];
-
-        string json = await response.Content.ReadAsStringAsync(token);
-        using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("response", out var resp) ||
-            !resp.TryGetProperty("collectiondetails", out var cols) ||
-            cols.ValueKind != JsonValueKind.Array)
+        Interlocked.Increment(ref requestsSent);
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.PostAsync(CollectionDetailsUrl, content, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             return [];
         }
 
-        var children = new List<string>();
-        foreach (var col in cols.EnumerateArray())
+        using (response)
         {
-            if (col.TryGetProperty("result", out var resCode) && resCode.TryGetInt32(out int rc) && rc != 1)
-                continue;
-            if (!col.TryGetProperty("children", out var chArr) || chArr.ValueKind != JsonValueKind.Array)
-                continue;
+            if (!response.IsSuccessStatusCode) return [];
 
-            foreach (var child in chArr.EnumerateArray())
+            string json = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("response", out var resp) ||
+                !resp.TryGetProperty("collectiondetails", out var cols) ||
+                cols.ValueKind != JsonValueKind.Array)
             {
-                string? cid = child.TryGetProperty("publishedfileid", out var cidEl) ? cidEl.GetString() : null;
-                if (IsValidWorkshopId(cid) && !children.Contains(cid!, StringComparer.Ordinal))
-                    children.Add(cid!);
+                return [];
             }
-        }
 
-        return children;
+            var children = new List<string>();
+            foreach (var col in cols.EnumerateArray())
+            {
+                if (col.TryGetProperty("result", out var resCode) && resCode.TryGetInt32(out int rc) && rc != 1)
+                    continue;
+                if (!col.TryGetProperty("children", out var chArr) || chArr.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (var child in chArr.EnumerateArray())
+                {
+                    string? cid = child.TryGetProperty("publishedfileid", out var cidEl) ? cidEl.GetString() : null;
+                    if (IsValidWorkshopId(cid) && !children.Contains(cid!, StringComparer.Ordinal))
+                        children.Add(cid!);
+                }
+            }
+
+            return children;
+        }
     }
 }

@@ -133,9 +133,8 @@
                 </Border>
             </UniformGrid>
 
-            <Border Style="{StaticResource CardBorder}">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                 <StackPanel>
-                    <TextBlock Text="Progresso e consola SteamCMD" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,8"/>
                     <DockPanel Margin="0,0,0,8" LastChildFill="True">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button Content="Copiar" Click="CopyConsoleClick" Padding="10,4" Margin="0,0,6,0"

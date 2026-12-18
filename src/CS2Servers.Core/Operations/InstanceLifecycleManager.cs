@@ -30,6 +30,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         public FileStream? RuntimeLease;
         public CancellationTokenSource? StartCts;
         public CancellationTokenSource? ReadinessCts;
+        public CancellationTokenSource? ReconciledMonitorCts;
         public TaskCompletionSource? ExitTcs;
         public Task? StopTask;
         public int RequestedSlots;
@@ -53,7 +54,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     private readonly IRconClient rconClient;
     private readonly TimeSpan readinessTimeout;
     private readonly TimeSpan stopGracePeriod;
+    private readonly TimeSpan reconciledPollInterval;
     private readonly Func<string, Task<InstanceMapRotation?>>? resolveRotation;
+    private Func<string, bool>? isStartBlockedByMaintenance;
     private readonly ConcurrentDictionary<string, ManagedRuntime> runtimes = new(StringComparer.Ordinal);
     private bool disposed;
 
@@ -68,7 +71,8 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         TimeSpan? readinessTimeout = null,
         TimeSpan? stopGracePeriod = null,
         Func<string, Task<InstanceMapRotation?>>? resolveRotation = null,
-        IRconClient? rconClient = null)
+        IRconClient? rconClient = null,
+        TimeSpan? reconciledPollInterval = null)
     {
         this.resolveInstallation = resolveInstallation;
         this.launcher = launcher ?? new SystemManagedProcessLauncher();
@@ -77,8 +81,11 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         this.rconClient = rconClient ?? new SystemRconClient();
         this.readinessTimeout = readinessTimeout ?? TimeSpan.FromSeconds(90);
         this.stopGracePeriod = stopGracePeriod ?? TimeSpan.FromSeconds(5);
+        this.reconciledPollInterval = reconciledPollInterval ?? TimeSpan.FromSeconds(1);
         this.resolveRotation = resolveRotation;
     }
+
+    public void SetMaintenanceStartGuard(Func<string, bool>? guard) => isStartBlockedByMaintenance = guard;
 
     public InstanceRuntimeSnapshot GetSnapshot(string instanceId) =>
         runtimes.TryGetValue(instanceId, out var runtime) ? ReadSnapshot(runtime) : InstanceRuntimeSnapshot.Initial(instanceId);
@@ -215,10 +222,14 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
 
                 if (proc is not null && sameStart && sameExe && confirmedPids.Add(proc.ProcessId))
                 {
+                    var monitorCts = new CancellationTokenSource();
                     lock (runtime.Sync)
                     {
                         runtime.ConfiguredPort = record.Port;
                         runtime.ConfirmedProcessStartTimeUtc = record.ProcessStartTimeUtc;
+                        runtime.ReconciledMonitorCts?.Cancel();
+                        runtime.ReconciledMonitorCts?.Dispose();
+                        runtime.ReconciledMonitorCts = monitorCts;
                         if (runtime.RuntimeLease is null)
                         {
                             try { runtime.RuntimeLease = installation.AcquireRuntime(); }
@@ -242,6 +253,15 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                         null);
                     Publish(runtime, confirmed);
                     results[instanceId] = confirmed;
+                    _ = MonitorReconciledProcessExitAsync(
+                        runtime,
+                        instanceId,
+                        confirmed.Generation,
+                        proc.ProcessId,
+                        record.ProcessStartTimeUtc,
+                        installation.Root,
+                        expectedExe,
+                        monitorCts.Token);
                     continue;
                 }
 
@@ -343,6 +363,10 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
 
         lock (runtime.Sync)
         {
+            if (isStartBlockedByMaintenance?.Invoke(id) == true)
+            {
+                throw new InvalidOperationException("A base CS2 encontra-se em manutenção coordenada ativa; arranque adiado até concluir.");
+            }
             if (runtime.Snapshot.State is InstanceLifecycleState.StartRequested
                 or InstanceLifecycleState.ProcessCreated
                 or InstanceLifecycleState.Ready
@@ -364,6 +388,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             runtime.ConfiguredPort = profile.Instance.Port;
             runtime.StartCts?.Dispose();
             startCts = runtime.StartCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            runtime.ReconciledMonitorCts?.Cancel();
+            runtime.ReconciledMonitorCts?.Dispose();
+            runtime.ReconciledMonitorCts = null;
 
             runtime.Snapshot = new InstanceRuntimeSnapshot(
                 id,
@@ -552,6 +579,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             else
             {
                 runtime.Stopping = true;
+                runtime.ReconciledMonitorCts?.Cancel();
+                runtime.ReconciledMonitorCts?.Dispose();
+                runtime.ReconciledMonitorCts = null;
                 activeProcess = runtime.Process;
                 exitTcs = runtime.ExitTcs;
                 startCts = runtime.StartCts;
@@ -696,6 +726,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             {
                 rt.StartCts?.Cancel();
                 rt.ReadinessCts?.Cancel();
+                rt.ReconciledMonitorCts?.Cancel();
+                rt.ReconciledMonitorCts?.Dispose();
+                rt.ReconciledMonitorCts = null;
                 proc = rt.Process;
                 lease = rt.RuntimeLease;
                 rt.Process = null;
@@ -987,6 +1020,75 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         }
         lease?.Dispose();
         TryDeleteFile(GetRunRecordPath(installation.Root, instanceId));
+    }
+
+    private async Task MonitorReconciledProcessExitAsync(
+        ManagedRuntime runtime,
+        string instanceId,
+        long expectedGeneration,
+        int pid,
+        DateTimeOffset expectedStartTimeUtc,
+        string installationRoot,
+        string expectedExe,
+        CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(reconciledPollInterval);
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                if (disposed) return;
+
+                var info = processInspector.TryGetProcess(pid);
+                bool stillAlive = info is not null
+                    && info.ExecutablePath is not null
+                    && string.Equals(Path.GetFullPath(info.ExecutablePath), expectedExe, StringComparison.OrdinalIgnoreCase)
+                    && Math.Abs((info.StartTimeUtc - expectedStartTimeUtc).TotalSeconds) <= 2.0;
+
+                if (stillAlive) continue;
+
+                FileStream? lease = null;
+                InstanceRuntimeSnapshot? failedSnap = null;
+                lock (runtime.Sync)
+                {
+                    if (disposed || runtime.Stopping || runtime.Generation != expectedGeneration || runtime.Process is not null)
+                        return;
+
+                    lease = runtime.RuntimeLease;
+                    runtime.RuntimeLease = null;
+                    runtime.ConfirmedProcessStartTimeUtc = null;
+                    runtime.ReconciledMonitorCts = null;
+
+                    string msg = $"Processo reconciliado (PID {pid}) encerrou inesperadamente.";
+                    failedSnap = new InstanceRuntimeSnapshot(
+                        instanceId,
+                        InstanceLifecycleState.Failed,
+                        "Falha",
+                        msg,
+                        runtime.Snapshot.RunId,
+                        expectedGeneration,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false,
+                        false,
+                        msg);
+                    runtime.Snapshot = failedSnap;
+                }
+
+                lease?.Dispose();
+                TryDeleteFile(GetRunRecordPath(installationRoot, instanceId));
+                SnapshotChanged?.Invoke(failedSnap);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async Task TrySendRconQuitAsync(string instanceId, int port, int? expectedProcessId)

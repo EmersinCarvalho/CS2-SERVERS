@@ -45,6 +45,9 @@ public sealed class Installation
     private readonly IProcessRunner runner;
     private readonly Func<string, long> freeSpaceProvider;
 
+    internal IProcessRunner Runner => runner;
+    internal Func<string, long> FreeSpaceProvider => freeSpaceProvider;
+
     public Installation(string root, IProcessRunner? runner = null, Func<string, long>? freeSpaceProvider = null)
     {
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) || root.StartsWith(@"\"))
@@ -145,7 +148,7 @@ public sealed class Installation
             freeBytes, requiredBytes, opStatus, verified);
     }
 
-    private bool IsMaintenanceLocked()
+    public bool IsMaintenanceLocked()
     {
         if (!File.Exists(MaintenanceLockPath)) return false;
         try
@@ -214,10 +217,13 @@ public sealed class Installation
         File.Move(OperationPath + ".tmp", OperationPath, true);
     }
 
-    public async Task<InstallResult> InstallAsync(IProgress<string>? progress, CancellationToken token)
+    public Task<InstallResult> InstallAsync(IProgress<string>? progress, CancellationToken token) =>
+        InstallAsync(progress, token, acquireMaintenanceLock: true);
+
+    public async Task<InstallResult> InstallAsync(IProgress<string>? progress, CancellationToken token, bool acquireMaintenanceLock)
     {
         PrepareRoot();
-        await using var gate = AcquireMaintenance();
+        await using var gate = acquireMaintenanceLock ? AcquireMaintenance() : null;
         var started = DateTimeOffset.UtcNow;
         await StateAsync("Em curso. Se o gestor tiver sido fechado, a base deve ser verificada novamente.");
         string status = "Falha", message = "A base necessita de verificação.";
@@ -299,6 +305,73 @@ public sealed class Installation
 
         var result = new InstallResult(started, DateTimeOffset.UtcNow, status, message);
         await StateAsync(status + " — " + message);
+        var history = (await HistoryAsync()).TakeLast(99).Append(result).ToArray();
+        await File.WriteAllTextAsync(HistoryPath + ".tmp", JsonSerializer.Serialize(history));
+        File.Move(HistoryPath + ".tmp", HistoryPath, true);
+        progress?.Report(status + " — " + message);
+        return result;
+    }
+
+    public async Task<InstallResult> SelfUpdateSteamCmdAsync(
+        IProgress<string>? progress = null,
+        CancellationToken token = default,
+        bool acquireMaintenanceLock = true)
+    {
+        PrepareRoot();
+        await using var gate = acquireMaintenanceLock ? AcquireMaintenance() : null;
+        var started = DateTimeOffset.UtcNow;
+        string status = "Falha", message = "Falha ao verificar ou atualizar o SteamCMD.";
+        try
+        {
+            ArchiveSecurity.EnsureNoReparsePoints(SteamDirectory);
+            Directory.CreateDirectory(SteamDirectory);
+            string steam = Path.Combine(SteamDirectory, "steamcmd.exe");
+            if (!File.Exists(steam) || new FileInfo(steam).Length == 0)
+            {
+                progress?.Report("A transferir SteamCMD oficial da Valve…");
+                byte[] zip = await SharedDownloadHttp.GetByteArrayAsync("https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip", token);
+                using var ms = new MemoryStream(zip);
+                ArchiveSecurity.ExtractZipSafely(ms, SteamDirectory, maxExtractedBytes: 64L * 1024 * 1024, maxEntries: 64, token: token);
+            }
+
+            if (!File.Exists(steam) || new FileInfo(steam).Length == 0)
+                throw new IOException("Executável steamcmd.exe ausente após preparação.");
+
+            progress?.Report("A verificar auto-atualização oficial do SteamCMD…");
+            int code = await runner.RunAsync(
+                steam,
+                SteamDirectory,
+                ["+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1", "+quit"],
+                line =>
+                {
+                    if (!string.IsNullOrWhiteSpace(line) &&
+                        (line.Contains("Updating", StringComparison.OrdinalIgnoreCase) ||
+                         line.Contains("Checking", StringComparison.OrdinalIgnoreCase) ||
+                         line.Contains("Verifying", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        progress?.Report($"SteamCMD: {line.Trim()}");
+                    }
+                },
+                token);
+
+            if (code != 0 || !File.Exists(steam) || new FileInfo(steam).Length == 0)
+                throw new IOException($"SteamCMD terminou com código {code} durante a auto-atualização.");
+
+            status = "Concluída";
+            message = "SteamCMD verificado e atualizado pela fonte oficial da Valve.";
+        }
+        catch (OperationCanceledException)
+        {
+            status = "Cancelada";
+            message = "Atualização do SteamCMD cancelada.";
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            message = ex is IOException ? ex.Message : $"Falha na atualização do SteamCMD ({ex.Message}).";
+        }
+
+        var result = new InstallResult(started, DateTimeOffset.UtcNow, status, message);
         var history = (await HistoryAsync()).TakeLast(99).Append(result).ToArray();
         await File.WriteAllTextAsync(HistoryPath + ".tmp", JsonSerializer.Serialize(history));
         File.Move(HistoryPath + ".tmp", HistoryPath, true);

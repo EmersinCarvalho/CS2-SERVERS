@@ -12,7 +12,8 @@ public enum NavSection
     MapsWorkshop = 5,
     Extensions = 6,
     Automations = 7,
-    Backups = 8
+    Backups = 8,
+    History = 9
 }
 
 public enum DashboardViewMode

@@ -82,8 +82,8 @@ public sealed class CreateBackupDialog : Window
         if (owner is not null) Owner = owner;
         Title = "Assistente — Criar backup";
         Width = 560;
-        MaxHeight = 620;
-        SizeToContent = SizeToContent.Height;
+        Height = 600;
+        MaxHeight = 640;
         WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         Background = Res(this, "BgPrimary", FallbackBg);
         Foreground = Res(this, "TextPrimary", FallbackText);
@@ -143,7 +143,7 @@ public sealed class CreateBackupDialog : Window
         buttons.Children.Add(cancelBtn);
         buttons.Children.Add(okBtn);
 
-        var form = new StackPanel { Margin = new Thickness(18) };
+        var form = new StackPanel();
         form.Children.Add(new TextBlock
         {
             Text = "Nota: os ficheiros oficiais do CS2 (~70 GiB recuperáveis pelo SteamCMD) são excluídos por padrão.",
@@ -163,9 +163,13 @@ public sealed class CreateBackupDialog : Window
             passPanel,
             new TextBlock { Text = "Diretório de destino:" }, destRow,
             protectedCheck));
-        form.Children.Add(buttons);
 
-        Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var root = new DockPanel { Margin = new Thickness(18) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        buttons.Margin = new Thickness(0, 12, 0, 0);
+        root.Children.Add(buttons);
+        root.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = root;
 
         modeCombo.SelectionChanged += (_, _) => UpdateState();
         portabilityCombo.SelectionChanged += (_, _) => UpdateState();

@@ -143,7 +143,9 @@ public sealed class InstanceLifecycleManagerTests : IDisposable
         Assert.Contains("27201", args);
         Assert.Contains("+game_type", args);
         Assert.Contains("+game_mode", args);
-        string masked = ServerConfigGenerator.MaskSensitiveArguments(args);
+        Assert.DoesNotContain("+rcon_password", args);
+        Assert.DoesNotContain(rcon, args);
+        string masked = ServerConfigGenerator.MaskSensitiveArguments(["-dedicated", "+rcon_password", rcon, "-port", "27201"]);
         Assert.DoesNotContain(rcon, masked);
         Assert.Contains("+rcon_password [oculto]", masked);
     }

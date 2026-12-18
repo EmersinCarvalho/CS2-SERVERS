@@ -33,10 +33,10 @@ public sealed class AboutWindow : Window
     {
         Title = $"Sobre — {AppMetadata.ProductName}";
         Width = 580;
-        Height = 470;
+        Height = 520;
         MinWidth = 460;
         MinHeight = 360;
-        MaxHeight = 580;
+        MaxHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Res("BgPrimary", FallbackBg);
         Foreground = Res("TextPrimary", FallbackText);
