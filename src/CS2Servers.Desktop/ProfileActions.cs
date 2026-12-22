@@ -545,6 +545,8 @@ public partial class MainWindow
                     string ram = $"{metrics.PrivateMemoryMb:F1} MiB";
                     string ui = $"{sw.Elapsed.TotalMilliseconds:F1} ms";
                     panel.ManagerCpuText = cpu;
+                    panel.ShellCpuPercent = metrics.CpuPercent;
+                    panel.HasLocalMetrics = true;
                     panel.ManagerRamText = ram;
                     panel.ManagerUiLatencyText = ui;
                     panel.SystemHealthSummaryText = panel.AttentionServersCount > 0
@@ -2457,6 +2459,31 @@ public partial class MainWindow
                 return await workerBridge.TestExternalAlertChannelAsync(windowLifetimeCts.Token);
             return new GenericActionResponse(false, "Worker offline.");
         };
+        SettingsGovernanceControl.ToggleAutomationPauseRequested += async (paused, reason) =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                var saved = await workerBridge.SetAutomationPauseAsync(paused, reason, windowLifetimeCts.Token);
+                panel.LatestGovernanceSettings = saved;
+                await RefreshGovernanceAndNotificationsAsync();
+            }
+            else
+            {
+                MessageBox.Show(this, "Ligue o Worker para pausar ou retomar automações.", "Worker offline", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        };
+        SettingsGovernanceControl.ConfirmPendingMaintenanceRequested += async () =>
+        {
+            if (workerModeActive && workerBridge is not null && panel.IsWorkerConnected)
+            {
+                await workerBridge.ConfirmPendingMaintenanceAsync(null, windowLifetimeCts.Token);
+                await RefreshGovernanceAndNotificationsAsync();
+            }
+            else
+            {
+                MessageBox.Show(this, "Ligue o Worker para confirmar operações pendentes.", "Worker offline", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        };
 
         CentralDiagnosticsControl.RefreshRequested += RefreshCentralDiagnosticsAsync;
         CentralDiagnosticsControl.CatalogDiagnosticsRequested += () =>
@@ -2465,9 +2492,47 @@ public partial class MainWindow
 
     private void SyncGovernanceControlsFromPanel()
     {
+        var activeInstances = panel.AllInstances
+            .Select(i => new Views.InstancePolicyDisplayItem(i.Data.Id, i.Data.Name))
+            .ToArray();
+        SettingsGovernanceControl.ApplyInstances(activeInstances);
+
         if (panel.LatestGovernanceSettings is { } gs)
             SettingsGovernanceControl.ApplySettings(gs);
+        else if (TryReadLocalGovernanceSettingsFallback() is { } localGs)
+            SettingsGovernanceControl.ApplySettings(localGs);
+
         SettingsGovernanceControl.ApplyComponentMatrix(panel.LatestComponentUpdatesDocument, panel.LatestSelfUpdateStatus);
+    }
+
+    private static GovernanceSettingsDto? TryReadLocalGovernanceSettingsFallback()
+    {
+        try
+        {
+            string profDir = CS2Servers.Core.AppMetadata.GetProfileDirectory();
+            string metaPath = Path.Combine(profDir, "governance-settings.json");
+            if (!File.Exists(metaPath)) return null;
+            string raw = File.ReadAllText(metaPath);
+            var opts = new System.Text.Json.JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+            var meta = System.Text.Json.JsonSerializer.Deserialize<CS2Servers.Core.Governance.GovernanceMetaDocument>(raw, opts);
+            if (meta is null) return null;
+            bool hasExplicit = meta.HasExplicitProfileChoice || (meta.SchemaVersion < 2 && meta.SelectedProfile != AutonomousOperationProfile.Custom);
+            var profile = (!hasExplicit && meta.SelectedProfile == AutonomousOperationProfile.Custom) ? AutonomousOperationProfile.Manual : meta.SelectedProfile;
+            var alerts = (meta.ExternalAlerts ?? new ExternalAlertSettingsDto()) with { ProtectedWebhookUrl = null };
+            return new GovernanceSettingsDto(
+                profile,
+                CS2Servers.Core.Governance.GovernanceManagerService.ToDto(new CS2Servers.Core.Maintenance.MaintenancePolicy()),
+                new NotificationRetentionSettingsDto(),
+                alerts,
+                "Leitura local offline (Worker desligado).",
+                meta.InstancePolicies ?? [],
+                meta.IsAutomationPaused,
+                meta.AutomationPausedAtUtc,
+                meta.AutomationPauseReason,
+                hasExplicit,
+                null);
+        }
+        catch { return null; }
     }
 
     private async Task RefreshGovernanceAndNotificationsAsync()

@@ -18,7 +18,10 @@ public enum MaintenanceOperationKind
     Restore,
     ScheduledRestart,
     AutoRecovery,
-    ManagerSelfUpdate
+    ManagerSelfUpdate,
+    InstanceStart,
+    InstanceStop,
+    InstanceRestart
 }
 
 public enum MaintenanceOperationOrigin
@@ -193,7 +196,7 @@ public sealed class MaintenanceExecutionContext : IAsyncDisposable
         this.authorizeInstanceStart = authorizeInstanceStart;
     }
 
-    internal void AuthorizeInstanceStart(string instanceId) => authorizeInstanceStart?.Invoke(instanceId);
+    public void AuthorizeInstanceStart(string instanceId) => authorizeInstanceStart?.Invoke(instanceId);
 
     public string OperationId { get; }
     public string BaseCanonicalKey { get; }

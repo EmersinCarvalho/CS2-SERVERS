@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <Version>2.2.0</Version>
-    <AssemblyVersion>2.2.0.0</AssemblyVersion>
-    <FileVersion>2.2.0.0</FileVersion>
-    <InformationalVersion>2.2.0</InformationalVersion>
+    <Version>2.2.4</Version>
+    <AssemblyVersion>2.2.4.0</AssemblyVersion>
+    <FileVersion>2.2.4.0</FileVersion>
+    <InformationalVersion>2.2.4</InformationalVersion>
     <Product>CS2 Servers V2</Product>
     <Company>CS2 Servers V2</Company>
     <Description>Gestor local para servidores dedicados de Counter-Strike 2 (Windows x64)</Description>

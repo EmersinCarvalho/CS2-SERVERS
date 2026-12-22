@@ -226,6 +226,12 @@ public sealed class WorkerBridgeService : IAsyncDisposable
     public Task<GenericActionResponse> TestExternalAlertChannelAsync(CancellationToken token = default) =>
         client.SendAsync<GenericActionResponse>(IpcCommands.TestExternalAlertChannel, null, IpcProtocol.DefaultRequestTimeoutMs, token);
 
+    public Task<GovernanceSettingsDto> SetAutomationPauseAsync(bool paused, string? reason = null, CancellationToken token = default) =>
+        client.SendAsync<GovernanceSettingsDto>(IpcCommands.SetAutomationPause, new AutomationPauseRequest(paused, reason), IpcProtocol.DefaultRequestTimeoutMs, token);
+
+    public Task<GenericActionResponse> ConfirmPendingMaintenanceAsync(string? operationId = null, CancellationToken token = default) =>
+        client.SendAsync<GenericActionResponse>(IpcCommands.ConfirmPendingMaintenance, new ConfirmPendingMaintenanceRequest(operationId), IpcProtocol.LongOperationTimeoutMs, token);
+
     public async Task<bool> StartOrRestartWorkerProcessAsync(bool restartIfRunning, CancellationToken token = default)
     {
         var settings = await new AutonomousSettingsStore(profileDirectory).LoadAsync(token).ConfigureAwait(false);

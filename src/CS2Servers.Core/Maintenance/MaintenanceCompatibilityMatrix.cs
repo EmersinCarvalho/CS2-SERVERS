@@ -20,6 +20,9 @@ public static class MaintenanceCompatibilityMatrix
         MaintenanceOperationKind.ScheduledRestart => MaintenanceAccessClass.ProcessControl,
         MaintenanceOperationKind.AutoRecovery => MaintenanceAccessClass.ProcessControl,
         MaintenanceOperationKind.ManagerSelfUpdate => MaintenanceAccessClass.ExclusiveBaseWrite,
+        MaintenanceOperationKind.InstanceStart => MaintenanceAccessClass.ProcessControl,
+        MaintenanceOperationKind.InstanceStop => MaintenanceAccessClass.ProcessControl,
+        MaintenanceOperationKind.InstanceRestart => MaintenanceAccessClass.ProcessControl,
         _ => MaintenanceAccessClass.ExclusiveBaseWrite
     };
 
@@ -83,6 +86,9 @@ public static class MaintenanceCompatibilityMatrix
         MaintenanceOperationKind.Backup => 60,
         MaintenanceOperationKind.ScheduledRestart => 70,
         MaintenanceOperationKind.AutoRecovery => 80,
+        MaintenanceOperationKind.InstanceStart => 72,
+        MaintenanceOperationKind.InstanceStop => 74,
+        MaintenanceOperationKind.InstanceRestart => 73,
         MaintenanceOperationKind.Restore => 90,
         MaintenanceOperationKind.ManagerSelfUpdate => 95,
         _ => 100

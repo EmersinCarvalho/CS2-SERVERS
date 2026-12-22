@@ -7,7 +7,15 @@ public static class AppMetadata
     public const string ProductName = "CS2 Servers V2";
     public const string Platform = "Windows x64";
     public const string Architecture = "C# WPF · .NET 10";
+#if UI_PREVIEW
+    public const string RunningMutexName = @"Local\CS2ServersV2_UiPreview_AppRunning";
+    private const string ProfileName = "V2UiPreview";
+    public static bool IsUiPreview => true;
+#else
     public const string RunningMutexName = @"Local\CS2ServersV2_AppRunning";
+    private const string ProfileName = "V2";
+    public static bool IsUiPreview => false;
+#endif
     public const string FirstRunMarkerFileName = "first-run-completed.txt";
 
     public static string Version { get; } = ResolveVersion();
@@ -17,7 +25,7 @@ public static class AppMetadata
         var attr = typeof(AppMetadata).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         string? raw = attr?.InformationalVersion;
         if (string.IsNullOrWhiteSpace(raw))
-            return "2.2.0";
+            return "2.2.4";
         int plus = raw.IndexOf('+');
         return plus > 0 ? raw[..plus] : raw.Trim();
     }
@@ -25,13 +33,15 @@ public static class AppMetadata
     public static string GetDefaultProfileDirectory() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "CS2Servers",
-        "V2");
+        ProfileName);
 
     public static string GetProfileDirectory()
     {
+#if !UI_PREVIEW
         string? overrideDir = Environment.GetEnvironmentVariable("CS2SERVERS_V2_DATA_DIR");
         if (!string.IsNullOrWhiteSpace(overrideDir) && TryNormalizeOverridePath(overrideDir, out string? safePath))
             return safePath!;
+#endif
         return GetDefaultProfileDirectory();
     }
 

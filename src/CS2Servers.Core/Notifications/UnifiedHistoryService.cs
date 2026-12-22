@@ -6,6 +6,7 @@ using CS2Servers.Contracts;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Extensions;
+using CS2Servers.Core.Governance;
 using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.SelfUpdate;
 
@@ -27,6 +28,7 @@ public sealed class UnifiedHistoryService
     private readonly ExtensionHistoryStore extensionHistoryStore;
     private readonly BackupMetadataStore backupMetadataStore;
     private readonly SelfUpdateSettingsStore selfUpdateSettingsStore;
+    private readonly OperationDecisionStore operationDecisionStore;
 
     public UnifiedHistoryService(
         string profileDirectory,
@@ -41,6 +43,7 @@ public sealed class UnifiedHistoryService
         extensionHistoryStore = new ExtensionHistoryStore();
         backupMetadataStore = new BackupMetadataStore(this.profileDirectory);
         selfUpdateSettingsStore = new SelfUpdateSettingsStore(this.profileDirectory);
+        operationDecisionStore = new OperationDecisionStore(this.profileDirectory);
     }
 
     public async Task<UnifiedHistoryQueryResponse> QueryAsync(UnifiedHistoryQueryRequest request, CancellationToken token = default)
@@ -125,7 +128,9 @@ public sealed class UnifiedHistoryService
                     h.Status == AutomationExecutionStatus.Failed ? SensitiveDataSanitizer.SanitizeText(h.Message) : null,
                     h.Id,
                     "automations.json",
-                    SensitiveDataSanitizer.SanitizeText($"{h.TaskName}: {h.Message}")));
+                    SensitiveDataSanitizer.SanitizeText($"{h.TaskName}: {h.Message}"),
+                    StartedAtUtc: h.StartedUtc,
+                    CompletedAtUtc: h.FinishedUtc));
             }
         }
         catch { }
@@ -150,10 +155,12 @@ public sealed class UnifiedHistoryService
                     null,
                     dur,
                     m.State.ToString(),
-                    SensitiveDataSanitizer.SanitizeText(m.FailureReason),
+                    SensitiveDataSanitizer.SanitizeText(m.FailureReason ?? m.DeferReason),
                     m.Id,
                     "maintenance-queue.json",
-                    SensitiveDataSanitizer.SanitizeText(m.ResultSummary ?? m.Title)));
+                    SensitiveDataSanitizer.SanitizeText(m.ResultSummary ?? m.DeferReason ?? m.Title),
+                    StartedAtUtc: m.StartedUtc ?? m.CreatedUtc,
+                    CompletedAtUtc: m.CompletedUtc));
             }
         }
         catch { }
@@ -246,7 +253,35 @@ public sealed class UnifiedHistoryService
         }
         catch { }
 
-        // 6. Lifecycle, Security, Workshop and Worker operational notifications
+        // 6. Operation profile decisions (starts, deferrals, retries, pauses, confirmations)
+        try
+        {
+            var decisions = await operationDecisionStore.LoadAsync(token).ConfigureAwait(false);
+            foreach (var d in decisions)
+            {
+                double dur = Math.Max(0, (d.CompletedAtUtc - d.StartedAtUtc).TotalSeconds);
+                list.Add(new UnifiedHistoryItemDto(
+                    $"dec-{d.Id}",
+                    d.CompletedAtUtc,
+                    d.Action,
+                    d.Origin,
+                    "Operação",
+                    d.InstanceId,
+                    null,
+                    null,
+                    dur,
+                    d.Outcome,
+                    !d.Succeeded ? SensitiveDataSanitizer.SanitizeText(d.Reason) : null,
+                    d.Id,
+                    "operation-decisions.json",
+                    SensitiveDataSanitizer.SanitizeText(d.Reason),
+                    StartedAtUtc: d.StartedAtUtc,
+                    CompletedAtUtc: d.CompletedAtUtc));
+            }
+        }
+        catch { }
+
+        // 7. Lifecycle, Security, Workshop and Worker operational notifications
         if (notificationCenter is not null)
         {
             foreach (var n in notificationCenter.GetAllSnapshot())

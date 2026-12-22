@@ -24,6 +24,8 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
     private readonly Func<long>? freeSpaceProvider;
     private readonly TimeProvider timeProvider;
     private readonly MaintenanceOrchestratorService? orchestrator;
+    private readonly Func<bool>? isAutomationPaused;
+    private readonly Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile;
 
     private readonly SemaphoreSlim stateGate = new(1, 1);
     private readonly SemaphoreSlim executionGate = new(1, 1);
@@ -51,7 +53,9 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         BackupService? backupService = null,
         Func<long>? freeSpaceProvider = null,
         TimeProvider? timeProvider = null,
-        MaintenanceOrchestratorService? orchestrator = null)
+        MaintenanceOrchestratorService? orchestrator = null,
+        Func<bool>? isAutomationPaused = null,
+        Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile = null)
     {
         this.resolveInstallation = resolveInstallation;
         this.resolveProfiles = resolveProfiles;
@@ -65,6 +69,8 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         this.freeSpaceProvider = freeSpaceProvider;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.orchestrator = orchestrator;
+        this.isAutomationPaused = isAutomationPaused;
+        this.getOperationProfile = getOperationProfile;
     }
 
     public PluginUpdateStoreDocument GetSnapshot() => currentDoc;
@@ -177,8 +183,23 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
     public async Task OnSchedulerTickAsync(CancellationToken token = default)
     {
         if (disposed || !initialized) return;
+        if (isAutomationPaused?.Invoke() == true) return;
+        var profile = getOperationProfile?.Invoke() ?? CS2Servers.Contracts.AutonomousOperationProfile.Custom;
+        if (profile == CS2Servers.Contracts.AutonomousOperationProfile.Manual) return;
+
         var installation = resolveInstallation();
         if (installation is null) return;
+
+        var (safeBase, safety) = BasePathSafetyValidator.ValidateForAutomaticWrite(installation.Root);
+        if (!safeBase)
+        {
+            if (currentDoc.Settings.PriorityAlert != safety.Message)
+            {
+                currentDoc = currentDoc with { Settings = currentDoc.Settings with { PriorityAlert = safety.Message } };
+                StateChanged?.Invoke();
+            }
+            return;
+        }
 
         var now = timeProvider.GetUtcNow();
         var nextCheck = currentDoc.Settings.NextCheckUtc;
@@ -186,6 +207,9 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         {
             await CheckAllPluginsAsync(isScheduled: true, token).ConfigureAwait(false);
         }
+
+        if (profile == CS2Servers.Contracts.AutonomousOperationProfile.Assisted)
+            return; // Semiautomático prepares updates without auto-installing
 
         await ProcessAutomaticQueueAsync(token).ConfigureAwait(false);
     }
@@ -450,6 +474,15 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
     public async Task ProcessAutomaticQueueAsync(CancellationToken token = default)
     {
         if (disposed) return;
+        var inst = resolveInstallation();
+        if (inst is null) return;
+        var (safeBase, safety) = BasePathSafetyValidator.ValidateForAutomaticWrite(inst.Root);
+        if (!safeBase)
+        {
+            currentDoc = currentDoc with { Settings = currentDoc.Settings with { PriorityAlert = safety.Message } };
+            StateChanged?.Invoke();
+            return;
+        }
         var now = timeProvider.GetUtcNow();
         var plugins = await GetAnnotatedPluginsAsync(token).ConfigureAwait(false);
         var autoPolicyMap = plugins.ToDictionary(p => p.Id, p => p, StringComparer.OrdinalIgnoreCase);

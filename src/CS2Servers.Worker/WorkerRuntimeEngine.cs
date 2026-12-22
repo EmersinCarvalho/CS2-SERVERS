@@ -46,9 +46,11 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private readonly BackupMetadataStore backupMetadataStore;
     private readonly OperationalIntentStore intentStore;
     private readonly AutonomousSettingsStore autonomousSettingsStore;
+    private readonly OperationDecisionStore operationDecisionStore;
     private readonly NotificationCenterService notificationCenter;
     private readonly UnifiedHistoryService unifiedHistory;
     private readonly WorkerFileLogger logger;
+    private readonly IProcessRunner? customAutostartRunner;
 
     private readonly object activitySync = new();
     private readonly List<string> recentActivities = [];
@@ -108,7 +110,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         TimeProvider? timeProvider = null,
         TrustedPublicKeyRing? customSelfUpdateKeyRing = null,
         bool allowLoopbackSelfUpdateChannel = false,
-        string? installDirectoryOverride = null)
+        string? installDirectoryOverride = null,
+        IProcessRunner? customAutostartRunner = null)
     {
         profileDirectory = Path.GetFullPath(profileDirectoryOverride ?? AppMetadata.GetProfileDirectory());
         installDirectory = Path.GetFullPath(installDirectoryOverride ?? AppContext.BaseDirectory);
@@ -121,6 +124,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.customSelfUpdateKeyRing = customSelfUpdateKeyRing;
         this.allowLoopbackSelfUpdateChannel = allowLoopbackSelfUpdateChannel;
+        this.customAutostartRunner = customAutostartRunner;
 
         SessionRunId = Guid.NewGuid().ToString("N")[..12];
         profileStore = new ProfileStore(profileDirectory);
@@ -129,6 +133,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         backupMetadataStore = new BackupMetadataStore(profileDirectory);
         intentStore = new OperationalIntentStore(profileDirectory);
         autonomousSettingsStore = new AutonomousSettingsStore(profileDirectory);
+        operationDecisionStore = new OperationDecisionStore(profileDirectory);
         notificationCenter = new NotificationCenterService(profileDirectory, this.timeProvider);
         unifiedHistory = new UnifiedHistoryService(profileDirectory, () => ResolveInstallation()?.Root, notificationCenter);
         logger = new WorkerFileLogger(profileDirectory);
@@ -207,7 +212,11 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             lifecycle,
             autoRecovery,
             rconService,
-            timeProvider: timeProvider);
+            timeProvider: timeProvider,
+            isAutomationPaused: () => governanceManager?.IsAutomationPaused() == true,
+            getOperationProfile: () => governanceManager?.GetActiveProfile() ?? AutonomousOperationProfile.Manual,
+            getInstancePolicy: id => governanceManager?.GetInstancePolicy(id),
+            recordDecisionAsync: (rec, ct) => operationDecisionStore.RecordAsync(rec, ct));
         lifecycle.SetMaintenanceStartGuard(id => maintenanceOrchestrator.IsInstanceStartBlocked(id));
 
         backupService = new BackupService(
@@ -231,7 +240,9 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             workshopService,
             timeProvider: timeProvider,
             backupService: backupService,
-            orchestrator: maintenanceOrchestrator);
+            orchestrator: maintenanceOrchestrator,
+            isAutomationPaused: () => governanceManager?.IsAutomationPaused() == true,
+            getOperationProfile: () => governanceManager?.GetActiveProfile() ?? AutonomousOperationProfile.Manual);
 
         pluginAutoUpdate = new PluginAutoUpdateService(
             ResolveInstallation,
@@ -243,7 +254,9 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             pluginService,
             backupService: backupService,
             orchestrator: maintenanceOrchestrator,
-            timeProvider: timeProvider);
+            timeProvider: timeProvider,
+            isAutomationPaused: () => governanceManager?.IsAutomationPaused() == true,
+            getOperationProfile: () => governanceManager?.GetActiveProfile() ?? AutonomousOperationProfile.Manual);
 
         centralUpdateCoordinator = new CentralUpdateCoordinatorService(
             profileDirectory,
@@ -259,7 +272,9 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             rconService,
             rotationStore,
             customRemoteBuildQuery,
-            timeProvider: timeProvider);
+            timeProvider: timeProvider,
+            isAutomationPaused: () => governanceManager?.IsAutomationPaused() == true,
+            getOperationProfile: () => governanceManager?.GetActiveProfile() ?? AutonomousOperationProfile.Manual);
 
         selfUpdateCoordinator = new SelfUpdateCoordinatorService(
             profileDirectory,
@@ -278,7 +293,11 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             selfUpdateCoordinator,
             backupMetadataStore,
             notificationCenter,
-            () => ResolveInstallation()?.Root);
+            () => ResolveInstallation()?.Root,
+            operationDecisionStore,
+            () => automationScheduler?.GetTasksSnapshot() ?? [],
+            timeProvider,
+            (enable, ct) => SetAutostartAsync(enable, null, null, ct));
 
         externalAlertChannel = new DiscordWebhookAlertChannel(customHttpHandler, timeProvider);
         notificationCenter.SetExternalAlertHook(DispatchExternalAlertNonBlockingAsync);
@@ -291,6 +310,59 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         await centralUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await selfUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await governanceManager.InitializeAsync(token).ConfigureAwait(false);
+
+        // Validate base CS2 ownership before scheduler ticks or automatic writes
+        var baseSafety = BasePathSafetyValidator.Assess(activeInstallationRoot);
+        if (baseSafety.Status is BasePathSafetyStatus.BlockedV1Path or BasePathSafetyStatus.UncertainOwnership or BasePathSafetyStatus.InvalidPath)
+        {
+            logger.LogWorker("WARN", "BaseSafety", baseSafety.Message);
+            await notificationCenter.RecordOrUpdateAsync(
+                baseSafety.Status == BasePathSafetyStatus.BlockedV1Path
+                    ? "Caminho da base CS2 aponta para a V1 — escrita automática bloqueada"
+                    : "Propriedade da base CS2 incerta — escrita automática bloqueada",
+                baseSafety.Message,
+                NotificationSource.Security,
+                baseSafety.Status == BasePathSafetyStatus.BlockedV1Path ? NotificationCategory.Critical : NotificationCategory.Warning,
+                "base-path-unsafe",
+                isResolvableAlert: true,
+                instanceOrComponentId: "Base CS2",
+                targetModule: "Cs2Base",
+                token: token).ConfigureAwait(false);
+            await operationDecisionStore.RecordAsync(new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                "Validação da base CS2",
+                null,
+                baseSafety.Message,
+                startedAtUtc,
+                timeProvider.GetUtcNow(),
+                false,
+                "Bloqueada",
+                "Segurança"), token).ConfigureAwait(false);
+        }
+        else if (baseSafety.Status == BasePathSafetyStatus.ConfirmedV2)
+        {
+            await notificationCenter.ResolveByKeyAsync("base-path-unsafe", "Base exclusiva da V2 confirmada.", token).ConfigureAwait(false);
+        }
+
+        // Reconcile Windows autostart entry if pointing to a moved/old Worker executable (never pollute registry in unit tests)
+        try
+        {
+            var autoCfg = await autonomousSettingsStore.LoadAsync(token).ConfigureAwait(false);
+            string? procExe = Environment.ProcessPath;
+            bool isWorkerBinary = !string.IsNullOrWhiteSpace(procExe) &&
+                                  string.Equals(Path.GetFileName(procExe), "CS2Servers.Worker.exe", StringComparison.OrdinalIgnoreCase);
+            if (isWorkerBinary || customAutostartRunner is not null)
+            {
+                await new WindowsAutostartManager(customAutostartRunner)
+                    .ReconcileExecutablePathAsync(procExe ?? Path.Combine(installDirectory, "CS2Servers.Worker.exe"), profileDirectory, autoCfg.StartWithWindows, token: token)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWorker("WARN", "Autostart", $"Não foi possível reconciliar arranque automático: {ex.Message}");
+        }
+
         await automationScheduler.InitializeAsync(startTimer: true, token).ConfigureAwait(false);
 
         automationScheduler.PeriodicTickAsync += OnSchedulerTickAsync;
@@ -307,23 +379,74 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             {
                 await intentStore.SetIntentAsync(kv.Key, ServerOperationalIntent.ShouldRun, "Reconciliado ativo no arranque do Worker", kv.Value.ProcessId, kv.Value.RunId, authorizedForRestoreOverride: true, token).ConfigureAwait(false);
                 logger.LogWorker("INFO", "Reconcile", $"Instância '{kv.Key}' reconciliada em execução (PID={kv.Value.ProcessId}).");
+                await operationDecisionStore.RecordAsync(new OperationDecisionRecord(
+                    Guid.NewGuid().ToString("N")[..12],
+                    "Reconciliação de processo ativo",
+                    kv.Key,
+                    $"Identidade V2 confirmada (PID={kv.Value.ProcessId}); sem arranque duplicado.",
+                    startedAtUtc,
+                    timeProvider.GetUtcNow(),
+                    true,
+                    "Reconciliada",
+                    "Sistema"), token).ConfigureAwait(false);
+            }
+            else if (kv.Value.State == InstanceLifecycleState.ExternalConflict)
+            {
+                logger.LogWorker("WARN", "Reconcile", $"Instância '{kv.Key}' com conflito externo: {kv.Value.Message}");
+                await operationDecisionStore.RecordAsync(new OperationDecisionRecord(
+                    Guid.NewGuid().ToString("N")[..12],
+                    "Reconciliação de processo",
+                    kv.Key,
+                    kv.Value.Message,
+                    startedAtUtc,
+                    timeProvider.GetUtcNow(),
+                    false,
+                    "Conflito externo",
+                    "Sistema"), token).ConfigureAwait(false);
             }
         }
 
-        // 6. Restore ONLY instances whose persisted intent authorizes restoration
+        // 6. Restore ONLY instances authorized by the active profile & preferences
         var settings = await autonomousSettingsStore.LoadAsync(token).ConfigureAwait(false);
         var intentsDoc = await intentStore.LoadAsync(token).ConfigureAwait(false);
-        if (settings.RestorePreviouslyActiveServers)
+        var govSettings = governanceManager.GetCurrentSettings();
+
+        if (govSettings.IsAutomationPaused)
         {
+            logger.LogWorker("INFO", "Restore", "Automações pausadas: nenhum servidor parado foi iniciado automaticamente.");
+            await operationDecisionStore.RecordAsync(new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                "Arranque automático no início do Worker",
+                null,
+                "Ignorado: automações pausadas temporariamente.",
+                startedAtUtc,
+                timeProvider.GetUtcNow(),
+                true,
+                "Adiada",
+                "Automática"), token).ConfigureAwait(false);
+        }
+        else if (govSettings.SelectedProfile == AutonomousOperationProfile.Manual && govSettings.HasExplicitProfileChoice)
+        {
+            logger.LogWorker("INFO", "Restore", "Perfil Manual ativo: nenhum servidor parado foi iniciado automaticamente.");
+        }
+        else
+        {
+            bool explicitAutoOrAssisted = govSettings.SelectedProfile is AutonomousOperationProfile.Assisted or AutonomousOperationProfile.ConservativeAutonomous;
             foreach (var p in profiles)
             {
-                if (!intentsDoc.Intents.TryGetValue(p.Instance.Id, out var rec))
-                    continue;
-                if (!rec.AuthorizedForRestore || rec.Intent != ServerOperationalIntent.ShouldRun)
+                var instPolicy = governanceManager.GetInstancePolicy(p.Instance.Id);
+                bool hasAuthorizedIntent = settings.RestorePreviouslyActiveServers &&
+                    intentsDoc.Intents.TryGetValue(p.Instance.Id, out var rec) &&
+                    rec.AuthorizedForRestore &&
+                    rec.Intent == ServerOperationalIntent.ShouldRun;
+
+                // Never infer AutoStartWithManager when profile is implicit Manual; only honor prior explicit ShouldRun intent.
+                bool allowAutoStart = explicitAutoOrAssisted && instPolicy.AutoStartWithManager;
+                if (!allowAutoStart && !hasAuthorizedIntent)
                     continue;
 
                 var snap = lifecycle.GetSnapshot(p.Instance.Id);
-                if (snap.State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.StartRequested)
+                if (snap.State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.StartRequested or InstanceLifecycleState.ExternalConflict)
                     continue;
 
                 var recPolicy = autoRecovery.GetPolicy(p.Instance.Id);
@@ -333,9 +456,12 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
                     continue;
                 }
 
+                string startReason = instPolicy.AutoStartWithManager
+                    ? $"Arranque automático ({govSettings.SelectedProfile})"
+                    : "Restaurado pelo Worker após arranque";
                 try
                 {
-                    await StartInstanceAsync(p.Instance.Id, "Restaurado pelo Worker após arranque", token).ConfigureAwait(false);
+                    await StartInstanceAsync(p.Instance.Id, startReason, token, MaintenanceOperationOrigin.Automatic).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -378,40 +504,146 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         EmitEvent(IpcEventKind.SnapshotRefreshRequired, null, null);
     }
 
-    public async Task<InstanceRuntimeSnapshot> StartInstanceAsync(string instanceId, string? reason = null, CancellationToken token = default)
+    public async Task<InstanceRuntimeSnapshot> StartInstanceAsync(
+        string instanceId,
+        string? reason = null,
+        CancellationToken token = default,
+        MaintenanceOperationOrigin origin = MaintenanceOperationOrigin.Manual)
     {
         EnsureStarted();
         var profile = ResolveProfiles().FirstOrDefault(p => p.Instance.Id == instanceId)
             ?? throw new KeyNotFoundException($"Instância '{instanceId}' não encontrada.");
 
-        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, reason ?? "Arranque autorizado", authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
+        string effectiveReason = reason ?? "Arranque autorizado";
+        var install = ResolveInstallation();
+        if (install is not null && maintenanceOrchestrator is not null)
+        {
+            return await maintenanceOrchestrator.ExecuteCoordinatedActionAsync(
+                new MaintenanceOperationRequest(
+                    MaintenanceOperationKind.InstanceStart,
+                    origin,
+                    $"Iniciar {profile.Instance.Name}",
+                    install.BaseDirectory,
+                    [instanceId],
+                    DeduplicationKey: $"inst-start:{instanceId}",
+                    ForceAuthorization: origin == MaintenanceOperationOrigin.Manual),
+                async (_, ctx, ct) =>
+                {
+                    ctx.AuthorizeInstanceStart(instanceId);
+                    await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, authorizedForRestoreOverride: true, token: ct).ConfigureAwait(false);
+                    var s = await lifecycle!.StartAsync(profile, ct).ConfigureAwait(false);
+                    await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, s.ProcessId, s.RunId, authorizedForRestoreOverride: true, token: ct).ConfigureAwait(false);
+                    RecordActivity($"Instância '{profile.Instance.Name}' iniciada pelo Worker.");
+                    return (s, new MaintenanceHandlerResult(true, effectiveReason));
+                },
+                token).ConfigureAwait(false);
+        }
+
+        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
         var snap = await lifecycle!.StartAsync(profile, token).ConfigureAwait(false);
-        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, reason ?? "Em execução", snap.ProcessId, snap.RunId, authorizedForRestoreOverride: true, token).ConfigureAwait(false);
+        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, snap.ProcessId, snap.RunId, authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
         RecordActivity($"Instância '{profile.Instance.Name}' iniciada pelo Worker.");
         return snap;
     }
 
-    public async Task<InstanceRuntimeSnapshot> StopInstanceAsync(string instanceId, string? reason = null, CancellationToken token = default)
+    public async Task<InstanceRuntimeSnapshot> StopInstanceAsync(
+        string instanceId,
+        string? reason = null,
+        CancellationToken token = default,
+        MaintenanceOperationOrigin origin = MaintenanceOperationOrigin.Manual)
     {
         EnsureStarted();
+        string effectiveReason = reason ?? "Paragem manual";
+        var install = ResolveInstallation();
+        if (install is not null && maintenanceOrchestrator is not null)
+        {
+            return await maintenanceOrchestrator.ExecuteCoordinatedActionAsync(
+                new MaintenanceOperationRequest(
+                    MaintenanceOperationKind.InstanceStop,
+                    origin,
+                    $"Parar {instanceId}",
+                    install.BaseDirectory,
+                    [instanceId],
+                    DeduplicationKey: $"inst-stop:{instanceId}",
+                    ForceAuthorization: origin == MaintenanceOperationOrigin.Manual),
+                async (_, _, ct) =>
+                {
+                    autoRecovery!.MarkIntentionalStop(instanceId);
+                    await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ManuallyStopped, effectiveReason, authorizedForRestoreOverride: false, token: ct).ConfigureAwait(false);
+                    var s = await lifecycle!.StopAsync(instanceId, ct).ConfigureAwait(false);
+                    RecordActivity($"Instância '{instanceId}' parada.");
+                    return (s, new MaintenanceHandlerResult(true, effectiveReason));
+                },
+                token).ConfigureAwait(false);
+        }
+
         autoRecovery!.MarkIntentionalStop(instanceId);
-        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ManuallyStopped, reason ?? "Paragem manual", authorizedForRestoreOverride: false, token: token).ConfigureAwait(false);
+        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ManuallyStopped, effectiveReason, authorizedForRestoreOverride: false, token: token).ConfigureAwait(false);
         var snap = await lifecycle!.StopAsync(instanceId, token).ConfigureAwait(false);
         RecordActivity($"Instância '{instanceId}' parada manualmente.");
         return snap;
     }
 
-    public async Task<InstanceRuntimeSnapshot> RestartInstanceAsync(string instanceId, string? reason = null, CancellationToken token = default)
+    public async Task<InstanceRuntimeSnapshot> RestartInstanceAsync(
+        string instanceId,
+        string? reason = null,
+        CancellationToken token = default,
+        MaintenanceOperationOrigin origin = MaintenanceOperationOrigin.Manual)
     {
         EnsureStarted();
         var profile = ResolveProfiles().FirstOrDefault(p => p.Instance.Id == instanceId)
             ?? throw new KeyNotFoundException($"Instância '{instanceId}' não encontrada.");
 
-        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, reason ?? "Reinício autorizado", authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
+        string effectiveReason = reason ?? "Reinício autorizado";
+        var install = ResolveInstallation();
+        if (install is not null && maintenanceOrchestrator is not null)
+        {
+            return await maintenanceOrchestrator.ExecuteCoordinatedActionAsync(
+                new MaintenanceOperationRequest(
+                    MaintenanceOperationKind.InstanceRestart,
+                    origin,
+                    $"Reiniciar {profile.Instance.Name}",
+                    install.BaseDirectory,
+                    [instanceId],
+                    DeduplicationKey: $"inst-restart:{instanceId}",
+                    ForceAuthorization: origin == MaintenanceOperationOrigin.Manual),
+                async (_, ctx, ct) =>
+                {
+                    ctx.AuthorizeInstanceStart(instanceId);
+                    await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, authorizedForRestoreOverride: true, token: ct).ConfigureAwait(false);
+                    var s = await lifecycle!.RestartAsync(profile, ct).ConfigureAwait(false);
+                    await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, s.ProcessId, s.RunId, authorizedForRestoreOverride: true, token: ct).ConfigureAwait(false);
+                    RecordActivity($"Instância '{profile.Instance.Name}' reiniciada.");
+                    return (s, new MaintenanceHandlerResult(true, effectiveReason));
+                },
+                token).ConfigureAwait(false);
+        }
+
+        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
         var snap = await lifecycle!.RestartAsync(profile, token).ConfigureAwait(false);
-        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, reason ?? "Reiniciada", snap.ProcessId, snap.RunId, authorizedForRestoreOverride: true, token).ConfigureAwait(false);
+        await intentStore.SetIntentAsync(instanceId, ServerOperationalIntent.ShouldRun, effectiveReason, snap.ProcessId, snap.RunId, authorizedForRestoreOverride: true, token: token).ConfigureAwait(false);
         RecordActivity($"Instância '{profile.Instance.Name}' reiniciada.");
         return snap;
+    }
+
+    public async Task<GovernanceSettingsDto> SetAutomationPauseAsync(bool paused, string? reason = null, CancellationToken token = default)
+    {
+        EnsureStarted();
+        var saved = await governanceManager!.SetAutomationPauseAsync(paused, reason, token).ConfigureAwait(false);
+        RecordActivity(paused ? $"Automações pausadas: {reason ?? "pedido do utilizador"}" : "Automações retomadas.");
+        EmitEvent(IpcEventKind.GovernanceSettingsChanged, null, JsonSerializer.Serialize(saved, JsonOptions));
+        if (!paused && maintenanceOrchestrator is not null)
+            await maintenanceOrchestrator.ProcessPendingAsync(token).ConfigureAwait(false);
+        return saved;
+    }
+
+    public async Task<GenericActionResponse> ConfirmPendingMaintenanceAsync(string? operationId = null, CancellationToken token = default)
+    {
+        EnsureStarted();
+        int count = await maintenanceOrchestrator!.ConfirmPendingOperationsAsync(operationId, token).ConfigureAwait(false);
+        RecordActivity(count > 0 ? $"{count} operação(ões) confirmada(s) pelo utilizador." : "Nenhuma operação pendente para confirmar.");
+        EmitEvent(IpcEventKind.GovernanceSettingsChanged, null, JsonSerializer.Serialize(governanceManager!.GetCurrentSettings(), JsonOptions));
+        return new GenericActionResponse(true, count > 0 ? $"{count} operação(ões) confirmada(s) para execução." : "Nenhuma operação pendente.");
     }
 
     public async Task<RconCommandResponse> SendRconAsync(string instanceId, string command, CancellationToken token = default)
@@ -562,7 +794,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     public async Task<GenericActionResponse> SetAutostartAsync(bool enable, string? workerExePath = null, string? customTaskName = null, CancellationToken token = default)
     {
         var current = await autonomousSettingsStore.LoadAsync(token).ConfigureAwait(false);
-        var mgr = new WindowsAutostartManager();
+        var mgr = new WindowsAutostartManager(customAutostartRunner);
         AutostartStatusResult result = enable
             ? await mgr.EnableAsync(workerExePath ?? Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "CS2Servers.Worker.exe"), profileDirectory, customTaskName, token).ConfigureAwait(false)
             : await mgr.DisableAsync(customTaskName, token).ConfigureAwait(false);
@@ -1048,6 +1280,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             }
             else if (snap.State is InstanceLifecycleState.Failed or InstanceLifecycleState.ExternalConflict)
             {
+                if (governanceManager?.GetInstancePolicy(snap.InstanceId).NotifyOnFailure == false)
+                    return;
                 bool conflict = snap.State == InstanceLifecycleState.ExternalConflict;
                 await notificationCenter.RecordOrUpdateAsync(
                     conflict ? $"Conflito de processo externo em '{displayName}'" : $"Falha no servidor '{displayName}'",
@@ -1085,6 +1319,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             }
             else if (entry.Status == AutomationExecutionStatus.Failed)
             {
+                if (governanceManager?.GetInstancePolicy(targetId).NotifyOnFailure == false)
+                    return;
                 bool cbOpen = autoRecovery?.GetPolicy(targetId).IsCircuitBroken == true;
                 await notificationCenter.RecordOrUpdateAsync(
                     cbOpen ? $"Circuit breaker ativo em '{targetId}'" : $"Falha na recuperação automática ({targetId})",

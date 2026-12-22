@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using CS2Servers.Core.Automation;
 using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Operations;
@@ -64,7 +65,7 @@ public sealed class Stage162PluginAutoUpdateUiTests : IDisposable
     }
 
     [Fact]
-    public void ExtensionsView_ExposesSummaryBadgesIntervalSelectorAndLoadingQueueLabels()
+    public void ExtensionsView_ExposesTabsQueueSettingsAndPreciseFailureQuarantineStates()
     {
         Directory.CreateDirectory(root);
         var install = new Installation(root, freeSpaceProvider: _ => Installation.FreshInstallRequiredBytes);
@@ -73,30 +74,16 @@ public sealed class Stage162PluginAutoUpdateUiTests : IDisposable
         File.WriteAllText(install.Executable, "fake-cs2");
 
         var loadingPlugin = new InstalledPluginInfo(
-            "css:rtv",
-            "RockTheVote",
-            "CounterStrikeSharp",
-            "1.8.5",
-            "abnerfs",
-            "RTV",
-            ["CounterStrikeSharp"],
-            PluginSourceKind.GitHubRelease,
-            "abnerfs/cs2-rockthevote",
-            true,
-            Path.Combine(root, "rtv"),
-            false,
-            null,
-            PluginServerLoadState.Loading,
+            "css:rtv", "RockTheVote", "CounterStrikeSharp", "1.8.5", "abnerfs", "RTV",
+            ["CounterStrikeSharp"], PluginSourceKind.GitHubRelease, "abnerfs/cs2-rockthevote",
+            true, Path.Combine(root, "rtv"), false, null, PluginServerLoadState.Loading,
             "[#3:LOADING]: RockTheVote (1.8.5)",
-            GitHubRepository: "abnerfs/cs2-rockthevote",
-            InstalledRelease: "1.8.5",
-            LatestAvailableVersion: "1.9.0",
-            UpdatePolicy: PluginUpdatePolicy.Automatic);
+            GitHubRepository: "abnerfs/cs2-rockthevote", InstalledRelease: "1.8.5",
+            LatestAvailableVersion: "1.9.0", UpdatePolicy: PluginUpdatePolicy.Automatic);
 
         var awaitingPlugin = loadingPlugin with
         {
-            Id = "css:await",
-            Name = "WaitMod",
+            Id = "css:await", Name = "WaitMod",
             ServerLoadState = PluginServerLoadState.ConfirmedLoaded,
             ActiveQueueState = PluginUpdateQueueState.AwaitingMaintenance,
             QueueStatusDetail = "Instância Lab 01 com 2 jogador(es)"
@@ -104,8 +91,7 @@ public sealed class Stage162PluginAutoUpdateUiTests : IDisposable
 
         var quarantinedPlugin = loadingPlugin with
         {
-            Id = "css:bad",
-            Name = "BadPlugin",
+            Id = "css:bad", Name = "BadPlugin",
             ServerLoadState = PluginServerLoadState.ConfirmedLoaded,
             IsQuarantined = true,
             QuarantineReason = "Falha na validação LOADED após atualização."
@@ -123,54 +109,52 @@ public sealed class Stage162PluginAutoUpdateUiTests : IDisposable
             try
             {
                 using var view = new ExtensionsView(
-                    vm,
-                    () => install,
-                    null,
-                    () => http,
-                    () => false,
-                    null,
-                    () => { },
-                    pluginSvc,
-                    fwSvc,
-                    autoUpdate);
+                    vm, () => install, null, () => http, () => false, null, () => { },
+                    pluginSvc, fwSvc, autoUpdate);
 
-                var totalText = Assert.IsType<TextBlock>(view.FindName("SummaryTotalText"));
-                Assert.Equal("PluginsSummaryTotal", System.Windows.Automation.AutomationProperties.GetAutomationId(totalText));
-                var upToDateText = Assert.IsType<TextBlock>(view.FindName("SummaryUpToDateText"));
-                Assert.Equal("PluginsSummaryUpToDate", System.Windows.Automation.AutomationProperties.GetAutomationId(upToDateText));
-                var availableText = Assert.IsType<TextBlock>(view.FindName("SummaryAvailableText"));
-                Assert.Equal("PluginsSummaryAvailable", System.Windows.Automation.AutomationProperties.GetAutomationId(availableText));
-                var autoText = Assert.IsType<TextBlock>(view.FindName("SummaryAutoText"));
-                Assert.Equal("PluginsSummaryAuto", System.Windows.Automation.AutomationProperties.GetAutomationId(autoText));
-                var pendingText = Assert.IsType<TextBlock>(view.FindName("SummaryPendingText"));
-                Assert.Equal("PluginsSummaryPending", System.Windows.Automation.AutomationProperties.GetAutomationId(pendingText));
-                var failuresText = Assert.IsType<TextBlock>(view.FindName("SummaryFailuresText"));
-                Assert.Equal("PluginsSummaryFailures", System.Windows.Automation.AutomationProperties.GetAutomationId(failuresText));
-                var intervalCombo = Assert.IsType<ComboBox>(view.FindName("CheckIntervalCombo"));
-                Assert.Equal("PluginCheckIntervalCombo", System.Windows.Automation.AutomationProperties.GetAutomationId(intervalCombo));
-                var nextText = Assert.IsType<TextBlock>(view.FindName("NextCheckText"));
-                Assert.Equal("PluginNextCheckText", System.Windows.Automation.AutomationProperties.GetAutomationId(nextText));
-                var batchBtn = Assert.IsType<Button>(view.FindName("BatchUpdateBtn"));
-                Assert.Equal("BatchUpdatePluginsBtn", System.Windows.Automation.AutomationProperties.GetAutomationId(batchBtn));
-                var queueBtn = Assert.IsType<Button>(view.FindName("OpenQueueBtn"));
-                Assert.Equal("OpenUpdateQueueBtn", System.Windows.Automation.AutomationProperties.GetAutomationId(queueBtn));
+                Assert.IsType<RadioButton>(view.FindName("TabInstalledBtn"));
+                Assert.IsType<RadioButton>(view.FindName("TabAvailableBtn"));
+                Assert.IsType<RadioButton>(view.FindName("TabUpdatesBtn"));
+                Assert.IsType<RadioButton>(view.FindName("TabHistoryBtn"));
+                Assert.IsType<Button>(view.FindName("BatchUpdateBtn"));
+                Assert.IsType<Button>(view.FindName("OpenQueueBtn"));
+                Assert.IsType<Button>(view.FindName("OpenSettingsBtn"));
 
-                var loadingCard = new ExtensionsView.PluginCardItem(loadingPlugin);
-                Assert.Equal("A carregar", loadingCard.Plugin.OperationalStateLabel);
-                Assert.Equal("A carregar no servidor", loadingCard.Plugin.ServerStateLabel);
+                var opBanner = Assert.IsType<Border>(view.FindName("ActiveOperationBanner"));
+                Assert.Equal(Visibility.Collapsed, opBanner.Visibility);
 
-                var awaitCard = new ExtensionsView.PluginCardItem(awaitingPlugin);
-                Assert.Equal("Aguardando manutenção", awaitCard.Plugin.OperationalStateLabel);
-                Assert.Contains("Aguardando manutenção", awaitCard.WarningOrDetail);
+                var loadingCard = new ExtensionComponentItem(loadingPlugin);
+                Assert.Equal("A carregar no servidor", loadingCard.ServerLoadLabel);
+                Assert.Equal("Atualização disponível", loadingCard.InstallStateLabel);
 
-                var quarCard = new ExtensionsView.PluginCardItem(quarantinedPlugin);
-                Assert.Contains("Quarentena:", quarCard.WarningOrDetail);
+                var awaitCard = new ExtensionComponentItem(awaitingPlugin);
+                Assert.Equal("Aguardando manutenção", awaitCard.InstallStateLabel);
 
-                var queueDlg = new PluginUpdateQueueDialog(null, autoUpdate, _ => Task.CompletedTask);
+                var quarCard = new ExtensionComponentItem(quarantinedPlugin);
+                Assert.Equal("Falha · Quarentena", quarCard.InstallStateLabel);
+                Assert.True(quarCard.HasFailure);
+                Assert.True(quarCard.BelongsToUpdatesTab);
+
+                view.LoadSnapshotForPresentation([], [loadingPlugin, awaitingPlugin, quarantinedPlugin], [
+                    new ExtensionHistoryEntry(DateTimeOffset.UtcNow, "Instalação", "RockTheVote", "Concluída", "v1.8.5 instalada")
+                ]);
+                Assert.Equal("Instalados (3)", ((RadioButton)view.FindName("TabInstalledBtn")).Content);
+                Assert.Equal("Disponíveis", ((RadioButton)view.FindName("TabAvailableBtn")).Content);
+                Assert.Equal("Atualizações (3)", ((RadioButton)view.FindName("TabUpdatesBtn")).Content);
+                Assert.Equal("Histórico (1)", ((RadioButton)view.FindName("TabHistoryBtn")).Content);
+
+                var opHistory = new[]
+                {
+                    new ExtensionHistoryEntry(DateTimeOffset.UtcNow, "Instalação", "RockTheVote", "Concluída", "v1.8.5 instalada")
+                };
+
+                var queueDlg = new PluginUpdateQueueDialog(null, autoUpdate, _ => Task.CompletedTask, opHistory);
                 Assert.Equal("Fila de atualizações, quarentena e histórico", queueDlg.Title);
                 Assert.NotNull(FindByAutomationId(queueDlg, "PluginUpdateQueueList"));
                 Assert.NotNull(FindByAutomationId(queueDlg, "PluginQuarantineList"));
                 Assert.NotNull(FindByAutomationId(queueDlg, "PluginUpdateHistoryList"));
+                Assert.NotNull(FindByAutomationId(queueDlg, "ExtHistoryList"));
+                Assert.NotNull(FindByAutomationId(queueDlg, "ExtHistorySearchBox"));
                 queueDlg.Close();
             }
             finally

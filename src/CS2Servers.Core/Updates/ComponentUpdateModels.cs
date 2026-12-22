@@ -237,4 +237,7 @@ public sealed record DashboardUpdateSummary(
     bool HasPriorityAlert,
     string? PriorityAlertText,
     DateTimeOffset? LastCheckedUtc,
-    string LastCheckedDisplayText);
+    string LastCheckedDisplayText,
+    int? ConfirmedPendingItemsCount = null,
+    ComponentUpdateState? VerifiedFrameworksState = null,
+    bool WorkshopHasAvailabilityWarning = false);

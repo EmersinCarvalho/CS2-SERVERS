@@ -10,14 +10,14 @@ namespace CS2Servers.Desktop.Tests;
 public sealed class Stage156ReleaseTests
 {
     [Fact]
-    public void VersionMetadata_Is210CleanWithoutPreviewSuffix()
+    public void VersionMetadata_ReportsStableReleaseWithoutPreviewSuffix()
     {
         Assert.Equal("CS2 Servers V2", AppMetadata.ProductName);
-        Assert.Equal("2.2.0", AppMetadata.Version);
+        Assert.Equal("2.2.4", AppMetadata.Version);
         Assert.DoesNotContain("preview", AppMetadata.Version, StringComparison.OrdinalIgnoreCase);
 
         using var vm = new PanelViewModel();
-        Assert.Contains("v2.2.0", vm.AppVersionDisplayText, StringComparison.Ordinal);
+        Assert.Contains("v2.2.4", vm.AppVersionDisplayText, StringComparison.Ordinal);
         Assert.DoesNotContain("preview", vm.AppVersionDisplayText, StringComparison.OrdinalIgnoreCase);
     }
 

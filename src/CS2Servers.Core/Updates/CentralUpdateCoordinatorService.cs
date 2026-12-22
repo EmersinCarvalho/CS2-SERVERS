@@ -22,6 +22,8 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
     private readonly FrameworkAutoUpdateService frameworkAutoService;
     private readonly WorkshopAutoUpdateService workshopAutoService;
     private readonly TimeProvider timeProvider;
+    private readonly Func<bool>? isAutomationPaused;
+    private readonly Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile;
 
     private readonly SemaphoreSlim tickGate = new(1, 1);
     private readonly SemaphoreSlim opGate = new(1, 1);
@@ -47,7 +49,9 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         MapRotationStore? rotationStore = null,
         QueryValveBuildDelegate? queryRemoteBuild = null,
         ComponentUpdateStore? store = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<bool>? isAutomationPaused = null,
+        Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile = null)
     {
         this.profileDirectory = Path.GetFullPath(profileDirectory);
         this.resolveInstallation = resolveInstallation;
@@ -60,6 +64,8 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         this.pluginAutoUpdate = pluginAutoUpdate;
         this.store = store ?? new ComponentUpdateStore();
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.isAutomationPaused = isAutomationPaused;
+        this.getOperationProfile = getOperationProfile;
 
         var rotStore = rotationStore ?? new MapRotationStore(this.profileDirectory);
         cs2Service = new Cs2AndSteamCmdUpdateService(
@@ -210,8 +216,28 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
     public async Task OnSchedulerTickAsync(CancellationToken token = default)
     {
         if (disposed || !initialized) return;
+        if (isAutomationPaused?.Invoke() == true) return;
+        var activeProfile = getOperationProfile?.Invoke() ?? CS2Servers.Contracts.AutonomousOperationProfile.Custom;
+        if (activeProfile == CS2Servers.Contracts.AutonomousOperationProfile.Manual) return;
+
         var installation = resolveInstallation();
         if (installation is null) return;
+
+        var (safeBase, safety) = BasePathSafetyValidator.ValidateForAutomaticWrite(installation.Root);
+        if (!safeBase)
+        {
+            var (bKey, _) = Cs2AndSteamCmdUpdateService.ResolveBaseIdentity(installation);
+            var doc = await store.LoadAsync(profileDirectory, token).ConfigureAwait(false);
+            var bsMap = new Dictionary<string, BaseUpdateSettings>(doc.BaseSettings, StringComparer.OrdinalIgnoreCase);
+            var curBs = bsMap.TryGetValue(bKey, out var existingBs) ? existingBs : new BaseUpdateSettings(bKey);
+            if (!curBs.HasPriorityAlert || curBs.PriorityAlertMessage != safety.Message)
+            {
+                bsMap[bKey] = curBs with { HasPriorityAlert = true, PriorityAlertMessage = safety.Message, PriorityAlertUtc = timeProvider.GetUtcNow() };
+                await store.SaveAsync(profileDirectory, doc with { BaseSettings = bsMap }, token).ConfigureAwait(false);
+                await ReloadSnapshotAsync(token).ConfigureAwait(false);
+            }
+            return;
+        }
 
         if (!await tickGate.WaitAsync(0, token).ConfigureAwait(false))
             return;
@@ -246,8 +272,10 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
                 await ReloadSnapshotAsync(ct).ConfigureAwait(false);
             }
 
-            // Enqueue eligible Automatic component updates only if base-level AutomaticUpdatesEnabled is authorized.
-            if (currentDoc.BaseSettings.TryGetValue(baseKey, out var bs) && bs.AutomaticUpdatesEnabled)
+            // Enqueue eligible Automatic component updates for Semiautomático (confirm-pending) or Automático (auto-apply).
+            bool allowEnqueue = activeProfile == CS2Servers.Contracts.AutonomousOperationProfile.Assisted ||
+                (currentDoc.BaseSettings.TryGetValue(baseKey, out var bs) && bs.AutomaticUpdatesEnabled);
+            if (allowEnqueue)
             {
                 var updated = currentDoc.Components
                     .Where(c => string.Equals(c.BaseCanonicalKey, baseKey, StringComparison.OrdinalIgnoreCase))
@@ -255,9 +283,13 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
                 foreach (var rec in updated)
                 {
                     if (!rec.UpdatePending ||
-                        rec.Policy != ComponentUpdatePolicy.Automatic ||
-                        !rec.AutomaticEnabled ||
                         rec.State is ComponentUpdateState.Incompatible or ComponentUpdateState.Restored or ComponentUpdateState.Failed)
+                    {
+                        continue;
+                    }
+
+                    if (activeProfile != CS2Servers.Contracts.AutonomousOperationProfile.Assisted &&
+                        (rec.Policy != ComponentUpdatePolicy.Automatic || !rec.AutomaticEnabled))
                     {
                         continue;
                     }
@@ -538,7 +570,56 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             hasAlert,
             alertText,
             lastCheck,
-            lastCheckStr);
+            lastCheckStr,
+            CountPendingItems(comps),
+            GetVerifiedFrameworksState(fwRecords),
+            wsRec?.CompatibilityState == ComponentCompatibilityState.Warning);
+    }
+
+    private static int? CountPendingItems(IEnumerable<ComponentUpdateRecord> components)
+    {
+        int count = 0;
+        foreach (var component in components.Where(c => c.UpdatePending))
+        {
+            if (component.ComponentKind == ManagedComponentKind.Workshop &&
+                component.ExtraMetadata?.TryGetValue("pendingWorkshopIds", out var ids) == true)
+            {
+                count += ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.Ordinal).Count();
+            }
+            else if (component.ComponentKind is ManagedComponentKind.Plugins or ManagedComponentKind.Workshop)
+            {
+                // Older records keep the aggregate count in the available-version label.
+                var version = component.LatestAvailableVersion;
+                int separator = version?.IndexOf(' ') ?? -1;
+                if (separator <= 1 || version![0] != '+' ||
+                    !int.TryParse(version.AsSpan(1, separator - 1), out var itemCount) || itemCount <= 0)
+                    return null;
+                count += itemCount;
+            }
+            else
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static ComponentUpdateState GetVerifiedFrameworksState(IReadOnlyList<ComponentUpdateRecord> records)
+    {
+        if (records.Count == 0)
+            return ComponentUpdateState.Unknown;
+        foreach (var state in new[] { ComponentUpdateState.Failed, ComponentUpdateState.Incompatible,
+                     ComponentUpdateState.UpdateAvailable, ComponentUpdateState.Updating,
+                     ComponentUpdateState.Downloading, ComponentUpdateState.Validating,
+                     ComponentUpdateState.WaitingForMaintenance, ComponentUpdateState.Checking, ComponentUpdateState.Restored })
+        {
+            if (records.Any(r => r.State == state))
+                return state;
+        }
+
+        return records.All(r => r.LastCheckUtc.HasValue && r.State == ComponentUpdateState.UpToDate)
+            ? ComponentUpdateState.UpToDate : ComponentUpdateState.Unknown;
     }
 
     public HttpCacheStats GetAggregatedHttpStats()

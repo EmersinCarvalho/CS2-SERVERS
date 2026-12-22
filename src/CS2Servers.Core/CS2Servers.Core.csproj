@@ -6,6 +6,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(UiPreview)' == 'true'">
+    <DefineConstants>$(DefineConstants);UI_PREVIEW</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\CS2Servers.Contracts\CS2Servers.Contracts.csproj" />
   </ItemGroup>

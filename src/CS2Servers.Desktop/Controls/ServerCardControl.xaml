@@ -1,10 +1,10 @@
 <UserControl x:Class="CS2Servers.Desktop.Controls.ServerCardControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Border x:Name="CardRoot" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-            BorderThickness="1" CornerRadius="10">
+    <Border x:Name="CardRoot" Background="{StaticResource BgCard}" BorderThickness="1" CornerRadius="10">
         <Border.Style>
             <Style TargetType="Border">
+                <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
                         <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
@@ -36,16 +36,20 @@
                     </Border>
 
                     <!-- Estado operacional (topo esquerdo) -->
-                    <Border Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,10,0,0">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource StatusLabel}" Focusable="False"/>
+                    <Border Style="{StaticResource StatusPillBorder}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,10,52,0">
+                        <StackPanel Orientation="Horizontal" ToolTip="{Binding CardStatusDetails}">
+                            <ContentControl Style="{StaticResource ShellStatus}" Content="{Binding CardStatus}" Margin="0,0,5,0"/>
+                            <TextBlock Text="{Binding CardStatusLabel}" FontSize="11.5" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                     </Border>
 
                     <!-- Menu opções adicionais (topo direito) -->
                     <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,10,0"
-                            Padding="8,4" Background="#CC0E1622" BorderBrush="{StaticResource BorderDefault}"
+                            Style="{StaticResource ShellIconButton}" Background="#CC0E1622" BorderBrush="{StaticResource BorderDefault}"
                             ToolTip="Mais opções" Click="OpenMoreMenu"
                             AutomationProperties.Name="Opções do servidor">
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE712;" FontSize="13" Foreground="{StaticResource TextPrimary}"/>
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphMore}"/>
                         <Button.ContextMenu>
                             <ContextMenu x:Name="CardContextMenu">
                                 <MenuItem Header="Gerir servidor" Click="OnManageClick"/>
@@ -62,72 +66,68 @@
                     <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10,0,10,8"
                             Background="#CC0E1622" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
                             CornerRadius="5" Padding="8,3">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Icon}" Text="&#xE707;" FontSize="11"
-                                       Foreground="{StaticResource AccentPrimary}" Margin="0,0,5,0"/>
-                            <TextBlock Text="{Binding DisplayMapName}" FontSize="11.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="180"/>
-                            <TextBlock Text=" · ativo" FontSize="11" Foreground="{StaticResource StatusSuccess}">
+                        <DockPanel ToolTip="{Binding CardMapDetails}" AutomationProperties.Name="{Binding CardMapDetails}">
+                            <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphMap}" Stroke="{StaticResource AccentPrimary}" Margin="0,0,5,0"/>
+                            <TextBlock Text="{Binding CardMapLabel}" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Collapsed"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsCurrentMapConfirmed}" Value="True">
-                                                <Setter Property="Visibility" Value="Visible"/>
+                                            <DataTrigger Binding="{Binding IsCurrentMapConfirmed}" Value="False">
+                                                <Setter Property="FontStyle" Value="Italic"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                        </StackPanel>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </Border>
 
-            <!-- Área de informações -->
-            <StackPanel Grid.Row="1" Margin="14,12,14,10">
+            <StackPanel Grid.Row="1" Margin="12,10,12,9">
                 <TextBlock Text="{Binding Data.Name}" FontSize="15.5" FontWeight="SemiBold"
                            Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Data.Name}"/>
 
-                <TextBlock Style="{StaticResource CaptionText}" Margin="0,3,0,10" TextTrimming="CharacterEllipsis">
-                    <Run Text="{Binding Mode, Mode=OneWay}"/>
-                    <Run Text=" · Porta "/>
-                    <Run Text="{Binding Data.Port, Mode=OneWay}"/>
-                    <Run Text=" · "/>
-                    <Run Text="{Binding UptimeCompactText, Mode=OneWay}"/>
-                </TextBlock>
+                <WrapPanel Margin="0,6,0,5">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,7,4" ToolTip="{Binding Mode, StringFormat=Modo de jogo · {0}}" AutomationProperties.Name="{Binding Mode, StringFormat=Modo de jogo · {0}}">
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphGame}" Stroke="{StaticResource TextSecondary}" Margin="0,0,5,0"/>
+                        <TextBlock Text="{Binding Mode}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,7,4" ToolTip="{Binding CardPortLabel, StringFormat=Porta configurada · {0}}" AutomationProperties.Name="{Binding CardPortLabel, StringFormat=Porta configurada · {0}}">
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphNetwork}" Stroke="{StaticResource TextSecondary}" Margin="0,0,5,0"/>
+                        <TextBlock Text="{Binding CardPortLabel}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,7,4" ToolTip="{Binding CardUptimeDetails}" AutomationProperties.Name="{Binding CardUptimeDetails}">
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphClock}" Stroke="{StaticResource TextSecondary}" Margin="0,0,5,0"/>
+                        <TextBlock Text="{Binding CardUptimeLabel}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </WrapPanel>
 
-                <!-- Jogadores e ocupação -->
-                <DockPanel Margin="0,0,0,5">
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding PlayersCompactText}" FontSize="12"
-                               FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                    <TextBlock Text="Jogadores" Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                <DockPanel Margin="0,0,0,5" ToolTip="{Binding CardPlayersDetails}" AutomationProperties.Name="{Binding CardPlayersDetails}">
+                    <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphUsers}" Stroke="{StaticResource TextSecondary}"/>
+                    <TextBlock Text="{Binding CardPlayersLabel}" FontSize="12" FontWeight="SemiBold"
+                               HorizontalAlignment="Right" Foreground="{StaticResource TextPrimary}"/>
                 </DockPanel>
-                <Border Height="5" CornerRadius="3" Background="{StaticResource BgInput}"
-                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" ClipToBounds="True">
-                    <Rectangle HorizontalAlignment="Stretch" VerticalAlignment="Stretch" RenderTransformOrigin="0,0.5">
-                        <Rectangle.Style>
-                            <Style TargetType="Rectangle">
-                                <Setter Property="Fill" Value="{StaticResource AccentPrimary}"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding HasConfirmedOccupancy}" Value="False">
-                                        <Setter Property="Fill" Value="Transparent"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Rectangle.Style>
-                        <Rectangle.RenderTransform>
-                            <ScaleTransform ScaleX="{Binding OccupancyRatio}" ScaleY="1"/>
-                        </Rectangle.RenderTransform>
-                    </Rectangle>
-                </Border>
+                <ProgressBar Value="{Binding CardOccupancy, Mode=OneWay}" ToolTip="{Binding CardPlayersDetails}"
+                             AutomationProperties.Name="{Binding CardPlayersDetails}">
+                    <ProgressBar.Style>
+                        <Style TargetType="ProgressBar" BasedOn="{StaticResource ShellProgress}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CardHasOccupancy}" Value="False">
+                                    <Setter Property="Visibility" Value="Hidden"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ProgressBar.Style>
+                </ProgressBar>
             </StackPanel>
 
             <!-- Área de ações -->
-            <DockPanel Grid.Row="2" Margin="14,0,14,14" LastChildFill="True">
+            <DockPanel Grid.Row="2" Margin="12,0,12,12" LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                    <Button Click="OnStartClick" Padding="9,6" Margin="0,0,6,0" ToolTip="Iniciar servidor"
+                    <Button Click="OnStartClick" MinHeight="32" MinWidth="32" Padding="6,3" Margin="0,0,6,0" ToolTip="Iniciar servidor"
                             AutomationProperties.Name="Iniciar servidor">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource SuccessButton}">
@@ -139,9 +139,9 @@
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE768;" FontSize="12"/>
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphPlay}"/>
                     </Button>
-                    <Button Click="OnStopClick" Padding="9,6" Margin="0,0,6,0" ToolTip="Parar servidor"
+                    <Button Click="OnStopClick" MinHeight="32" MinWidth="32" Padding="6,3" Margin="0,0,6,0" ToolTip="Parar servidor"
                             AutomationProperties.Name="Parar servidor">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource DangerButton}">
@@ -153,9 +153,9 @@
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE71A;" FontSize="12"/>
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphStop}"/>
                     </Button>
-                    <Button Click="OnRestartClick" Padding="9,6" ToolTip="Reiniciar servidor"
+                    <Button Click="OnRestartClick" MinHeight="32" MinWidth="32" Padding="6,3" ToolTip="Reiniciar servidor"
                             AutomationProperties.Name="Reiniciar servidor">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
@@ -167,11 +167,11 @@
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE777;" FontSize="12"/>
+                        <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphUpdate}"/>
                     </Button>
                 </StackPanel>
 
-                <Button Content="Gerir servidor" Click="OnManageClick" Padding="12,6" HorizontalAlignment="Stretch"/>
+                <Button Content="Gerir servidor" Click="OnManageClick" Style="{StaticResource ShellAction}" HorizontalAlignment="Stretch"/>
             </DockPanel>
         </Grid>
     </Border>

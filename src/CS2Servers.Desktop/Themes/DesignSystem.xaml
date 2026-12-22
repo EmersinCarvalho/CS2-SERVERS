@@ -4,5 +4,6 @@
         <ResourceDictionary Source="Colors.xaml"/>
         <ResourceDictionary Source="Typography.xaml"/>
         <ResourceDictionary Source="Controls.xaml"/>
+        <ResourceDictionary Source="ShellPresentation.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 </ResourceDictionary>

@@ -333,7 +333,7 @@ public sealed class Stage166COperationalTests : IDisposable
 
         byte[] pkg = Encoding.UTF8.GetBytes("dummy");
         var signed = ManifestSignatureService.SignManifest(new SelfUpdateManifest(
-            SelfUpdateManifestValidator.ExpectedProductId, 1, "2.3.0-lab.5", UpdateChannel.Preview,
+            SelfUpdateManifestValidator.ExpectedProductId, 1, "9.0.0-lab.5", UpdateChannel.Preview,
             DateTimeOffset.UtcNow, "win", "x64", "http://127.0.0.1:59991/pkg.zip", pkg.Length,
             Convert.ToHexStringLower(SHA256.HashData(pkg)), IpcProtocol.CurrentVersion, 1, "2.0.0", false, false, "Notas IPC", null),
             pub.KeyId, priv);
@@ -366,7 +366,7 @@ public sealed class Stage166COperationalTests : IDisposable
             IpcCommands.SelfUpdateAction,
             new SelfUpdateActionRequest("CheckNow"));
 
-        Assert.Equal("2.3.0-lab.5", checkedDto.AvailableVersion);
+        Assert.Equal("9.0.0-lab.5", checkedDto.AvailableVersion);
         Assert.Equal(SignatureStatus.Valid, checkedDto.SignatureStatus);
         Assert.Equal(SelfUpdateOperationState.Available, checkedDto.OperationState);
     }

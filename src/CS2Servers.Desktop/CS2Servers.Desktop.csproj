@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CS2Servers.Core\CS2Servers.Core.csproj" />
+    <Resource Include="Assets\CS2Servers.ico" />
     <Content Include="..\..\samples\catalogs\instances-4.json" Link="Demo\instances-4.json"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -12,6 +13,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\CS2Servers.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

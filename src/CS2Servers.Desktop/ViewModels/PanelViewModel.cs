@@ -21,6 +21,25 @@ public sealed record ActivityItem(DateTimeOffset Timestamp, string Category, str
 {
     public string TimeLabel => Timestamp.ToLocalTime().ToString("dd/MM HH:mm:ss");
     public string HeaderLine => $"{Category} · {TimeLabel}";
+    public string CompactTime => Timestamp.ToLocalTime().ToString("HH:mm");
+    public string ShellIcon => Category switch
+    {
+        "Backup" => "Backup",
+        "Base CS2" => "Game",
+        "Extensões" => "Plugin",
+        "Atualizações" or "Recuperação" => "Update",
+        "Ligação" => "Link",
+        "Automatização" or "Histórico" => "Clock",
+        "Ciclo de vida" when Message.StartsWith("Arranque", StringComparison.Ordinal) => "Play",
+        "Ciclo de vida" when Message.StartsWith("Paragem", StringComparison.Ordinal) => "Stop",
+        "Ciclo de vida" when Message.StartsWith("Reinício", StringComparison.Ordinal) => "Update",
+        "Ciclo de vida" => "Server",
+        "RCON" => "Worker",
+        _ => "Pulse"
+    };
+    public string CompactMessage => Message.StartsWith("Verificação integrada de atualizações concluída", StringComparison.Ordinal)
+        || Message == "Verificação de atualizações concluída." ? "Atualizações verificadas." : Message;
+    public string ShellDetails => $"{HeaderLine}\n{Message}";
 }
 
 public sealed record UnifiedConsoleLine(
@@ -29,7 +48,7 @@ public sealed record UnifiedConsoleLine(
     string FormattedText,
     string VisualKind);
 
-public sealed class PanelViewModel : ObservableObject, IDisposable
+public sealed partial class PanelViewModel : ObservableObject, IDisposable
 {
     private const int MaxActivityFeedEntries = 24;
     private const int MaxUnifiedConsoleLines = 400;
@@ -155,6 +174,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     {
         this.read = read;
         ownsArtworkService = artworkService is null;
+        RefreshShellUpdates();
         this.artworkService = artworkService ?? new MapArtworkService();
     }
 
@@ -594,6 +614,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             SystemHealthFreshnessText = "Sem dados recentes";
             SystemHealthTargetModule = "Settings";
             SystemHealthSummaryText = SystemHealthTitle;
+            NotifyShellHealth();
             return;
         }
 
@@ -606,6 +627,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             ? $"Atualizado {summary.DataCapturedAtUtc.ToLocalTime():HH:mm:ss}"
             : $"Dados antigos ({summary.DataCapturedAtUtc.ToLocalTime():dd/MM HH:mm})";
         SystemHealthSummaryText = summary.Title;
+        NotifyShellHealth();
     }
 
     public void ApplyNotificationSummary(NotificationQueryResponse? resp)
@@ -613,13 +635,16 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         if (resp is null) return;
         UnreadNotificationsCount = resp.UnreadCount;
         int activeTotal = resp.ActiveCriticalCount + resp.ActiveErrorCount + resp.ActiveWarningCount;
+        dashboardAlertCount = activeTotal;
         DashboardMaintAlertsSummaryText = IsMaintenanceActive
             ? "Manutenção ativa"
             : (activeTotal > 0 ? $"{activeTotal} alerta(s) ativo(s)" : "0 alertas ativos");
+        NotifyShellAlerts();
     }
 
     public void ApplyUpdateSummary(DashboardUpdateSummary summary)
     {
+        latestDashboardUpdateSummary = summary;
         UpdateCs2StatusText = summary.BaseCs2Text;
         UpdateFrameworksStatusText = summary.FrameworksText;
         UpdatePluginsStatusText = summary.PluginsText;
@@ -640,6 +665,8 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         DashboardUpdatesSubtitle = summary.HasPriorityAlert && !string.IsNullOrWhiteSpace(summary.PriorityAlertText)
             ? summary.PriorityAlertText
             : $"CS2: {summary.BaseCs2Text} · Ext: {summary.FrameworksText}";
+        RefreshShellUpdates();
+        NotifyShellAlerts();
     }
 
     public string UpdatesLastCheckedText
@@ -702,13 +729,18 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                     : "Atualizado"
             };
         }
+        RefreshShellUpdates();
         SelfUpdateStatusUpdated?.Invoke();
     }
 
     public bool IsWorkerModeEnabled
     {
         get => isWorkerModeEnabled;
-        internal set => Set(ref isWorkerModeEnabled, value);
+        internal set
+        {
+            if (Set(ref isWorkerModeEnabled, value))
+                NotifyShellWorker();
+        }
     }
 
     public bool IsWorkerConnected
@@ -777,6 +809,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                 Notify(nameof(IsCs2BaseActive));
                 Notify(nameof(IsMapsWorkshopActive));
                 Notify(nameof(IsExtensionsActive));
+                Notify(nameof(HideGlobalRightPanel));
                 Notify(nameof(IsAutomationsActive));
                 Notify(nameof(IsBackupsActive));
                 Notify(nameof(IsHistoryActive));
@@ -804,10 +837,11 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     public bool IsCs2BaseActive => ActiveSection == NavSection.Cs2Base;
     public bool IsMapsWorkshopActive => ActiveSection == NavSection.MapsWorkshop;
     public bool IsExtensionsActive => ActiveSection == NavSection.Extensions;
+    public bool HideGlobalRightPanel => IsExtensionsActive || IsCs2BaseActive;
     public bool IsAutomationsActive => ActiveSection == NavSection.Automations;
     public bool IsBackupsActive => ActiveSection == NavSection.Backups;
     public bool IsHistoryActive => ActiveSection == NavSection.History;
-    public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail;
+    public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail && ActiveSection != NavSection.Extensions;
 
     public string AppVersionDisplayText => $"{AppMetadata.ProductName} · v{AppMetadata.Version} ({AppMetadata.Platform})";
     public string ProfileDirectoryText => AppMetadata.GetProfileDirectory();
@@ -1158,6 +1192,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         ActivityFeed = itemsOnly.Take(12).ToArray();
         RecentActivities = itemsOnly.Take(8).Select(x => $"[{x.TimeLabel}] {x.Category}: {x.Message}").ToArray();
         Notify(nameof(HasNoRecentActivities));
+        Notify(nameof(DashboardRecentActivities));
         RebuildSelectedInstanceActivities();
     }
 
@@ -1278,10 +1313,11 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             ? $"Worker PID {status.ProcessId} · Online"
             : "Worker offline";
 
-        string cpu = status.CpuPercent is double c ? $"{c:F1}%" : "—";
-        string ram = $"{status.PrivateMemoryMb:F1} MiB";
-        string lat = roundTripMs is double ms ? $"{ms:F1} ms" : "—";
+        string cpu = status.IsOnline && status.CpuPercent is double c ? $"{c:F1}%" : "—";
+        string ram = status.IsOnline ? $"{status.PrivateMemoryMb:F1} MiB" : "—";
+        string lat = status.IsOnline && roundTripMs is double ms ? $"{ms:F1} ms" : "—";
         ManagerCpuText = cpu;
+        ShellCpuPercent = status.IsOnline ? status.CpuPercent : null;
         ManagerRamText = ram;
         ManagerUiLatencyText = lat;
         ManagerMetricsText = $"Worker (PID {status.ProcessId}): CPU {cpu} · RAM {ram} · IPC {lat}";
@@ -1294,6 +1330,9 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         DashboardWorkerSubtitle = status.IsOnline
             ? $"Ativo {TimeSpan.FromSeconds(status.UptimeSeconds):dd\\.hh\\:mm\\:ss} · {(LatestGovernanceSettings?.SelectedProfile.ToString() ?? (AutonomousSettings.StartWithWindows ? "Autónomo" : "Sessão"))}"
             : "Worker parado";
+        NotifyShellWorker();
+        NotifyShellAlerts();
+        Notify(nameof(ShellAllUpdated));
         WorkerStateUpdated?.Invoke();
     }
 
@@ -1404,6 +1443,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             catch { }
         }
 
+        NotifyShellAlerts();
         if (snap.RecentActivities.Count > 0)
             RecentActivities = snap.RecentActivities.ToArray();
         WorkerStateUpdated?.Invoke();
@@ -1419,13 +1459,25 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         ManagerRamText = "Worker desligado";
         ManagerUiLatencyText = "Sem ligação";
         ManagerMetricsText = reason;
+        DashboardMaintAlertsSubtitle = reason;
         ApplySystemHealth(null, isDataFresh: false);
         DashboardWorkerSummaryText = "Desligado";
         DashboardWorkerSubtitle = reason;
         DashboardUpdatesSummaryText = "Desconhecido";
         DashboardUpdatesSubtitle = "Worker desligado";
         DashboardMaintAlertsSummaryText = "Worker desligado";
-        DashboardLastBackupSummaryText = "Desconhecido";
+        DashboardLastBackupSummaryText = "Indisponível";
+        DashboardLastBackupSubtitle = reason;
+        ShellCpuPercent = null;
+        dashboardAlertCount = null;
+        latestDashboardUpdateSummary = null;
+        IsMaintenanceActive = false;
+        ActiveMaintenanceStatusText = "";
+        HasUpdatePriorityAlert = false;
+        UpdatePriorityAlertText = "";
+        UpdatesLastCheckedText = "Sem ligação ao Worker";
+        NotifyShellWorker();
+        NotifyShellAlerts();
         ApplySelfUpdateStatus(null);
         ManagerUpdateSummaryText = "Worker desligado";
 
@@ -1817,6 +1869,12 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         Notify(nameof(StartingServersCount));
         Notify(nameof(AttentionServersCount));
         Notify(nameof(OfflineServersCount));
+        Notify(nameof(ShellOnlineValue));
+        Notify(nameof(ShellOfflineValue));
+        Notify(nameof(ShellPlayersValue));
+        Notify(nameof(ShellServerCountDetails));
+        if (HasLocalMetrics && IsSystemHealthUnknown)
+            NotifyShellHealth();
         Notify(nameof(TotalServersSubtitle));
         Notify(nameof(OnlineServersSubtitle));
         Notify(nameof(OfflineServersSubtitle));

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using CS2Servers.Contracts;
 using CS2Servers.Core.Automation;
+using CS2Servers.Core.Governance;
 using CS2Servers.Core.Operations;
 using CS2Servers.Core.Updates;
 
@@ -67,6 +68,10 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
     private readonly Func<string, long> freeSpaceProvider;
     private readonly TimeProvider timeProvider;
     private readonly MaintenancePlayerWarningCoordinator warningCoordinator;
+    private readonly Func<bool>? isAutomationPaused;
+    private readonly Func<AutonomousOperationProfile>? getOperationProfile;
+    private readonly Func<string, InstanceOperationPolicyDto?>? getInstancePolicy;
+    private readonly Func<OperationDecisionRecord, CancellationToken, Task>? recordDecisionAsync;
 
     private readonly SemaphoreSlim stateGate = new(1, 1);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> baseCoordinatorGates = new(StringComparer.Ordinal);
@@ -95,7 +100,11 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         RconService? rconService = null,
         MaintenanceQueueStore? store = null,
         Func<string, long>? freeSpaceProvider = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<bool>? isAutomationPaused = null,
+        Func<AutonomousOperationProfile>? getOperationProfile = null,
+        Func<string, InstanceOperationPolicyDto?>? getInstancePolicy = null,
+        Func<OperationDecisionRecord, CancellationToken, Task>? recordDecisionAsync = null)
     {
         this.profileDirectory = Path.GetFullPath(profileDirectory);
         this.resolveInstallation = resolveInstallation;
@@ -106,11 +115,55 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         this.store = store ?? new MaintenanceQueueStore();
         this.freeSpaceProvider = freeSpaceProvider ?? DefaultFreeSpaceBytes;
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.isAutomationPaused = isAutomationPaused;
+        this.getOperationProfile = getOperationProfile;
+        this.getInstancePolicy = getInstancePolicy;
+        this.recordDecisionAsync = recordDecisionAsync;
         warningCoordinator = new MaintenancePlayerWarningCoordinator(rconService, this.timeProvider);
     }
 
     public MaintenancePlayerWarningCoordinator WarningCoordinator => warningCoordinator;
     public DateTimeOffset? GetNextMaintenanceWindowUtc() => MaintenanceWindowEvaluator.ComputeNextWindowStartUtc(timeProvider.GetUtcNow(), currentDoc.Policy);
+
+    public (DateTimeOffset? NextUtc, string? ActiveDeferralReason, int WaitingConfirmationCount, string? WaitingConfirmationSummary) GetEffectiveScheduleSummary(DateTimeOffset? nowOverride = null)
+    {
+        var now = nowOverride ?? timeProvider.GetUtcNow();
+        var doc = currentDoc;
+        var waiting = doc.Queue
+            .Where(q => q.State == MaintenanceOperationState.WaitingForMaintenance ||
+                        (q.State == MaintenanceOperationState.Deferred &&
+                         q.DeferReason?.Contains("Semiautomático", StringComparison.OrdinalIgnoreCase) == true))
+            .ToArray();
+
+        DateTimeOffset? nextRetry = doc.Queue
+            .Where(q => q.NextAttemptUtc.HasValue && q.NextAttemptUtc.Value >= now && !q.State.IsTerminal())
+            .OrderBy(q => q.NextAttemptUtc)
+            .Select(q => q.NextAttemptUtc)
+            .FirstOrDefault();
+
+        DateTimeOffset? nextWin = MaintenanceWindowEvaluator.ComputeNextWindowStartUtc(now, doc.Policy);
+        DateTimeOffset? nextUtc = (nextRetry, nextWin) switch
+        {
+            (DateTimeOffset r, DateTimeOffset w) => r < w ? r : w,
+            (DateTimeOffset r, null) => r,
+            (null, DateTimeOffset w) => w,
+            _ => null
+        };
+
+        string? deferralReason = doc.Queue
+            .Where(q => !string.IsNullOrWhiteSpace(q.DeferReason) && !q.State.IsTerminal())
+            .OrderByDescending(q => q.CreatedUtc)
+            .Select(q => q.DeferReason)
+            .FirstOrDefault();
+
+        string? waitingSummary = waiting.Length == 0
+            ? null
+            : waiting.Length == 1
+                ? waiting[0].Title
+                : $"{waiting.Length} operações aguardam confirmação ({waiting[0].Title}, ...)";
+
+        return (nextUtc, deferralReason, waiting.Length, waitingSummary);
+    }
 
     public MaintenanceStoreDocument GetSnapshot() => currentDoc;
 
@@ -763,15 +816,199 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
     public async Task ProcessPendingAsync(CancellationToken token = default)
     {
         if (disposed || !initialized) return;
+
+        bool paused = isAutomationPaused?.Invoke() == true;
+        var profile = getOperationProfile?.Invoke() ?? AutonomousOperationProfile.Custom;
+        bool stateChanged = false;
+
+        if (paused || profile is AutonomousOperationProfile.Manual or AutonomousOperationProfile.Assisted)
+        {
+            await stateGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var queue = currentDoc.Queue.ToList();
+                var now = timeProvider.GetUtcNow();
+                var heldRecords = new List<(MaintenanceOperationRecord Record, string Reason)>();
+
+                for (int i = 0; i < queue.Count; i++)
+                {
+                    var op = queue[i];
+                    if (op.Origin != MaintenanceOperationOrigin.Automatic || op.State.IsTerminal() || op.State.IsInProgress() || op.State == MaintenanceOperationState.RecoveryRequired)
+                        continue;
+
+                    bool requiresApproval = MaintenanceCompatibilityMatrix.RequiresServerStop(op.Kind) ||
+                        MaintenanceCompatibilityMatrix.GetAccessClass(op.Kind) == MaintenanceAccessClass.ExclusiveBaseWrite;
+
+                    if (paused)
+                    {
+                        const string reason = "Automações pausadas temporariamente";
+                        if (op.DeferReason != reason && op.State is MaintenanceOperationState.Pending or MaintenanceOperationState.WaitingForMaintenance or MaintenanceOperationState.Deferred)
+                        {
+                            queue[i] = op with
+                            {
+                                State = MaintenanceOperationState.Deferred,
+                                DeferReason = reason,
+                                Progress = new MaintenanceProgressInfo("Adiada (pausa)", null, reason)
+                            };
+                            heldRecords.Add((queue[i], reason));
+                            stateChanged = true;
+                        }
+                    }
+                    else if (profile == AutonomousOperationProfile.Assisted && requiresApproval)
+                    {
+                        const string reason = "Modo Semiautomático: aguarda confirmação do utilizador para instalar ou reiniciar.";
+                        if (op.State is MaintenanceOperationState.Pending or MaintenanceOperationState.Deferred && op.DeferReason != reason)
+                        {
+                            MaintenanceStateMachine.AssertTransition(op.State, MaintenanceOperationState.WaitingForMaintenance, op.RequiresValidation);
+                            queue[i] = op with
+                            {
+                                State = MaintenanceOperationState.WaitingForMaintenance,
+                                DeferReason = reason,
+                                NextAttemptUtc = null,
+                                Progress = new MaintenanceProgressInfo("Aguarda confirmação", null, reason)
+                            };
+                            heldRecords.Add((queue[i], reason));
+                            stateChanged = true;
+                        }
+                    }
+                }
+
+                if (stateChanged)
+                {
+                    currentDoc = currentDoc with { Queue = queue };
+                    await store.SaveAsync(profileDirectory, currentDoc, token).ConfigureAwait(false);
+                }
+
+                foreach (var (rec, rsn) in heldRecords)
+                {
+                    await EmitDecisionAsync(new OperationDecisionRecord(
+                        Guid.NewGuid().ToString("N")[..12],
+                        rec.Title,
+                        rec.AffectedInstanceIds.FirstOrDefault(),
+                        rsn,
+                        rec.CreatedUtc,
+                        now,
+                        true,
+                        "Adiada",
+                        "Automática"), token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+            }
+
+            if (stateChanged)
+                using (MaintenanceAmbientScope.Suppress())
+                StateChanged?.Invoke();
+        }
+
         var batches = TryBuildCompatibleBatch();
         foreach (var batch in batches)
         {
             token.ThrowIfCancellationRequested();
-            if (batch.Operations.All(op => handlers.ContainsKey(op.Kind)))
+            if (!batch.Operations.All(op => handlers.ContainsKey(op.Kind)))
+                continue;
+
+            bool hasOnlyAutomatic = batch.Operations.All(op => op.Origin == MaintenanceOperationOrigin.Automatic);
+            if (hasOnlyAutomatic)
             {
-                await ExecuteBatchAsync(batch, token).ConfigureAwait(false);
+                if (paused)
+                    continue;
+                if (profile == AutonomousOperationProfile.Manual)
+                    continue;
+                if (profile == AutonomousOperationProfile.Assisted &&
+                    batch.Operations.Any(op =>
+                        MaintenanceCompatibilityMatrix.RequiresServerStop(op.Kind) ||
+                        MaintenanceCompatibilityMatrix.GetAccessClass(op.Kind) == MaintenanceAccessClass.ExclusiveBaseWrite))
+                {
+                    continue;
+                }
+            }
+            else if (paused || profile is AutonomousOperationProfile.Manual or AutonomousOperationProfile.Assisted)
+            {
+                var manualOps = batch.Operations.Where(op => op.Origin == MaintenanceOperationOrigin.Manual).ToArray();
+                if (manualOps.Length == 0)
+                    continue;
+                var manualBatch = batch with
+                {
+                    Operations = manualOps,
+                    CombinedAffectedInstanceIds = manualOps.SelectMany(o => o.AffectedInstanceIds).Distinct(StringComparer.Ordinal).ToArray(),
+                    RequiresServerStop = manualOps.Any(o => MaintenanceCompatibilityMatrix.RequiresServerStop(o.Kind))
+                };
+                await ExecuteBatchAsync(manualBatch, token).ConfigureAwait(false);
+                continue;
+            }
+
+            await ExecuteBatchAsync(batch, token).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<int> ConfirmPendingOperationsAsync(string? operationId = null, CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await EnsureInitializedAsync(token).ConfigureAwait(false);
+
+        int confirmed = 0;
+        var confirmedTitles = new List<MaintenanceOperationRecord>();
+        await stateGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var queue = currentDoc.Queue.ToList();
+            for (int i = 0; i < queue.Count; i++)
+            {
+                var op = queue[i];
+                if (operationId is not null && !string.Equals(op.Id, operationId, StringComparison.Ordinal))
+                    continue;
+                if (op.State is not (MaintenanceOperationState.WaitingForMaintenance or MaintenanceOperationState.Deferred))
+                    continue;
+
+                MaintenanceStateMachine.AssertTransition(op.State, MaintenanceOperationState.Pending, op.RequiresValidation);
+                queue[i] = op with
+                {
+                    Origin = MaintenanceOperationOrigin.Manual,
+                    State = MaintenanceOperationState.Pending,
+                    NextAttemptUtc = null,
+                    DeferReason = null,
+                    Progress = new MaintenanceProgressInfo("Confirmada pelo utilizador", null, "A aguardar execução na fila.")
+                };
+                confirmedTitles.Add(queue[i]);
+                confirmed++;
+            }
+
+            if (confirmed > 0)
+            {
+                currentDoc = currentDoc with { Queue = queue };
+                await store.SaveAsync(profileDirectory, currentDoc, token).ConfigureAwait(false);
             }
         }
+        finally
+        {
+            stateGate.Release();
+        }
+
+        if (confirmed > 0)
+        {
+            var now = timeProvider.GetUtcNow();
+            foreach (var rec in confirmedTitles)
+            {
+                await EmitDecisionAsync(new OperationDecisionRecord(
+                    Guid.NewGuid().ToString("N")[..12],
+                    rec.Title,
+                    rec.AffectedInstanceIds.FirstOrDefault(),
+                    "Operação confirmada manualmente para execução.",
+                    now,
+                    now,
+                    true,
+                    "Confirmada",
+                    "Manual"), token).ConfigureAwait(false);
+            }
+            using (MaintenanceAmbientScope.Suppress())
+                StateChanged?.Invoke();
+            await ProcessPendingAsync(token).ConfigureAwait(false);
+        }
+
+        return confirmed;
     }
 
     public async Task<IReadOnlyList<MaintenanceOperationRecord>> ExecuteBatchAsync(
@@ -1010,12 +1247,39 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         var policy = currentDoc.Policy;
         var nowUtc = timeProvider.GetUtcNow();
 
-        // Check configured maintenance window (with timezone, DST and cross-midnight support) for automatic destructive updates
+        // Guard any exclusive base write or automatic write operation against V1 or unconfirmed base ownership
+        if (MaintenanceCompatibilityMatrix.GetAccessClass(request.Kind) == MaintenanceAccessClass.ExclusiveBaseWrite)
+        {
+            string? checkRoot = resolveInstallation()?.Root ?? Path.GetDirectoryName(basePhysicalPath);
+            var (safeToWrite, safety) = BasePathSafetyValidator.ValidateForAutomaticWrite(checkRoot);
+            if (!safeToWrite)
+                return (false, safety.Message, [], []);
+        }
+
+        // Check configured maintenance window (with timezone, DST, cross-midnight and per-instance overrides) for automatic destructive updates
         if (requiresServerStop && request.Origin == MaintenanceOperationOrigin.Automatic && !request.ForceAuthorization)
         {
             var winEval = MaintenanceWindowEvaluator.EvaluateWindow(nowUtc, policy);
             if (!winEval.IsWithinWindow)
                 return (false, winEval.DeferReason ?? "Fora da janela autorizada de manutenção.", [], []);
+
+            if (getInstancePolicy is not null)
+            {
+                foreach (string instId in request.AffectedInstanceIds)
+                {
+                    var instPol = getInstancePolicy(instId);
+                    if (instPol is null) continue;
+                    TimeOnly? iStart = TimeOnly.TryParseExact(instPol.MaintenanceWindowStartLocal, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var s) ? s : null;
+                    TimeOnly? iEnd = TimeOnly.TryParseExact(instPol.MaintenanceWindowEndLocal, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var e) ? e : null;
+                    if (iStart.HasValue && iEnd.HasValue)
+                    {
+                        var overridePolicy = policy with { WindowStartLocal = iStart, WindowEndLocal = iEnd };
+                        var iEval = MaintenanceWindowEvaluator.EvaluateWindow(nowUtc, overridePolicy);
+                        if (!iEval.IsWithinWindow)
+                            return (false, $"Instância '{instId}': {iEval.DeferReason}", [], []);
+                    }
+                }
+            }
         }
 
         // Check disk space before destructive write or backup
@@ -1033,7 +1297,6 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         var allProfiles = resolveProfiles();
         var affected = allProfiles.Where(p =>
         {
-            // Match profiles belonging to this normalized base
             bool sameBase = normInstall is not null && string.Equals(normInstall.CanonicalKey, baseCanonicalKey, StringComparison.Ordinal);
             if (!sameBase && request.AffectedInstanceIds.Count == 0) return false;
             return request.AffectedInstanceIds.Count == 0 ||
@@ -1062,42 +1325,86 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
                 recPolicy.Enabled));
         }
 
-        bool enforcePlayerCheck = requiresServerStop && !request.ForceAuthorization &&
-            (policy.OnlyWhenNoHumanPlayers || policy.ConnectedPlayersPolicy != ConnectedPlayersMaintenancePolicy.WarnAndProceedWhenUrgent);
-        bool urgentBypassAllowed = policy.AllowUrgentSecurityBypass && policy.ConnectedPlayersPolicy == ConnectedPlayersMaintenancePolicy.WarnAndProceedWhenUrgent;
-
-        if (enforcePlayerCheck && !urgentBypassAllowed)
+        var activeTargets = snapshots.Where(s => s.WasActive).ToArray();
+        var effectivePlayersPolicy = policy.ConnectedPlayersPolicy;
+        if (getInstancePolicy is not null && activeTargets.Length > 0)
         {
-            var activeTargets = snapshots.Where(s => s.WasActive).ToArray();
-            if (activeTargets.Length > 0)
+            foreach (var s in activeTargets)
             {
-                if (policy.ConnectedPlayersPolicy == ConnectedPlayersMaintenancePolicy.BlockAlways)
-                    return (false, $"Política configurada para bloquear manutenção com {activeTargets.Length} servidor(es) ativo(s).", affected, [.. snapshots]);
+                var ov = getInstancePolicy(s.InstanceId)?.ConnectedPlayersPolicyOverride;
+                if (ov.HasValue && GetRestrictivenessRank(ov.Value) > GetRestrictivenessRank(effectivePlayersPolicy))
+                    effectivePlayersPolicy = ov.Value;
+            }
+        }
 
-                if (rconService is null)
-                    return (false, "RCON indisponível para confirmar ausência de jogadores nas instâncias ativas.", affected, [.. snapshots]);
+        bool enforcePlayerCheck = requiresServerStop && !request.ForceAuthorization &&
+            (policy.OnlyWhenNoHumanPlayers || effectivePlayersPolicy != ConnectedPlayersMaintenancePolicy.WarnAndProceedWhenUrgent);
+        bool urgentBypassAllowed = policy.AllowUrgentSecurityBypass && effectivePlayersPolicy == ConnectedPlayersMaintenancePolicy.WarnAndProceedWhenUrgent;
 
-                foreach (var s in activeTargets)
+        if (enforcePlayerCheck && !urgentBypassAllowed && activeTargets.Length > 0)
+        {
+            if (effectivePlayersPolicy == ConnectedPlayersMaintenancePolicy.BlockAlways)
+                return (false, $"Política configurada para bloquear manutenção com {activeTargets.Length} servidor(es) ativo(s).", affected, [.. snapshots]);
+
+            if (effectivePlayersPolicy == ConnectedPlayersMaintenancePolicy.ExecuteOnSchedule)
+            {
+                var profTargets = activeTargets
+                    .Select(s => affected.FirstOrDefault(p => p.Instance.Id == s.InstanceId))
+                    .Where(p => p is not null)
+                    .Cast<InstanceLaunchProfile>()
+                    .ToArray();
+                if (profTargets.Length > 0 && rconService is not null)
                 {
-                    if (s.PreState != InstanceLifecycleState.Ready)
-                        return (false, $"Instância '{s.InstanceName}' em estado transitório ({s.PreState}).", affected, [.. snapshots]);
+                    await warningCoordinator.DispatchDueWarningsAsync(
+                        "sched-" + request.Kind,
+                        request.Title,
+                        profTargets,
+                        nowUtc,
+                        policy,
+                        token).ConfigureAwait(false);
+                }
+                return (true, null, affected, [.. snapshots]);
+            }
 
-                    var prof = affected.First(p => p.Instance.Id == s.InstanceId);
-                    try
-                    {
-                        var players = await rconService.QueryPlayersAsync(prof.Instance.Id, prof.Instance.Port, token).ConfigureAwait(false);
-                        if (!players.IsParsed)
-                            return (false, $"Contagem de jogadores desconhecida em '{s.InstanceName}' (não assume 0 jogadores).", affected, [.. snapshots]);
+            if (rconService is null)
+                return (false, "RCON indisponível para confirmar ausência de jogadores nas instâncias ativas.", affected, [.. snapshots]);
 
-                        int humans = players.Players.Count(pl => !pl.IsBot);
-                        if (humans > 0)
-                            return (false, $"'{s.InstanceName}' possui {humans} jogador(es) humano(s) ligado(s).", affected, [.. snapshots]);
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                    catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
+            foreach (var s in activeTargets)
+            {
+                if (s.PreState != InstanceLifecycleState.Ready)
+                    return (false, $"Instância '{s.InstanceName}' em estado transitório ({s.PreState}).", affected, [.. snapshots]);
+
+                var prof = affected.First(p => p.Instance.Id == s.InstanceId);
+                try
+                {
+                    var players = await rconService.QueryPlayersAsync(prof.Instance.Id, prof.Instance.Port, token).ConfigureAwait(false);
+                    if (!players.IsParsed)
+                        return (false, $"Contagem de jogadores desconhecida em '{s.InstanceName}' (não assume 0 jogadores).", affected, [.. snapshots]);
+
+                    int humans = players.Players.Count(pl => !pl.IsBot);
+                    if (humans > 0)
                     {
-                        return (false, $"Falha RCON ao confirmar jogadores em '{s.InstanceName}': {ex.Message}", affected, [.. snapshots]);
+                        if (effectivePlayersPolicy == ConnectedPlayersMaintenancePolicy.WarnAndDefer)
+                        {
+                            try
+                            {
+                                string warnMsg = MaintenancePlayerWarningCoordinator.FormatSafeMessage(
+                                    "Manutencao ({motivo}) adiada: {servidor} possui jogadores ligados.",
+                                    request.Title,
+                                    Math.Max(60, policy.BaseBackoffMinutes * 60),
+                                    prof.Instance.Name);
+                                await rconService.SendCommandAsync(prof.Instance.Id, prof.Instance.Port, RconCommandBuilder.BuildSay(warnMsg), token).ConfigureAwait(false);
+                            }
+                            catch { }
+                            return (false, $"Jogadores avisados em '{s.InstanceName}' ({humans} ligado(s)); manutenção adiada.", affected, [.. snapshots]);
+                        }
+                        return (false, $"'{s.InstanceName}' possui {humans} jogador(es) humano(s) ligado(s).", affected, [.. snapshots]);
                     }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
+                {
+                    return (false, $"Falha RCON ao confirmar jogadores em '{s.InstanceName}': {ex.Message}", affected, [.. snapshots]);
                 }
             }
         }
@@ -1180,6 +1487,7 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
 
     private async Task DeferRecordAsync(string opId, string reason, TimeSpan? delayOverride, CancellationToken token)
     {
+        MaintenanceOperationRecord? deferredSnapshot = null;
         await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -1193,13 +1501,14 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
 
             var delay = delayOverride ?? TimeSpan.FromMinutes(Math.Max(1, currentDoc.Policy.BaseBackoffMinutes));
             var nextAttempt = timeProvider.GetUtcNow().Add(delay);
-            queue[idx] = op with
+            deferredSnapshot = op with
             {
                 State = MaintenanceOperationState.Deferred,
                 DeferReason = reason,
                 NextAttemptUtc = nextAttempt,
                 Progress = new MaintenanceProgressInfo("Adiada", null, reason)
             };
+            queue[idx] = deferredSnapshot;
             warningCoordinator.RescheduleOnDefer(opId, nextAttempt);
             currentDoc = currentDoc with { Queue = queue };
             await store.SaveAsync(profileDirectory, currentDoc, token).ConfigureAwait(false);
@@ -1208,12 +1517,26 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         {
             stateGate.Release();
         }
+        if (deferredSnapshot is not null)
+        {
+            await EmitDecisionAsync(new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                deferredSnapshot.Title,
+                deferredSnapshot.AffectedInstanceIds.FirstOrDefault(),
+                reason,
+                deferredSnapshot.StartedUtc ?? deferredSnapshot.CreatedUtc,
+                timeProvider.GetUtcNow(),
+                true,
+                "Adiada",
+                deferredSnapshot.Origin == MaintenanceOperationOrigin.Manual ? "Manual" : "Automática"), token).ConfigureAwait(false);
+        }
         using (MaintenanceAmbientScope.Suppress())
             StateChanged?.Invoke();
     }
 
     private async Task FinalizeRecordAsync(string opId, MaintenanceHandlerResult outcome, CancellationToken token)
     {
+        OperationDecisionRecord? finalDecisionRecord = null;
         await stateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -1297,13 +1620,42 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
             }
 
             await store.SaveAsync(profileDirectory, currentDoc, token).ConfigureAwait(false);
+            finalDecisionRecord = new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                updated.Title,
+                updated.AffectedInstanceIds.FirstOrDefault(),
+                outcome.Summary,
+                updated.StartedUtc ?? updated.CreatedUtc,
+                now,
+                outcome.Succeeded,
+                nextState.ToDisplayLabel(),
+                updated.Origin == MaintenanceOperationOrigin.Manual ? "Manual" : "Automática");
         }
         finally
         {
             stateGate.Release();
         }
+        if (finalDecisionRecord is not null)
+            await EmitDecisionAsync(finalDecisionRecord, CancellationToken.None).ConfigureAwait(false);
         using (MaintenanceAmbientScope.Suppress())
             StateChanged?.Invoke();
+    }
+
+    private static int GetRestrictivenessRank(ConnectedPlayersMaintenancePolicy p) => p switch
+    {
+        ConnectedPlayersMaintenancePolicy.BlockAlways => 5,
+        ConnectedPlayersMaintenancePolicy.DeferUntilEmpty => 4,
+        ConnectedPlayersMaintenancePolicy.WarnAndDefer => 3,
+        ConnectedPlayersMaintenancePolicy.WarnAndProceedWhenUrgent => 2,
+        ConnectedPlayersMaintenancePolicy.ExecuteOnSchedule => 1,
+        _ => 4
+    };
+
+    private async Task EmitDecisionAsync(OperationDecisionRecord record, CancellationToken token)
+    {
+        if (recordDecisionAsync is null) return;
+        try { await recordDecisionAsync(record, token).ConfigureAwait(false); }
+        catch { }
     }
 
     private async Task EnsureInitializedAsync(CancellationToken token)

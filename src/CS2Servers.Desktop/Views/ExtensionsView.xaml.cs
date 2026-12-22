@@ -3,28 +3,61 @@ using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Operations;
+using CS2Servers.Desktop.Controls;
 using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.Services;
 using CS2Servers.Desktop.ViewModels;
-using Microsoft.Win32;
 
 namespace CS2Servers.Desktop.Views;
 
+public enum ExtensionsTabKind
+{
+    Installed = 0,
+    Available = 1,
+    Updates = 2,
+    History = 3
+}
+
+public sealed record ExtensionUnifiedHistoryRow(
+    DateTimeOffset TimestampUtc,
+    string Kind,
+    string Category,
+    string Title,
+    string Detail,
+    Brush BadgeForeground,
+    Brush BadgeBackground)
+{
+    public string TimestampText => TimestampUtc.LocalDateTime.ToString("g");
+}
+
 public partial class ExtensionsView : UserControl, IModuleView
 {
-    private static readonly SolidColorBrush CompatOkBrush = FreezeBrush(0x34, 0xD3, 0x99);
-    private static readonly SolidColorBrush CompatWarnBrush = FreezeBrush(0xFB, 0xBF, 0x24);
-    private static readonly SolidColorBrush CompatErrBrush = FreezeBrush(0xF8, 0x71, 0x71);
-    private static readonly SolidColorBrush CompatInfoBrush = FreezeBrush(0x5E, 0xEA, 0xD4);
-    private static readonly SolidColorBrush CompatUnknownBrush = FreezeBrush(0x94, 0xA3, 0xB8);
+    private static readonly SolidColorBrush BrushSuccess = Freeze(0x34, 0xD3, 0x99);
+    private static readonly SolidColorBrush BrushSuccessBg = Freeze(0x1F, 0x34, 0xD3, 0x99);
+    private static readonly SolidColorBrush BrushWarning = Freeze(0xFB, 0xBF, 0x24);
+    private static readonly SolidColorBrush BrushWarningBg = Freeze(0x1F, 0xFB, 0xBF, 0x24);
+    private static readonly SolidColorBrush BrushError = Freeze(0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush BrushErrorBg = Freeze(0x1F, 0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush BrushInfo = Freeze(0x60, 0xA5, 0xFA);
+    private static readonly SolidColorBrush BrushInfoBg = Freeze(0x1F, 0x60, 0xA5, 0xFA);
+    private static readonly SolidColorBrush BrushMuted = Freeze(0x94, 0xA3, 0xB8);
+    private static readonly SolidColorBrush BrushMutedBg = Freeze(0x1A, 0x94, 0xA3, 0xB8);
 
-    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    private static SolidColorBrush Freeze(byte r, byte g, byte b)
     {
         var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static SolidColorBrush Freeze(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         brush.Freeze();
         return brush;
     }
@@ -45,118 +78,26 @@ public partial class ExtensionsView : UserControl, IModuleView
     private Dictionary<FrameworkKind, FrameworkReleaseInfo> latestReleases = new();
     private IReadOnlyList<FrameworkStatus> frameworkStatuses = [];
     private IReadOnlyList<InstalledPluginInfo> allPlugins = [];
+    private IReadOnlyList<ExtensionComponentItem> allComponents = [];
     private IReadOnlyList<ExtensionHistoryEntry> allHistory = [];
+    private IReadOnlyList<ExtensionUnifiedHistoryRow> allUnifiedHistory = [];
     private IReadOnlyList<string>? lastMetaVersionLines;
     private IReadOnlyList<string>? lastMetaListLines;
     private IReadOnlyList<string>? lastCssPluginsLines;
+
+    private ExtensionsTabKind activeTab = ExtensionsTabKind.Installed;
+    private string? selectedComponentId;
+    private bool hasCheckedRemoteThisSession;
+    private double lastAvailableWidth = 1080;
+    private bool suppressSelectionEvents;
+    private bool detailManuallyClosed;
+    private Action? pendingFeedbackAction;
+    private Action? pendingEmptyStateAction;
+    private ExtensionDetailsDialog? activeNarrowDialog;
+
     private readonly CancellationTokenSource lifetimeCts = new();
     private CancellationTokenSource? activeCts;
-    private bool syncingIntervalCombo;
     private bool disposed;
-
-    public sealed class FrameworkCardItem(FrameworkStatus status)
-    {
-        public FrameworkStatus Status { get; } = status;
-        public string DescriptionText => Status.Kind switch
-        {
-            FrameworkKind.MetamodSource => "Carregador base de plugins nativos para Source 2 / CS2.",
-            FrameworkKind.CounterStrikeSharp => "Runtime .NET gerido sobre Metamod para plugins C# do CS2.",
-            FrameworkKind.Cs2Fixes => "Extensão comunitária opcional em Metamod com ajustes de servidor.",
-            _ => "Framework compatível com CS2."
-        };
-        public string CompatibilityLabel => Status.HasCompatibilityWarning
-            ? "Aviso de compatibilidade"
-            : (Status.IsInstalled ? "Compatível V2" : "Estado por verificar");
-        public Brush CompatibilityBrush => Status.HasCompatibilityWarning
-            ? CompatWarnBrush
-            : (Status.IsInstalled ? CompatOkBrush : CompatUnknownBrush);
-        public string DependenciesText => Status.Dependencies.Count == 0
-            ? "Sem dependências."
-            : "Dependências: " + string.Join(", ", Status.Dependencies);
-    }
-
-    public sealed class PluginCardItem
-    {
-        public PluginCardItem(InstalledPluginInfo plugin) => Plugin = plugin;
-        public InstalledPluginInfo Plugin { get; }
-        public string IconGlyph => Plugin.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? "MM" : "C#";
-        public string InstalledVersionBadge => Plugin.DisplayVersion == "Desconhecida" ? "v?" : $"v{Plugin.DisplayVersion}";
-        public string ToggleLabel => Plugin.IsEnabled ? "Desativar" : "Ativar";
-        public bool HasRepository => !string.IsNullOrWhiteSpace(Plugin.GitHubRepository);
-        public bool CanUpdateNow => HasRepository && Plugin.UpdatePolicy != PluginUpdatePolicy.Pinned;
-
-        public string RepoSuffixText => HasRepository ? $" · GitHub: {Plugin.GitHubRepository}" : " · Origem local / sem repositório";
-        public string LatestVersionText => !string.IsNullOrWhiteSpace(Plugin.LatestAvailableVersion)
-            ? Plugin.LatestAvailableVersion!
-            : (HasRepository ? "Não verificada" : "Sem origem GitHub");
-        public string LastCheckedText => Plugin.LastCheckedUtc.HasValue
-            ? Plugin.LastCheckedUtc.Value.LocalDateTime.ToString("g")
-            : "Nunca";
-        public string DependenciesSummaryText => Plugin.Dependencies.Count == 0
-            ? "Nenhuma declarada"
-            : string.Join(", ", Plugin.Dependencies);
-
-        public string AutoUpdateBadgeText => Plugin.UpdatePolicy switch
-        {
-            PluginUpdatePolicy.Automatic => "Auto-update: Ativo",
-            PluginUpdatePolicy.Pinned => string.IsNullOrWhiteSpace(Plugin.PinnedVersion)
-                ? "Versão fixa"
-                : $"Fixa: v{Plugin.PinnedVersion}",
-            _ => "Auto-update: Manual"
-        };
-
-        public Brush AutoUpdateBrush => Plugin.UpdatePolicy switch
-        {
-            PluginUpdatePolicy.Automatic => CompatOkBrush,
-            PluginUpdatePolicy.Pinned => CompatInfoBrush,
-            _ => CompatUnknownBrush
-        };
-
-        public Brush LatestVersionBrush => Plugin.HasUpdateAvailable ? CompatWarnBrush : CompatOkBrush;
-
-        public Brush OperationalStateBrush => Plugin.OperationalState switch
-        {
-            PluginOperationalState.Loaded or PluginOperationalState.UpToDate => CompatOkBrush,
-            PluginOperationalState.Loading
-                or PluginOperationalState.UpdateAvailable
-                or PluginOperationalState.AwaitingMaintenance
-                or PluginOperationalState.MissingDependency => CompatWarnBrush,
-            PluginOperationalState.Incompatible or PluginOperationalState.LoadFailed => CompatErrBrush,
-            PluginOperationalState.Installed => CompatInfoBrush,
-            _ => CompatUnknownBrush
-        };
-
-        public Brush ServerLoadBrush => Plugin.ServerLoadState switch
-        {
-            PluginServerLoadState.ConfirmedLoaded => CompatOkBrush,
-            PluginServerLoadState.Loading or PluginServerLoadState.ConfirmedNotLoaded => CompatWarnBrush,
-            PluginServerLoadState.FailedToLoad => CompatErrBrush,
-            _ => CompatUnknownBrush
-        };
-
-        public Brush DetailTextBrush => Plugin.IsQuarantined || Plugin.IsIncompatible || Plugin.ServerLoadState == PluginServerLoadState.FailedToLoad
-            ? CompatErrBrush
-            : (!string.IsNullOrWhiteSpace(Plugin.QueueStatusDetail)
-                || !string.IsNullOrWhiteSpace(Plugin.CompatibilityWarning)
-                || Plugin.HasMissingDependency
-                || Plugin.ServerLoadState == PluginServerLoadState.Loading
-                ? CompatWarnBrush
-                : CompatUnknownBrush);
-
-        public string WarningOrDetail
-        {
-            get
-            {
-                if (Plugin.IsQuarantined)
-                    return $"Quarentena: {Plugin.QuarantineReason ?? "Versão falhou na validação pós-atualização."}";
-                if (Plugin.ActiveQueueState is { } qs && !qs.IsTerminal())
-                    return $"Fila ({qs.ToDisplayLabel()}): {Plugin.QueueStatusDetail ?? Plugin.ServerLoadDetail}";
-                if (!string.IsNullOrWhiteSpace(Plugin.CompatibilityWarning))
-                    return $"Aviso: {Plugin.CompatibilityWarning}";
-                return Plugin.ServerLoadDetail;
-            }
-        }
-    }
 
     public ExtensionsView(
         PanelViewModel panel,
@@ -182,31 +123,81 @@ public partial class ExtensionsView : UserControl, IModuleView
         frameworkService = sharedFrameworkService ?? new FrameworkManagerService(http, historyStore);
         pluginService = sharedPluginService ?? new PluginManagerService(http, historyStore);
         this.autoUpdateService = autoUpdateService;
+
+        WireDetailPanel(InlineDetailPanel, closeOnAction: false);
     }
 
     public bool HasActiveOperation => activeCts is not null;
-    public string ActiveOperationDescription => "Gestão / transferência de frameworks e plugins";
+    public string ActiveOperationDescription => "Gestão / transferência de frameworks, extensões e plugins";
     public event Action? ActiveOperationCompleted;
+    public event Action<bool>? BusyStateChanged;
+
+    public bool IsNarrowDetailMode => lastAvailableWidth < 820;
+    public ExtensionsTabKind ActiveTab => activeTab;
+
+    public static int CalculateDetailPanelWidth(double availableWidth)
+    {
+        if (availableWidth < 820) return 0;
+        if (availableWidth < 1020) return 305;
+        return 345;
+    }
+
+    public static string FormatConditionalTabLabel(string baseLabel, int count) =>
+        count > 0 ? $"{baseLabel} ({count})" : baseLabel;
+
+    public static IReadOnlyList<ExtensionComponentItem> BuildUnifiedList(
+        IReadOnlyList<FrameworkStatus> frameworks,
+        IReadOnlyList<InstalledPluginInfo> plugins,
+        string? associatedInstancesText = null,
+        Func<FrameworkStatus, string?>? frameworkConfigSummary = null,
+        Func<InstalledPluginInfo, string?>? pluginConfigSummary = null)
+    {
+        var items = new List<ExtensionComponentItem>(frameworks.Count + plugins.Count);
+        foreach (var fw in frameworks)
+            items.Add(new ExtensionComponentItem(fw, associatedInstancesText, frameworkConfigSummary?.Invoke(fw)));
+        foreach (var plugin in plugins)
+            items.Add(new ExtensionComponentItem(plugin, associatedInstancesText, pluginConfigSummary?.Invoke(plugin)));
+
+        return items
+            .OrderBy(i => i.SortGroup)
+            .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public void TriggerAddPlugin() => OpenSmartImportInternal();
+    public void TriggerCheckAllUpdates() => CheckAllUpdatesInternal();
+    public void FocusSearchBox()
+    {
+        ComponentSearchBox.Focus();
+        ComponentSearchBox.SelectAll();
+    }
 
     public void SaveUiState(ModuleUiStateCache cache)
     {
         cache.Save(NavSection.Extensions, new ModuleUiState(
-            SelectedTabIndex: ExtTabs.SelectedIndex,
-            SearchQuery: PluginSearchBox.Text,
-            FilterIndex: PluginFilterBox.SelectedIndex,
+            SelectedTabIndex: (int)activeTab,
+            SearchQuery: ComponentSearchBox.Text,
+            FilterIndex: StateFilterBox.SelectedIndex,
             SelectedInstanceId: (ExtInstanceSwitcher.SelectedItem as InstanceViewModel)?.Data.Id,
-            SecondarySearchQuery: HistorySearchBox.Text));
+            SecondarySearchQuery: selectedComponentId ?? string.Empty));
     }
 
     public void RestoreUiState(ModuleUiStateCache cache)
     {
         var st = cache.TryGet(NavSection.Extensions);
         if (st is null) return;
-        ExtTabs.SelectedIndex = Math.Clamp(st.SelectedTabIndex, 0, Math.Max(0, ExtTabs.Items.Count - 1));
-        PluginSearchBox.Text = st.SearchQuery;
-        if (st.FilterIndex >= 0 && st.FilterIndex < PluginFilterBox.Items.Count)
-            PluginFilterBox.SelectedIndex = st.FilterIndex;
-        HistorySearchBox.Text = st.SecondarySearchQuery;
+
+        activeTab = Enum.IsDefined(typeof(ExtensionsTabKind), st.SelectedTabIndex)
+            ? (ExtensionsTabKind)st.SelectedTabIndex
+            : ExtensionsTabKind.Installed;
+        SetTabRadioChecked(activeTab);
+
+        ComponentSearchBox.Text = st.SearchQuery;
+        if (st.FilterIndex >= 0 && st.FilterIndex < StateFilterBox.Items.Count)
+            StateFilterBox.SelectedIndex = st.FilterIndex;
+        if (!string.IsNullOrEmpty(st.SecondarySearchQuery))
+            selectedComponentId = st.SecondarySearchQuery;
+
         if (!string.IsNullOrEmpty(st.SelectedInstanceId))
         {
             var match = panel.AllInstances.FirstOrDefault(i => i.Data.Id == st.SelectedInstanceId);
@@ -227,12 +218,40 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     public void OnNavigatedFrom()
     {
-        // Mantém operações de extensão ativas em segundo plano ao trocar de página.
+        // Mantém operações de extensão ativas em segundo plano ao navegar entre páginas.
     }
 
     public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
     {
-        ExtensionsRootGrid.Height = Math.Max(560, centralHeight);
+        lastAvailableWidth = centralWidth;
+        UpdateDetailPanelLayout();
+        ListHeaderStrip.Visibility = activeTab != ExtensionsTabKind.History && centralWidth >= 560
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void OnViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width > 0)
+        {
+            lastAvailableWidth = e.NewSize.Width;
+            UpdateDetailPanelLayout();
+            ListHeaderStrip.Visibility = activeTab != ExtensionsTabKind.History && e.NewSize.Width >= 560
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+    }
+
+    private void UpdateDetailPanelLayout()
+    {
+        bool showInline = !IsNarrowDetailMode
+            && activeTab != ExtensionsTabKind.History
+            && !detailManuallyClosed
+            && InlineDetailPanel.CurrentItem is not null;
+
+        int panelWidth = showInline ? CalculateDetailPanelWidth(lastAvailableWidth) : 0;
+        DetailPanelColumn.Width = new GridLength(panelWidth);
+        InlineDetailPanel.Visibility = showInline ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void CancelActiveOperation() => activeCts?.Cancel();
@@ -253,6 +272,52 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private Window? OwnerWindow => Window.GetWindow(this);
 
+    private string BuildAssociatedInstancesText()
+    {
+        var profileInstances = panel.VisibleInstances.Where(v => v.IsProfileMode).ToArray();
+        if (profileInstances.Length == 0)
+            return panel.IsDemo ? "Modo demonstração (sem instâncias reais)" : "Nenhuma instância configurada neste perfil";
+
+        return string.Join(", ", profileInstances.Select(i => $"{i.Data.Name} ({i.CardStatusLabel})"));
+    }
+
+    private string? BuildPluginConfigSummary(Installation? installation, InstalledPluginInfo plugin)
+    {
+        if (installation is null) return null;
+        try
+        {
+            int count = configService.DiscoverConfigs(installation, plugin.Name).Count;
+            return count == 0
+                ? "Nenhum ficheiro CFG/JSON encontrado para este plugin"
+                : $"{count} ficheiro(s) de configuração encontrado(s)";
+        }
+        catch
+        {
+            return "Abrir editor para consultar configurações";
+        }
+    }
+
+    private string? BuildFrameworkConfigSummary(Installation? installation, FrameworkStatus fw)
+    {
+        if (fw.Kind == FrameworkKind.MetamodSource)
+        {
+            if (!fw.IsInstalled) return "Será registado em gameinfo.gi ao instalar.";
+            return fw.GameInfoConfigured ? "gameinfo.gi configurado corretamente." : "gameinfo.gi sem registo do Metamod.";
+        }
+        if (fw.Kind == FrameworkKind.CounterStrikeSharp)
+            return fw.IsInstalled ? "Runtime em addons/counterstrikesharp." : "Configuração criada ao instalar.";
+        if (fw.Kind == FrameworkKind.Cs2Fixes && installation is not null && fw.IsInstalled)
+        {
+            try
+            {
+                int count = configService.DiscoverConfigs(installation, "cs2fixes").Count;
+                return count == 0 ? "Pasta addons/cs2fixes/cfg." : $"{count} ficheiro(s) de configuração encontrado(s).";
+            }
+            catch { }
+        }
+        return null;
+    }
+
     public async Task RefreshAllAsync()
     {
         if (disposed || lifetimeCts.IsCancellationRequested) return;
@@ -261,138 +326,651 @@ public partial class ExtensionsView : UserControl, IModuleView
             ? null
             : PluginManagerService.ParseServerLoadStates(lastMetaVersionLines, lastMetaListLines, lastCssPluginsLines);
 
-        frameworkStatuses = await frameworkService.InspectAsync(installation, latestReleases, serverStates, lifetimeCts.Token);
+        frameworkStatuses = await frameworkService.InspectAsync(installation, available: null, serverStates, lifetimeCts.Token);
         if (disposed || lifetimeCts.IsCancellationRequested) return;
-        FrameworksList.ItemsSource = frameworkStatuses.Select(s => new FrameworkCardItem(s)).ToArray();
 
         var scanned = await pluginService.ScanPluginsAsync(installation, frameworkStatuses, lastMetaListLines, lastCssPluginsLines, lifetimeCts.Token);
         allPlugins = autoUpdateService is not null ? autoUpdateService.AnnotatePlugins(scanned) : scanned;
         if (disposed || lifetimeCts.IsCancellationRequested) return;
-        RefreshSummaryHeader();
-        ApplyPluginFilter();
+
+        string instancesText = BuildAssociatedInstancesText();
+        allComponents = BuildUnifiedList(
+            frameworkStatuses,
+            allPlugins,
+            instancesText,
+            fw => BuildFrameworkConfigSummary(installation, fw),
+            p => BuildPluginConfigSummary(installation, p));
+
+        hasCheckedRemoteThisSession = frameworkStatuses.Any(f => f.CheckOutcome != ExtensionCheckOutcome.NotChecked)
+            || allPlugins.Any(p => p.CheckOutcome != ExtensionCheckOutcome.NotChecked || p.LastCheckedUtc.HasValue);
 
         allHistory = installation is not null
             ? await historyStore.LoadAsync(installation.Root, lifetimeCts.Token)
             : [];
-        if (!disposed && !lifetimeCts.IsCancellationRequested)
-            ApplyHistoryFilter();
+        allUnifiedHistory = BuildUnifiedHistoryRows(allHistory, autoUpdateService?.GetSnapshot());
+
+        if (autoUpdateService?.GetSnapshot().Settings.PriorityAlert is { Length: > 0 } alert && !HasActiveOperation)
+            ShowFeedbackBanner($"Alerta: {alert}", isError: true, actionLabel: "Abrir fila", action: () => OpenUpdateQueueInternal());
+
+        UpdateFrameworkStrip();
+        UpdateTabHeaders();
+        ApplyActiveTabAndFilters();
     }
 
-    private void RefreshSummaryHeader()
+    public void LoadSnapshotForPresentation(
+        IReadOnlyList<FrameworkStatus> frameworks,
+        IReadOnlyList<InstalledPluginInfo> plugins,
+        IReadOnlyList<ExtensionHistoryEntry>? history = null,
+        string? associatedInstancesText = null)
     {
-        int total = allPlugins.Count;
-        int upToDate = allPlugins.Count(p => !p.HasUpdateAvailable && !p.IsQuarantined && !p.HasMissingDependency && p.ServerLoadState != PluginServerLoadState.FailedToLoad);
-        int available = allPlugins.Count(p => p.HasUpdateAvailable);
-        int autoCount = allPlugins.Count(p => p.UpdatePolicy == PluginUpdatePolicy.Automatic);
+        frameworkStatuses = frameworks;
+        allPlugins = plugins;
+        allComponents = BuildUnifiedList(frameworks, plugins, associatedInstancesText);
+        allHistory = history ?? [];
+        allUnifiedHistory = BuildUnifiedHistoryRows(allHistory, autoUpdateService?.GetSnapshot());
+        UpdateFrameworkStrip();
+        UpdateTabHeaders();
+        ApplyActiveTabAndFilters();
+    }
 
-        var snap = autoUpdateService?.GetSnapshot();
-        int pending = snap?.Queue.Count(q => !q.State.IsTerminal()) ?? 0;
-        int failures = (snap?.Quarantine.Count(q => !q.ManuallyReauthorized) ?? 0)
-            + (snap?.Queue.Count(q => q.State is PluginUpdateQueueState.Failed or PluginUpdateQueueState.Quarantined) ?? 0);
+    private static IReadOnlyList<ExtensionUnifiedHistoryRow> BuildUnifiedHistoryRows(
+        IReadOnlyList<ExtensionHistoryEntry> opHistory,
+        PluginUpdateStoreDocument? autoDoc)
+    {
+        var rows = new List<ExtensionUnifiedHistoryRow>(opHistory.Count);
 
-        SummaryTotalText.Text = $"Total: {total}";
-        SummaryUpToDateText.Text = $"Atualizados: {upToDate}";
-        SummaryAvailableText.Text = $"Disponíveis: {available}";
-        SummaryAutoText.Text = $"Auto-update: {autoCount}";
-        SummaryPendingText.Text = $"Pendentes: {pending}";
-        SummaryFailuresText.Text = $"Falhas/Quar.: {failures}";
-
-        if (snap is not null)
+        foreach (var h in opHistory)
         {
-            NextCheckText.Text = snap.Settings.NextCheckUtc.HasValue
-                ? $"Próx.: {snap.Settings.NextCheckUtc.Value.LocalDateTime:g}"
-                : "Próx.: —";
-
-            syncingIntervalCombo = true;
-            try
-            {
-                for (int i = 0; i < CheckIntervalCombo.Items.Count; i++)
-                {
-                    if (CheckIntervalCombo.Items[i] is ComboBoxItem ci &&
-                        int.TryParse(ci.Tag?.ToString(), out int mins) &&
-                        mins == snap.Settings.CheckIntervalMinutes)
-                    {
-                        CheckIntervalCombo.SelectedIndex = i;
-                        break;
-                    }
-                }
-            }
-            finally { syncingIntervalCombo = false; }
-
-            if (!string.IsNullOrWhiteSpace(snap.Settings.PriorityAlert))
-                OperationStatusText.Text = $"ALERTA: {snap.Settings.PriorityAlert}";
+            bool isErr = h.Status.Contains("Falh", StringComparison.OrdinalIgnoreCase) || h.Status.Contains("Err", StringComparison.OrdinalIgnoreCase);
+            rows.Add(new ExtensionUnifiedHistoryRow(
+                h.TimestampUtc,
+                "Operação",
+                h.Operation,
+                $"{h.Target} — {h.Status}",
+                h.Message,
+                isErr ? BrushError : BrushInfo,
+                isErr ? BrushErrorBg : BrushInfoBg));
         }
 
-        OpenQueueBtn.IsEnabled = autoUpdateService is not null;
-        CheckIntervalCombo.IsEnabled = autoUpdateService is not null;
+        if (autoDoc is not null)
+        {
+            foreach (var h in autoDoc.History)
+            {
+                bool failed = h.RollbackTriggered || !string.IsNullOrWhiteSpace(h.FailureReason);
+                string detail = $"v{h.PreviousVersion} → v{h.TargetVersion} ({h.Origin}, {h.Duration.TotalSeconds:0.0}s) · {h.Result}"
+                    + (h.RollbackTriggered ? $" · Rollback: {h.RollbackResult}" : "")
+                    + (!string.IsNullOrWhiteSpace(h.FailureReason) ? $" · {h.FailureReason}" : "");
+                rows.Add(new ExtensionUnifiedHistoryRow(
+                    h.TimestampUtc,
+                    "Atualização",
+                    "Atualização",
+                    h.PluginName,
+                    detail,
+                    failed ? BrushWarning : BrushSuccess,
+                    failed ? BrushWarningBg : BrushSuccessBg));
+            }
+
+            foreach (var q in autoDoc.Quarantine)
+            {
+                string tag = q.ManuallyReauthorized ? "Reautorizada" : "Em quarentena";
+                rows.Add(new ExtensionUnifiedHistoryRow(
+                    q.QuarantinedAtUtc,
+                    "Quarentena",
+                    "Quarentena",
+                    $"{q.PluginName} v{q.Version} ({tag})",
+                    $"{q.Reason} · Rollback: {q.RollbackResult}",
+                    q.ManuallyReauthorized ? BrushMuted : BrushError,
+                    q.ManuallyReauthorized ? BrushMutedBg : BrushErrorBg));
+            }
+        }
+
+        return rows.OrderByDescending(r => r.TimestampUtc).ToArray();
     }
 
-    private void ApplyPluginFilter()
+    private void UpdateFrameworkStrip()
     {
-        if (PluginSearchBox is null || PluginFilterBox is null || PluginsList is null) return;
-        string q = PluginSearchBox.Text.Trim();
-        int filter = PluginFilterBox.SelectedIndex;
-        var filtered = allPlugins.Where(p =>
+        var mm = allComponents.FirstOrDefault(c => c.Framework?.Kind == FrameworkKind.MetamodSource);
+        var css = allComponents.FirstOrDefault(c => c.Framework?.Kind == FrameworkKind.CounterStrikeSharp);
+
+        ApplyStripItem(mm, StripMetamodVersion, StripMetamodPill, StripMetamodState, FrameworkStripMetamodBtn);
+        ApplyStripItem(css, StripCssVersion, StripCssPill, StripCssState, FrameworkStripCssBtn);
+    }
+
+    private static void ApplyStripItem(
+        ExtensionComponentItem? item,
+        TextBlock verText,
+        Border pillBorder,
+        TextBlock stateText,
+        Button chipButton)
+    {
+        if (item is null)
         {
-            bool matchFilter = filter switch
+            verText.Text = "—";
+            stateText.Text = "Não instalado";
+            stateText.Foreground = BrushMuted;
+            pillBorder.Background = BrushMutedBg;
+            chipButton.ToolTip = null;
+            return;
+        }
+
+        verText.Text = item.IsInstalled ? item.InstalledVersion : "—";
+        stateText.Text = item.InstallStateLabel;
+        stateText.Foreground = item.InstallStateBrush;
+        pillBorder.Background = item.InstallStateBg;
+        chipButton.ToolTip = $"{item.Name} · {item.InstallStateLabel}\nÚltima verificação: {item.LastCheckedText}\nRCON: {item.ServerLoadLabel}\n{item.ConfigSummaryText}\nClique para selecionar e ver detalhes.";
+    }
+
+    private void UpdateTabHeaders()
+    {
+        int installedCount = allComponents.Count(c => c.BelongsToInstalledTab);
+        int availableCount = allComponents.Count(c => c.BelongsToAvailableTab);
+        int updatesCount = allComponents.Count(c => c.BelongsToUpdatesTab);
+        int historyCount = allUnifiedHistory.Count;
+
+        TabInstalledBtn.Content = FormatConditionalTabLabel("Instalados", installedCount);
+        TabAvailableBtn.Content = FormatConditionalTabLabel("Disponíveis", availableCount);
+        TabUpdatesBtn.Content = FormatConditionalTabLabel("Atualizações", updatesCount);
+        TabHistoryBtn.Content = FormatConditionalTabLabel("Histórico", historyCount);
+    }
+
+    private void SetTabRadioChecked(ExtensionsTabKind tab)
+    {
+        switch (tab)
+        {
+            case ExtensionsTabKind.Available: TabAvailableBtn.IsChecked = true; break;
+            case ExtensionsTabKind.Updates: TabUpdatesBtn.IsChecked = true; break;
+            case ExtensionsTabKind.History: TabHistoryBtn.IsChecked = true; break;
+            default: TabInstalledBtn.IsChecked = true; break;
+        }
+    }
+
+    private void OnTabChecked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        activeTab = sender == TabAvailableBtn ? ExtensionsTabKind.Available
+            : sender == TabUpdatesBtn ? ExtensionsTabKind.Updates
+            : sender == TabHistoryBtn ? ExtensionsTabKind.History
+            : ExtensionsTabKind.Installed;
+        ApplyActiveTabAndFilters();
+    }
+
+    private void ApplyActiveTabAndFilters()
+    {
+        if (ComponentSearchBox is null || ComponentsList is null || HistoryList is null)
+            return;
+
+        bool isHistory = activeTab == ExtensionsTabKind.History;
+        CategoryFilterBox.Visibility = isHistory ? Visibility.Collapsed : Visibility.Visible;
+        StateFilterBox.Visibility = isHistory ? Visibility.Collapsed : Visibility.Visible;
+        HistoryFilterBox.Visibility = isHistory ? Visibility.Visible : Visibility.Collapsed;
+        OpenQueueBtn.Visibility = isHistory ? Visibility.Visible : Visibility.Collapsed;
+        ListHeaderStrip.Visibility = !isHistory && lastAvailableWidth >= 560 ? Visibility.Visible : Visibility.Collapsed;
+
+        int eligibleBatchCount = autoUpdateService?.GetSnapshot().Queue
+            .Count(q => !q.State.IsTerminal() && q.State != PluginUpdateQueueState.Quarantined && q.Policy != PluginUpdatePolicy.Pinned) ?? 0;
+        BatchUpdateBtn.Visibility = !isHistory && (activeTab == ExtensionsTabKind.Updates || eligibleBatchCount > 0) && autoUpdateService is not null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        BatchUpdateBtn.IsEnabled = !HasActiveOperation && eligibleBatchCount > 0;
+
+        string query = ComponentSearchBox.Text.Trim();
+        bool hasAnyFilter = query.Length > 0
+            || (!isHistory && (CategoryFilterBox.SelectedIndex > 0 || StateFilterBox.SelectedIndex > 0))
+            || (isHistory && HistoryFilterBox.SelectedIndex > 0);
+        ClearFiltersBtn.Visibility = hasAnyFilter ? Visibility.Visible : Visibility.Collapsed;
+
+        if (isHistory)
+        {
+            ComponentsList.Visibility = Visibility.Collapsed;
+            HistoryList.Visibility = Visibility.Visible;
+            InlineDetailPanel.Visibility = Visibility.Collapsed;
+            DetailPanelColumn.Width = new GridLength(0);
+
+            int hf = HistoryFilterBox.SelectedIndex;
+            var filteredHistory = allUnifiedHistory.Where(h =>
             {
-                1 => p.IsEnabled,
-                2 => !p.IsEnabled,
-                3 => p.HasUpdateAvailable || p.ActiveQueueState is PluginUpdateQueueState.Available or PluginUpdateQueueState.AwaitingMaintenance,
-                4 => p.HasMissingDependency,
-                5 => p.IsQuarantined || p.IsIncompatible || p.ServerLoadState == PluginServerLoadState.FailedToLoad,
+                bool matchKind = hf switch
+                {
+                    1 => h.Kind == "Operação",
+                    2 => h.Kind == "Atualização",
+                    3 => h.Kind == "Quarentena",
+                    _ => true
+                };
+                bool matchQuery = query.Length == 0
+                    || h.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || h.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || h.Category.Contains(query, StringComparison.OrdinalIgnoreCase);
+                return matchKind && matchQuery;
+            }).ToArray();
+
+            HistoryList.ItemsSource = filteredHistory;
+            ComponentCountText.Text = filteredHistory.Length > 0 ? $"{filteredHistory.Length} registo(s)" : string.Empty;
+
+            if (filteredHistory.Length == 0)
+            {
+                HistoryList.Visibility = Visibility.Collapsed;
+                ShowEmptyState(
+                    hasAnyFilter ? "Nenhum registo encontrado" : "Sem histórico registado",
+                    hasAnyFilter
+                        ? "Ajuste a pesquisa ou limpe os filtros para ver todo o histórico."
+                        : "As operações de instalação, atualização e manutenção aparecerão aqui.",
+                    hasAnyFilter ? "Limpar filtros" : "Abrir fila e histórico…",
+                    hasAnyFilter ? ClearFiltersInternal : OpenUpdateQueueInternal);
+            }
+            else
+            {
+                EmptyStatePanel.Visibility = Visibility.Collapsed;
+            }
+            return;
+        }
+
+        HistoryList.Visibility = Visibility.Collapsed;
+
+        IEnumerable<ExtensionComponentItem> baseSet = activeTab switch
+        {
+            ExtensionsTabKind.Available => allComponents.Where(c => c.BelongsToAvailableTab),
+            ExtensionsTabKind.Updates => allComponents.Where(c => c.BelongsToUpdatesTab),
+            _ => allComponents.Where(c => c.BelongsToInstalledTab)
+        };
+
+        int catIdx = CategoryFilterBox.SelectedIndex;
+        int stateIdx = StateFilterBox.SelectedIndex;
+        var filtered = baseSet.Where(item =>
+        {
+            bool matchCat = catIdx switch
+            {
+                1 => item.Category == ExtensionComponentCategory.Framework,
+                2 => item.Category == ExtensionComponentCategory.Extension,
+                3 => item.Category == ExtensionComponentCategory.Plugin,
                 _ => true
             };
-            bool matchQuery = q.Length == 0
-                || p.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.Author.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.Description.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || (p.GitHubRepository?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-                || p.DisplayVersion.Contains(q, StringComparison.OrdinalIgnoreCase);
-            return matchFilter && matchQuery;
-        }).Select(p => new PluginCardItem(p)).ToArray();
+            bool matchState = stateIdx switch
+            {
+                1 => item.HasUpdateAvailable,
+                2 => item.VersionState == ExtensionVersionState.UpToDate,
+                3 => item.VersionState == ExtensionVersionState.Unverified,
+                4 => item.VersionState == ExtensionVersionState.Disabled,
+                5 => item.ServerLoadState == PluginServerLoadState.ConfirmedLoaded,
+                6 => item.HasFailure || item.IsQuarantined,
+                _ => true
+            };
+            return matchCat && matchState && item.MatchesQuery(query);
+        }).ToArray();
 
-        PluginsList.ItemsSource = filtered;
-        PluginCountText.Text = $"{filtered.Length} de {allPlugins.Count} plugin(s)";
-    }
-
-    private void ApplyHistoryFilter()
-    {
-        if (HistorySearchBox is null || HistoryList is null) return;
-        string q = HistorySearchBox.Text.Trim();
-        var filtered = allHistory.AsEnumerable().Reverse()
-            .Where(h => q.Length == 0
-                || h.Operation.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || h.Target.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || h.Message.Contains(q, StringComparison.OrdinalIgnoreCase))
-            .Select(h => $"[{h.TimestampUtc.LocalDateTime:g}] {h.Status} · {h.Operation} ({h.Target}) — {h.Message}")
-            .ToArray();
-        HistoryList.ItemsSource = filtered;
-    }
-
-    private void OnPluginFilterChanged(object sender, EventArgs e)
-    {
-        if (IsLoaded) ApplyPluginFilter();
-    }
-
-    private void OnHistoryFilterChanged(object sender, TextChangedEventArgs e)
-    {
-        if (IsLoaded) ApplyHistoryFilter();
-    }
-
-    private async void CheckIntervalChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (syncingIntervalCombo || !IsLoaded || autoUpdateService is null) return;
-        if (CheckIntervalCombo.SelectedItem is ComboBoxItem ci &&
-            int.TryParse(ci.Tag?.ToString(), out int minutes))
+        suppressSelectionEvents = true;
+        try
         {
-            var cur = autoUpdateService.GetSnapshot().Settings;
-            await autoUpdateService.UpdateSettingsAsync(minutes, cur.OnlyUpdateWhenEmptyOrStopped);
-            RefreshSummaryHeader();
+            ComponentsList.ItemsSource = filtered;
+            var kept = !string.IsNullOrEmpty(selectedComponentId)
+                ? filtered.FirstOrDefault(i => i.Id == selectedComponentId)
+                : null;
+            ComponentsList.SelectedItem = kept;
+            if (kept is not null)
+            {
+                InlineDetailPanel.Bind(kept);
+                if (activeNarrowDialog is not null && activeNarrowDialog.DetailPanel.CurrentItem?.Id == kept.Id)
+                    activeNarrowDialog.DetailPanel.Bind(kept);
+            }
+            else if (!string.IsNullOrEmpty(selectedComponentId))
+            {
+                // Mantém o painel ligado se o item selecionado existir noutro separador, caso contrário limpa.
+                var fallback = allComponents.FirstOrDefault(i => i.Id == selectedComponentId);
+                if (fallback is not null)
+                    InlineDetailPanel.Bind(fallback);
+                else
+                {
+                    selectedComponentId = null;
+                    InlineDetailPanel.Bind(null);
+                }
+            }
+            else
+            {
+                InlineDetailPanel.Bind(null);
+            }
+        }
+        finally
+        {
+            suppressSelectionEvents = false;
+        }
+
+        ComponentCountText.Text = filtered.Length > 0 ? $"{filtered.Length} componente(s)" : string.Empty;
+
+        if (filtered.Length == 0)
+        {
+            ComponentsList.Visibility = Visibility.Collapsed;
+            ListHeaderStrip.Visibility = Visibility.Collapsed;
+            ConfigureEmptyStateForCurrentTab(hasAnyFilter);
+        }
+        else
+        {
+            ComponentsList.Visibility = Visibility.Visible;
+            EmptyStatePanel.Visibility = Visibility.Collapsed;
+        }
+
+        UpdateDetailPanelLayout();
+    }
+
+    private void ConfigureEmptyStateForCurrentTab(bool hasAnyFilter)
+    {
+        if (hasAnyFilter)
+        {
+            ShowEmptyState(
+                "Nenhum componente corresponde aos filtros",
+                "Altere a pesquisa ou limpe os filtros para ver os componentes deste separador.",
+                "Limpar filtros",
+                ClearFiltersInternal);
+            return;
+        }
+
+        switch (activeTab)
+        {
+            case ExtensionsTabKind.Installed:
+                ShowEmptyState(
+                    "Nenhum componente instalado",
+                    "Instale Metamod:Source e CounterStrikeSharp a partir do separador Disponíveis ou importe um plugin.",
+                    "Adicionar plugin",
+                    OpenSmartImportInternal);
+                break;
+            case ExtensionsTabKind.Available:
+                ShowEmptyState(
+                    "Todos os componentes oficiais estão instalados",
+                    "Pode adicionar plugins adicionais via URL do GitHub ou ficheiro ZIP local.",
+                    "Adicionar plugin",
+                    OpenSmartImportInternal);
+                break;
+            case ExtensionsTabKind.Updates:
+                if (!hasCheckedRemoteThisSession)
+                {
+                    ShowEmptyState(
+                        "Verificação ainda não executada",
+                        "Clique em 'Verificar atualizações' para consultar versões oficiais de frameworks, extensões e plugins.",
+                        "Verificar atualizações",
+                        CheckAllUpdatesInternal);
+                }
+                else
+                {
+                    ShowEmptyState(
+                        "Nenhuma atualização pendente",
+                        "Não foram encontradas novas versões disponíveis nem itens em quarentena.",
+                        "Verificar novamente",
+                        CheckAllUpdatesInternal);
+                }
+                break;
         }
     }
 
-    private async void RefreshClick(object sender, RoutedEventArgs e) => await RefreshAllAsync();
+    private void ShowEmptyState(string title, string detail, string actionLabel, Action action)
+    {
+        EmptyStateTitle.Text = title;
+        EmptyStateDetail.Text = detail;
+        EmptyStateActionBtn.Content = actionLabel;
+        pendingEmptyStateAction = action;
+        EmptyStatePanel.Visibility = Visibility.Visible;
+    }
+
+    private void OnEmptyStateActionClick(object sender, RoutedEventArgs e) => pendingEmptyStateAction?.Invoke();
+
+    private void OnFilterChanged(object sender, EventArgs e)
+    {
+        if (IsLoaded) ApplyActiveTabAndFilters();
+    }
+
+    private void OnSearchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && !string.IsNullOrEmpty(ComponentSearchBox.Text))
+        {
+            ComponentSearchBox.Clear();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down && ComponentsList.Visibility == Visibility.Visible && ComponentsList.Items.Count > 0)
+        {
+            if (ComponentsList.SelectedIndex < 0) ComponentsList.SelectedIndex = 0;
+            ComponentsList.UpdateLayout();
+            (ComponentsList.ItemContainerGenerator.ContainerFromIndex(ComponentsList.SelectedIndex) as ListBoxItem)?.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void ClearFiltersClick(object sender, RoutedEventArgs e) => ClearFiltersInternal();
+
+    private void ClearFiltersInternal()
+    {
+        ComponentSearchBox.Clear();
+        CategoryFilterBox.SelectedIndex = 0;
+        StateFilterBox.SelectedIndex = 0;
+        HistoryFilterBox.SelectedIndex = 0;
+        ApplyActiveTabAndFilters();
+    }
+
+    private void OnFrameworkStripMetamodClick(object sender, RoutedEventArgs e) =>
+        SelectFrameworkByKind(FrameworkKind.MetamodSource);
+
+    private void OnFrameworkStripCssClick(object sender, RoutedEventArgs e) =>
+        SelectFrameworkByKind(FrameworkKind.CounterStrikeSharp);
+
+    public void SelectFrameworkByKind(FrameworkKind kind)
+    {
+        var item = allComponents.FirstOrDefault(c => c.Framework?.Kind == kind);
+        if (item is null) return;
+
+        var targetTab = item.IsInstalled ? ExtensionsTabKind.Installed : ExtensionsTabKind.Available;
+        if (activeTab != targetTab)
+        {
+            activeTab = targetTab;
+            SetTabRadioChecked(targetTab);
+        }
+
+        if (CategoryFilterBox.SelectedIndex is 2 or 3)
+            CategoryFilterBox.SelectedIndex = 0;
+        if (StateFilterBox.SelectedIndex != 0)
+            StateFilterBox.SelectedIndex = 0;
+        if (!string.IsNullOrWhiteSpace(ComponentSearchBox.Text) && !item.MatchesQuery(ComponentSearchBox.Text))
+            ComponentSearchBox.Clear();
+
+        selectedComponentId = item.Id;
+        detailManuallyClosed = false;
+        ApplyActiveTabAndFilters();
+        ComponentsList.SelectedItem = item;
+        ComponentsList.ScrollIntoView(item);
+        OpenDetailsForItem(item, openModalIfNarrow: true);
+    }
+
+    private void OnComponentSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressSelectionEvents) return;
+        if (ComponentsList.SelectedItem is ExtensionComponentItem item)
+        {
+            selectedComponentId = item.Id;
+            detailManuallyClosed = false;
+            InlineDetailPanel.Bind(item);
+            UpdateDetailPanelLayout();
+        }
+    }
+
+    private void OnComponentListMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindAncestor<Button>(dep) is not null)
+            return;
+        if (IsNarrowDetailMode && ComponentsList.SelectedItem is ExtensionComponentItem item)
+            OpenDetailsForItem(item, openModalIfNarrow: true);
+    }
+
+    private void OnComponentListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && ComponentsList.SelectedItem is ExtensionComponentItem item)
+        {
+            OpenDetailsForItem(item, openModalIfNarrow: true);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && !IsNarrowDetailMode && !detailManuallyClosed)
+        {
+            detailManuallyClosed = true;
+            UpdateDetailPanelLayout();
+            e.Handled = true;
+        }
+    }
+
+    private static T? FindAncestor<T>(DependencyObject current) where T : DependencyObject
+    {
+        var node = current;
+        while (node is not null)
+        {
+            if (node is T match) return match;
+            node = VisualTreeHelper.GetParent(node);
+        }
+        return null;
+    }
+
+    private void OpenDetailsForItem(ExtensionComponentItem item, bool openModalIfNarrow)
+    {
+        selectedComponentId = item.Id;
+        detailManuallyClosed = false;
+        InlineDetailPanel.Bind(item);
+        UpdateDetailPanelLayout();
+
+        if (openModalIfNarrow && IsNarrowDetailMode)
+        {
+            var dlg = new ExtensionDetailsDialog(OwnerWindow, item);
+            WireDetailPanel(dlg.DetailPanel, closeOnAction: false);
+            activeNarrowDialog = dlg;
+            try
+            {
+                dlg.ShowDialog();
+            }
+            finally
+            {
+                activeNarrowDialog = null;
+            }
+        }
+    }
+
+    private void WireDetailPanel(ExtensionDetailPanel panelCtrl, bool closeOnAction)
+    {
+        panelCtrl.CloseRequested += () =>
+        {
+            detailManuallyClosed = true;
+            UpdateDetailPanelLayout();
+        };
+        panelCtrl.PrimaryActionRequested += item => HandlePrimaryAction(item);
+        panelCtrl.InstallOrReinstallFrameworkRequested += item =>
+        {
+            if (item.Framework is { } fw) _ = InstallOrUpdateFrameworkAsync(fw);
+        };
+        panelCtrl.RepairGameInfoRequested += item =>
+        {
+            if (item.Framework?.Kind == FrameworkKind.MetamodSource) _ = RepairGameInfoAsync();
+        };
+        panelCtrl.CheckSingleRequested += item =>
+        {
+            if (item.IsFrameworkOrExtension) _ = CheckFrameworkReleasesAsync();
+            else if (item.Plugin is { } p) _ = CheckSinglePluginInternalAsync(p);
+        };
+        panelCtrl.CheckRconRequested += _item => { _ = ExecuteCheckRconAsync(); };
+        panelCtrl.ConfigureRequested += item => OpenConfigEditorFor(item.IsPlugin ? item.Name : (item.Framework?.Kind == FrameworkKind.Cs2Fixes ? "cs2fixes" : null));
+        panelCtrl.ToggleEnabledRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = TogglePluginEnabledAsync(p);
+        };
+        panelCtrl.ToggleAutoUpdateRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = TogglePluginAutoUpdateAsync(p);
+        };
+        panelCtrl.PinVersionRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = TogglePinPluginVersionAsync(p);
+        };
+        panelCtrl.CancelPendingQueueRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = CancelPendingQueueForPluginAsync(p);
+        };
+        panelCtrl.OpenVersionHistoryRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = OpenVersionHistoryDialogAsync(p);
+        };
+        panelCtrl.RestorePreviousVersionRequested += item =>
+        {
+            if (item.Plugin is { } p)
+            {
+                var backup = p.VersionHistory?.LastOrDefault(v => !string.IsNullOrWhiteSpace(v.BackupDirectory) && Directory.Exists(v.BackupDirectory));
+                if (backup is not null) _ = RestorePluginVersionAsync(p, backup);
+            }
+        };
+        panelCtrl.AssociateRepoRequested += item =>
+        {
+            if (item.Plugin is { } p) _ = OpenVersionHistoryDialogAsync(p);
+        };
+        panelCtrl.OpenOfficialUrlRequested += item => OpenHttpsUrl(item.OfficialUrl);
+        panelCtrl.OpenDirectoryRequested += item => OpenDirectory(item.DirectoryPath);
+        panelCtrl.OpenAutoUpdateSettingsRequested += OpenSettingsInternal;
+        panelCtrl.OpenQueueRequested += OpenUpdateQueueInternal;
+        panelCtrl.UninstallRequested += item =>
+        {
+            if (item.Framework is { } fw) _ = UninstallFrameworkAsync(fw);
+            else if (item.Plugin is { } p) _ = RemovePluginInternalAsync(p);
+        };
+        _ = closeOnAction;
+    }
+
+    private void OnRowPrimaryActionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ExtensionComponentItem item })
+        {
+            e.Handled = true;
+            selectedComponentId = item.Id;
+            ComponentsList.SelectedItem = item;
+            HandlePrimaryAction(item);
+        }
+    }
+
+    private void HandlePrimaryAction(ExtensionComponentItem item)
+    {
+        if (item.Framework is { } fw)
+        {
+            if (!fw.IsInstalled || item.HasUpdateAvailable)
+                _ = InstallOrUpdateFrameworkAsync(fw);
+            else if (item.VersionState == ExtensionVersionState.Unverified || fw.CheckOutcome == ExtensionCheckOutcome.Failed)
+                _ = CheckFrameworkReleasesAsync();
+            else
+                OpenDetailsForItem(item, openModalIfNarrow: true);
+            return;
+        }
+
+        if (item.Plugin is { } plugin)
+        {
+            if (item.HasUpdateAvailable)
+                _ = ExecuteUpdatePluginAsync(plugin);
+            else if (item.HasRepository && plugin.UpdatePolicy != PluginUpdatePolicy.Pinned && (item.VersionState == ExtensionVersionState.Unverified || plugin.CheckOutcome == ExtensionCheckOutcome.Failed))
+                _ = CheckSinglePluginInternalAsync(plugin);
+            else
+                OpenConfigEditorFor(plugin.Name);
+        }
+    }
+
+    private void ShowFeedbackBanner(string message, bool isError, string? actionLabel = null, Action? action = null)
+    {
+        FeedbackText.Text = message;
+        if (TryFindResource(isError ? "ErrorBannerBorder" : "WarningBannerBorder") is Style st)
+            FeedbackBanner.Style = st;
+        pendingFeedbackAction = action;
+        if (!string.IsNullOrWhiteSpace(actionLabel) && action is not null)
+        {
+            FeedbackActionBtn.Content = actionLabel;
+            FeedbackActionBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            FeedbackActionBtn.Visibility = Visibility.Collapsed;
+        }
+        FeedbackBanner.Visibility = Visibility.Visible;
+    }
+
+    private void DismissFeedbackClick(object sender, RoutedEventArgs e)
+    {
+        FeedbackBanner.Visibility = Visibility.Collapsed;
+        pendingFeedbackAction = null;
+    }
+
+    private void OnFeedbackActionClick(object sender, RoutedEventArgs e) => pendingFeedbackAction?.Invoke();
 
     private Installation? RequireInstallationAndStopped()
     {
@@ -404,13 +982,29 @@ public partial class ExtensionsView : UserControl, IModuleView
         }
         if (hasActiveInstances())
         {
-            MessageBox.Show(OwnerWindow, "Existem instâncias ativas. Pare todas as instâncias antes de alterar frameworks ou plugins na base partilhada.", "Servidores em execução", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWindow, "Existem instâncias ativas. Pare todas as instâncias antes de alterar frameworks, extensões ou plugins na base partilhada.", "Servidores em execução", MessageBoxButton.OK, MessageBoxImage.Warning);
             return null;
         }
         return installation;
     }
 
-    private async Task RunBusyAsync(Func<CancellationToken, Task> work)
+    private void SetBusyVisual(bool busy, string? statusMessage = null)
+    {
+        ActiveOperationBanner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        ExtProgressBar.IsIndeterminate = busy;
+        if (!busy) ExtProgressBar.Value = 0;
+        if (!string.IsNullOrWhiteSpace(statusMessage)) OperationStatusText.Text = statusMessage;
+
+        CheckServerPluginsBtn.IsEnabled = !busy;
+        OpenSettingsBtn.IsEnabled = !busy;
+        BatchUpdateBtn.IsEnabled = !busy && (autoUpdateService?.GetSnapshot().Queue
+            .Any(q => !q.State.IsTerminal() && q.State != PluginUpdateQueueState.Quarantined && q.Policy != PluginUpdatePolicy.Pinned) ?? false);
+        InlineDetailPanel.SetBusy(busy);
+        activeNarrowDialog?.DetailPanel.SetBusy(busy);
+        BusyStateChanged?.Invoke(busy);
+    }
+
+    private async Task RunBusyAsync(string initialMessage, Func<CancellationToken, Task> work)
     {
         if (activeCts is not null)
         {
@@ -419,9 +1013,8 @@ public partial class ExtensionsView : UserControl, IModuleView
         }
 
         activeCts = new CancellationTokenSource();
-        CheckReleasesBtn.IsEnabled = ImportSmartBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = CheckUpdatesAllBtn.IsEnabled = BatchUpdateBtn.IsEnabled = false;
-        CancelExtOpBtn.IsEnabled = true;
-        ExtProgressBar.IsIndeterminate = true;
+        FeedbackBanner.Visibility = Visibility.Collapsed;
+        SetBusyVisual(true, initialMessage);
 
         try
         {
@@ -431,16 +1024,18 @@ public partial class ExtensionsView : UserControl, IModuleView
         }
         catch (OperationCanceledException)
         {
-            if (!disposed) OperationStatusText.Text = "Operação cancelada.";
-            await RefreshAllAsync();
+            if (!disposed)
+            {
+                await RefreshAllAsync();
+                ShowFeedbackBanner("Operação cancelada pelo utilizador.", isError: false);
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or HttpRequestException or ArgumentException)
         {
             if (!disposed)
             {
-                OperationStatusText.Text = ex.Message;
                 await RefreshAllAsync();
-                MessageBox.Show(OwnerWindow, ex.Message, "Extensões", MessageBoxButton.OK, MessageBoxImage.Warning);
+                ShowFeedbackBanner(ex.Message, isError: true);
             }
         }
         finally
@@ -448,89 +1043,188 @@ public partial class ExtensionsView : UserControl, IModuleView
             activeCts?.Dispose();
             activeCts = null;
             if (!disposed)
-            {
-                ExtProgressBar.IsIndeterminate = false;
-                ExtProgressBar.Value = 0;
-                CheckReleasesBtn.IsEnabled = ImportSmartBtn.IsEnabled = ImportZipBtn.IsEnabled = ImportGitHubBtn.IsEnabled = CheckUpdatesAllBtn.IsEnabled = BatchUpdateBtn.IsEnabled = true;
-                CancelExtOpBtn.IsEnabled = false;
-            }
+                SetBusyVisual(false);
             ActiveOperationCompleted?.Invoke();
         }
     }
 
     private void CancelOpClick(object sender, RoutedEventArgs e) => activeCts?.Cancel();
 
-    private async void CheckReleasesClick(object sender, RoutedEventArgs e)
+    private void CheckAllUpdatesInternal() => _ = CheckAllUpdatesAsync();
+
+    private async Task CheckAllUpdatesAsync()
     {
-        await RunBusyAsync(async token =>
+        var installation = resolveInstallation();
+        string? failedSummary = null;
+        await RunBusyAsync("A verificar versões oficiais de frameworks e extensões…", async token =>
         {
-            OperationStatusText.Text = "A consultar versões oficiais no GitHub…";
-            latestReleases = await frameworkService.FetchLatestReleasesAsync(token);
-            OperationStatusText.Text = $"Consultadas {latestReleases.Count} fonte(s) oficiais.";
+            latestReleases = await frameworkService.CheckAndPersistReleasesAsync(installation, includePrereleases: false, token);
+            hasCheckedRemoteThisSession = true;
+
+            if (installation is null)
+                return;
+
+            var fwAfter = await frameworkService.InspectAsync(installation, available: null, serverStates: null, token);
+            int fwFailures = fwAfter.Count(f => f.CheckOutcome == ExtensionCheckOutcome.Failed);
+
+            int pluginFailures = 0;
+            if (autoUpdateService is not null)
+            {
+                OperationStatusText.Text = "A verificar atualizações de plugins GitHub…";
+                await Task.Run(() => autoUpdateService.CheckAllPluginsAsync(isScheduled: false, token), token);
+            }
+            else
+            {
+                var linked = allPlugins.Where(p => !string.IsNullOrWhiteSpace(p.GitHubRepository)).ToArray();
+                foreach (var p in linked)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, p, frameworkStatuses, token), token);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch
+                    {
+                        pluginFailures++;
+                    }
+                }
+            }
+
+            if (fwFailures > 0 || pluginFailures > 0)
+                failedSummary = $"Verificação concluída com falhas ({fwFailures} framework(s), {pluginFailures} plugin(s)). Os componentes afetados estão marcados como 'Falha na verificação'.";
         });
+
+        if (!disposed && failedSummary is not null)
+            ShowFeedbackBanner(failedSummary, isError: true);
     }
 
-    private async void InstallFrameworkClick(object sender, RoutedEventArgs e)
+    private async Task CheckFrameworkReleasesAsync()
     {
-        if (sender is not Button { Tag: FrameworkCardItem card }) return;
+        var installation = resolveInstallation();
+        string? failedSummary = null;
+        await RunBusyAsync("A consultar versões oficiais no GitHub…", async token =>
+        {
+            latestReleases = await frameworkService.CheckAndPersistReleasesAsync(installation, includePrereleases: false, token);
+            hasCheckedRemoteThisSession = true;
+            if (installation is not null)
+            {
+                var fwAfter = await frameworkService.InspectAsync(installation, available: null, serverStates: null, token);
+                int fwFailures = fwAfter.Count(f => f.CheckOutcome == ExtensionCheckOutcome.Failed);
+                if (fwFailures > 0)
+                    failedSummary = $"Falha ao verificar {fwFailures} framework(s)/extensão(ões). Verifique os detalhes de cada item.";
+            }
+        });
+
+        if (!disposed && failedSummary is not null)
+            ShowFeedbackBanner(failedSummary, isError: true);
+    }
+
+    private async Task RepairGameInfoAsync()
+    {
         var installation = RequireInstallationAndStopped();
         if (installation is null) return;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync("A reparar gameinfo.gi…", async token =>
         {
-            if (!latestReleases.TryGetValue(card.Status.Kind, out var release))
+            string giPath = Path.Combine(installation.BaseDirectory, "game", "csgo", "gameinfo.gi");
+            FrameworkManagerService.EnsureGameInfoConfigured(giPath);
+            await frameworkService.InvalidateVerificationAsync(installation.Root, FrameworkKind.MetamodSource, token);
+            await historyStore.AppendAsync(installation.Root, new ExtensionHistoryEntry(
+                DateTimeOffset.UtcNow, "Reparação", "gameinfo.gi", "Concluída",
+                "Linha 'Game csgo/addons/metamod' restaurada automaticamente."), token);
+        });
+    }
+
+    private async Task InstallOrUpdateFrameworkAsync(FrameworkStatus fw)
+    {
+        var installation = RequireInstallationAndStopped();
+        if (installation is null) return;
+
+        await RunBusyAsync($"A preparar {fw.DisplayName}…", async token =>
+        {
+            FrameworkReleaseInfo? release = latestReleases.TryGetValue(fw.Kind, out var memRel) ? memRel : null;
+            release ??= await frameworkService.GetCachedReleaseAsync(installation, fw.Kind, token);
+            if (release is null)
             {
                 OperationStatusText.Text = "A consultar release oficial…";
-                latestReleases = await frameworkService.FetchLatestReleasesAsync(token);
-                if (!latestReleases.TryGetValue(card.Status.Kind, out release))
-                    throw new InvalidDataException($"Nenhum release Windows compatível encontrado para {card.Status.DisplayName}.");
+                latestReleases = await frameworkService.CheckAndPersistReleasesAsync(installation, includePrereleases: false, token);
+                hasCheckedRemoteThisSession = true;
+                if (!latestReleases.TryGetValue(fw.Kind, out release))
+                    throw new InvalidDataException($"Nenhum release Windows compatível encontrado para {fw.DisplayName}.");
             }
 
-            if (MessageBox.Show(OwnerWindow, $"Instalar/atualizar {card.Status.DisplayName} ({release.Version}) na base partilhada V2?\nOrigem: {release.DownloadUrl}", "Confirmar instalação", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (MessageBox.Show(OwnerWindow,
+                    $"Instalar/atualizar {fw.DisplayName} ({release.Version}) na base partilhada V2?\nOrigem: {release.DownloadUrl}\n\nEsta alteração afeta todas as instâncias desta base.",
+                    "Confirmar instalação", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
 
             if (createRecoveryPoint is not null)
             {
-                OperationStatusText.Text = "A criar ponto de recuperação antes de alterar framework…";
-                await createRecoveryPoint($"Pré-{card.Status.DisplayName}", BackupComponents.Extensions | BackupComponents.Instances);
+                OperationStatusText.Text = $"A criar ponto de recuperação antes de alterar {fw.DisplayName}…";
+                await createRecoveryPoint($"Pré-{fw.DisplayName}", BackupComponents.Extensions | BackupComponents.Instances);
             }
 
             var progress = new Progress<string>(msg => { if (!disposed) Dispatcher.InvokeAsync(() => OperationStatusText.Text = msg); });
             await Task.Run(() => frameworkService.InstallOrUpdateAsync(installation, release, progress, token), token);
-            if (!disposed) OperationStatusText.Text = $"{card.Status.DisplayName} {release.Version} concluído.";
         });
     }
 
-    private async void UninstallFrameworkClick(object sender, RoutedEventArgs e)
+    private async Task UninstallFrameworkAsync(FrameworkStatus fw)
     {
-        if (sender is not Button { Tag: FrameworkCardItem card }) return;
         var installation = RequireInstallationAndStopped();
         if (installation is null) return;
 
-        if (MessageBox.Show(OwnerWindow, $"Desinstalar {card.Status.DisplayName} da base partilhada V2? Será criado um backup automático.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            return;
-
-        await RunBusyAsync(async token =>
+        var dependents = GetDependentComponents(fw.Kind);
+        if (dependents.Count > 0)
         {
-            await frameworkService.UninstallAsync(installation, card.Status.Kind, token);
-            OperationStatusText.Text = $"{card.Status.DisplayName} removido.";
+            string list = string.Join(", ", dependents);
+            if (MessageBox.Show(OwnerWindow,
+                    $"Atenção: os seguintes componentes dependem de {fw.DisplayName}: {list}.\nDesinstalar poderá impedir o carregamento destes componentes na base partilhada.\n\nDeseja continuar mesmo assim? (Será criado um backup automático.)",
+                    "Dependências detetadas", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+        }
+        else if (MessageBox.Show(OwnerWindow,
+                     $"Desinstalar {fw.DisplayName} da base partilhada V2? Será criado um backup automático.",
+                     "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        await RunBusyAsync($"A remover {fw.DisplayName}…", async token =>
+        {
+            await frameworkService.UninstallAsync(installation, fw.Kind, token);
         });
     }
 
-    private void OpenFrameworkPageClick(object sender, RoutedEventArgs e)
+    private List<string> GetDependentComponents(FrameworkKind kind)
     {
-        if (sender is not Button { Tag: FrameworkCardItem card }) return;
-        if (Uri.TryCreate(card.Status.OfficialUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
-            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        var deps = new List<string>();
+        string label = kind switch
+        {
+            FrameworkKind.MetamodSource => "Metamod:Source",
+            FrameworkKind.CounterStrikeSharp => "CounterStrikeSharp",
+            FrameworkKind.Cs2Fixes => "CS2Fixes",
+            _ => kind.ToString()
+        };
+
+        foreach (var fw in frameworkStatuses.Where(f => f.IsInstalled && f.Kind != kind))
+        {
+            if (fw.Dependencies.Any(d => d.Contains(label, StringComparison.OrdinalIgnoreCase)))
+                deps.Add(fw.DisplayName);
+        }
+        foreach (var p in allPlugins.Where(p => p.IsEnabled))
+        {
+            if (p.Dependencies.Any(d => d.Contains(label, StringComparison.OrdinalIgnoreCase))
+                || p.Framework.Contains(label, StringComparison.OrdinalIgnoreCase))
+                deps.Add(p.Name);
+        }
+        return deps.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private async void OpenSmartImportClick(object sender, RoutedEventArgs e) =>
-        await LaunchSmartImportAsync(null, autoAnalyze: false);
+    private void OpenSmartImportInternal() => _ = OpenSmartImportAsync();
 
-    private async void ImportGitHubClick(object sender, RoutedEventArgs e) =>
-        await LaunchSmartImportAsync(GitHubRepoBox.Text.Trim(), autoAnalyze: !string.IsNullOrWhiteSpace(GitHubRepoBox.Text));
-
-    private async Task LaunchSmartImportAsync(string? initialSource, bool autoAnalyze)
+    private async Task OpenSmartImportAsync()
     {
         var installation = RequireInstallationAndStopped();
         if (installation is null) return;
@@ -541,7 +1235,7 @@ public partial class ExtensionsView : UserControl, IModuleView
             () => frameworkStatuses,
             async token =>
             {
-                var statuses = await frameworkService.InspectAsync(installation, latestReleases, null, token);
+                var statuses = await frameworkService.InspectAsync(installation, available: null, null, token);
                 var mm = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource);
                 var css = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp);
 
@@ -549,17 +1243,19 @@ public partial class ExtensionsView : UserControl, IModuleView
                 {
                     string giPath = Path.Combine(installation.BaseDirectory, "game", "csgo", "gameinfo.gi");
                     FrameworkManagerService.EnsureGameInfoConfigured(giPath);
+                    await frameworkService.InvalidateVerificationAsync(installation.Root, FrameworkKind.MetamodSource, token);
                     await historyStore.AppendAsync(installation.Root, new ExtensionHistoryEntry(
                         DateTimeOffset.UtcNow, "Reparação", "gameinfo.gi", "Concluída",
                         "Linha 'Game csgo/addons/metamod' restaurada automaticamente."), token);
-                    statuses = await frameworkService.InspectAsync(installation, latestReleases, null, token);
+                    statuses = await frameworkService.InspectAsync(installation, available: null, null, token);
                     mm = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource);
                 }
 
                 if ((mm is null || !mm.IsInstalled) || (css is null || !css.IsInstalled))
                 {
-                    var rels = await frameworkService.FetchLatestReleasesAsync(token);
+                    var rels = await frameworkService.CheckAndPersistReleasesAsync(installation, includePrereleases: false, token);
                     latestReleases = rels;
+                    hasCheckedRemoteThisSession = true;
                     if ((mm is null || !mm.IsInstalled) && rels.TryGetValue(FrameworkKind.MetamodSource, out var mmRel))
                         await frameworkService.InstallOrUpdateAsync(installation, mmRel, null, token);
                     if ((css is null || !css.IsInstalled) && rels.TryGetValue(FrameworkKind.CounterStrikeSharp, out var cssRel))
@@ -569,8 +1265,8 @@ public partial class ExtensionsView : UserControl, IModuleView
                 await RefreshAllAsync();
                 return frameworkStatuses;
             },
-            initialSource,
-            autoAnalyze);
+            initialSource: null,
+            autoAnalyze: false);
 
         if (dialog.ShowDialog() != true || dialog.AcceptedInspection is not { } inspection)
             return;
@@ -585,9 +1281,8 @@ public partial class ExtensionsView : UserControl, IModuleView
         var chosenPolicy = dialog.SelectedUpdatePolicy;
         bool allowPrereleases = dialog.IncludePrereleases;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync("A criar ponto de recuperação e instalar plugin…", async token =>
         {
-            OperationStatusText.Text = "A criar ponto de recuperação e validar pacote…";
             if (createRecoveryPoint is not null)
                 await createRecoveryPoint("Pré-plugin-Import", BackupComponents.Extensions);
 
@@ -599,63 +1294,7 @@ public partial class ExtensionsView : UserControl, IModuleView
                 chosenPolicy,
                 allowPrereleases,
                 token), token);
-
-            OperationStatusText.Text = $"Plugin '{installed.Name}' (v{installed.DisplayVersion}) instalado na base partilhada.";
-        });
-    }
-
-    private async void ImportZipClick(object sender, RoutedEventArgs e)
-    {
-        var installation = RequireInstallationAndStopped();
-        if (installation is null) return;
-
-        var dialog = new OpenFileDialog
-        {
-            Title = "Importar plugin ZIP",
-            Filter = "Arquivos ZIP (*.zip)|*.zip",
-            AddToRecent = false
-        };
-        if (dialog.ShowDialog(OwnerWindow) != true) return;
-
-        if (MessageBox.Show(OwnerWindow,
-                $"Aviso de segurança: plugins executam código de terceiros dentro do servidor CS2.\nNenhum script será executado pelo gestor.\n\nConfirmar importação de '{Path.GetFileName(dialog.FileName)}'?",
-                "Código de terceiros", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            return;
-
-        await RunBusyAsync(async token =>
-        {
-            OperationStatusText.Text = "A criar ponto de recuperação e validar plugin ZIP…";
-            if (createRecoveryPoint is not null)
-                await createRecoveryPoint("Pré-plugin-ZIP", BackupComponents.Extensions);
-            var installed = await Task.Run(() => pluginService.ImportFromZipAsync(installation, dialog.FileName, token: token), token);
-            OperationStatusText.Text = $"Plugin '{installed.Name}' (v{installed.DisplayVersion}) instalado na base partilhada.";
-        });
-    }
-
-    private async void CheckAllPluginUpdatesClick(object sender, RoutedEventArgs e)
-    {
-        var installation = resolveInstallation();
-        if (installation is null) return;
-
-        await RunBusyAsync(async token =>
-        {
-            if (autoUpdateService is not null)
-            {
-                OperationStatusText.Text = "A verificar atualizações de todos os plugins GitHub…";
-                await Task.Run(() => autoUpdateService.CheckAllPluginsAsync(isScheduled: false, token), token);
-                OperationStatusText.Text = autoUpdateService.GetSnapshot().Settings.LastCheckSummary ?? "Verificação concluída.";
-                return;
-            }
-
-            var linked = allPlugins.Where(p => !string.IsNullOrWhiteSpace(p.GitHubRepository)).ToArray();
-            int updatesFound = 0;
-            foreach (var p in linked)
-            {
-                token.ThrowIfCancellationRequested();
-                var res = await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, p, frameworkStatuses, token), token);
-                if (res.HasUpdateAvailable) updatesFound++;
-            }
-            OperationStatusText.Text = $"Verificados {linked.Length} plugin(s): {updatesFound} atualização(ões) disponível(eis).";
+            selectedComponentId = installed.Id;
         });
     }
 
@@ -675,7 +1314,7 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         if (pendingIds.Length == 0)
         {
-            OperationStatusText.Text = "Nenhuma atualização elegível na fila. Use 'Verificar atualizações' primeiro.";
+            ShowFeedbackBanner("Nenhuma atualização elegível na fila. Use 'Verificar atualizações' primeiro.", isError: false, actionLabel: "Verificar", action: CheckAllUpdatesInternal);
             return;
         }
 
@@ -684,31 +1323,49 @@ public partial class ExtensionsView : UserControl, IModuleView
                 "Atualização agrupada de plugins", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync($"A aplicar lote de {pendingIds.Length} atualização(ões)…", async token =>
         {
-            OperationStatusText.Text = $"A aplicar lote de {pendingIds.Length} atualização(ões) com validação RCON…";
-            var results = await Task.Run(() => autoUpdateService.ApplyBatchAsync(pendingIds, forceManualApply: true, token), token);
-            int ok = results.Count(r => !r.RollbackTriggered && r.FailureReason is null);
-            OperationStatusText.Text = $"Lote concluído: {ok}/{results.Count} atualizada(s) com sucesso.";
+            await Task.Run(() => autoUpdateService.ApplyBatchAsync(pendingIds, forceManualApply: true, token), token);
         });
     }
 
-    private async void OpenUpdateQueueClick(object sender, RoutedEventArgs e)
+    private void OpenUpdateQueueClick(object sender, RoutedEventArgs e) => OpenUpdateQueueInternal();
+
+    private void OpenUpdateQueueInternal()
+    {
+        var dlg = new PluginUpdateQueueDialog(
+            OwnerWindow,
+            autoUpdateService,
+            async _ =>
+            {
+                onExtensionsChanged();
+                await RefreshAllAsync();
+            },
+            allHistory);
+        dlg.ShowDialog();
+        _ = RefreshAllAsync();
+    }
+
+    private void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsInternal();
+
+    private void OpenSettingsInternal()
+    {
+        var cur = autoUpdateService?.GetSnapshot().Settings ?? new PluginAutoUpdateSettings();
+        var dlg = new ExtensionAutoUpdateSettingsDialog(
+            OwnerWindow,
+            cur,
+            serviceAvailable: autoUpdateService is not null,
+            onOpenConfigEditor: () => OpenConfigEditorFor(null));
+
+        if (dlg.ShowDialog() == true && autoUpdateService is not null)
+            _ = SaveAutoUpdateSettingsAsync(dlg.SelectedIntervalMinutes, dlg.OnlyUpdateWhenEmptyOrStopped);
+    }
+
+    private async Task SaveAutoUpdateSettingsAsync(int intervalMinutes, bool onlyWhenStopped)
     {
         if (autoUpdateService is null) return;
-        var dlg = new PluginUpdateQueueDialog(OwnerWindow, autoUpdateService, async _ =>
-        {
-            onExtensionsChanged();
-            await RefreshAllAsync();
-        });
-        dlg.ShowDialog();
+        await autoUpdateService.UpdateSettingsAsync(intervalMinutes, onlyWhenStopped);
         await RefreshAllAsync();
-    }
-
-    private async void UpdateSinglePluginClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: PluginCardItem card }) return;
-        await ExecuteUpdatePluginAsync(card.Plugin);
     }
 
     private async Task ExecuteUpdatePluginAsync(InstalledPluginInfo plugin)
@@ -718,9 +1375,8 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         if (autoUpdateService is not null && !string.IsNullOrWhiteSpace(plugin.GitHubRepository))
         {
-            await RunBusyAsync(async token =>
+            await RunBusyAsync($"A preparar atualização de '{plugin.Name}'…", async token =>
             {
-                OperationStatusText.Text = $"A preparar atualização segura de '{plugin.Name}'…";
                 var inspection = await Task.Run(() => pluginService.InspectSourceAsync(plugin.GitHubRepository!, plugin.IncludePrereleases, token), token);
                 if (!inspection.IsCompatible || inspection.SelectedRelease is null)
                     throw new InvalidDataException(inspection.CompatibilityReason);
@@ -730,155 +1386,70 @@ public partial class ExtensionsView : UserControl, IModuleView
                         $"Aplicar '{plugin.Name}' (v{plugin.DisplayVersion} → v{qItem.TargetVersion})? As instâncias ativas na base serão paradas, atualizadas, reiniciadas e validadas por RCON.",
                         "Confirmar atualização", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 {
-                    OperationStatusText.Text = $"Atualização v{qItem.TargetVersion} mantida na fila.";
                     return;
                 }
 
-                var res = await Task.Run(() => autoUpdateService.ApplyBatchAsync([qItem.Id], forceManualApply: true, token), token);
-                var last = res.LastOrDefault();
-                OperationStatusText.Text = last is null
-                    ? $"Atualização de '{plugin.Name}' em fila."
-                    : last.RollbackTriggered
-                        ? $"'{plugin.Name}' falhou na validação pós-atualização e foi revertida ({last.RollbackResult})."
-                        : $"Plugin '{plugin.Name}' atualizado para v{last.TargetVersion} ({last.Result}).";
+                await Task.Run(() => autoUpdateService.ApplyBatchAsync([qItem.Id], forceManualApply: true, token), token);
             });
             return;
         }
 
         if (RequireInstallationAndStopped() is null) return;
-        await RunBusyAsync(async token =>
+        await RunBusyAsync($"A atualizar '{plugin.Name}'…", async token =>
         {
             if (createRecoveryPoint is not null)
                 await createRecoveryPoint($"Pré-update-{plugin.Name}", BackupComponents.Extensions);
 
-            var updated = await Task.Run(() => pluginService.UpdatePluginAsync(installation, plugin, frameworkStatuses, token), token);
-            OperationStatusText.Text = $"Plugin '{updated.Name}' atualizado para v{updated.DisplayVersion}.";
+            await Task.Run(() => pluginService.UpdatePluginAsync(installation, plugin, frameworkStatuses, token), token);
         });
     }
 
-    private async void TogglePluginClick(object sender, RoutedEventArgs e)
+    private async Task TogglePluginEnabledAsync(InstalledPluginInfo plugin)
     {
-        if (sender is not Button { Tag: PluginCardItem card }) return;
         var installation = RequireInstallationAndStopped();
         if (installation is null) return;
 
-        bool targetEnable = !card.Plugin.IsEnabled;
-        await RunBusyAsync(async token =>
+        bool targetEnable = !plugin.IsEnabled;
+        await RunBusyAsync($"A {(targetEnable ? "ativar" : "desativar")} '{plugin.Name}'…", async token =>
         {
-            await pluginService.SetPluginEnabledAsync(installation, card.Plugin, targetEnable, token);
-            OperationStatusText.Text = $"Plugin '{card.Plugin.Name}' {(targetEnable ? "ativado" : "desativado")} na base partilhada.";
+            await pluginService.SetPluginEnabledAsync(installation, plugin, targetEnable, token);
         });
     }
 
-    private void OpenPluginMoreMenuClick(object sender, RoutedEventArgs e)
+    private async Task TogglePluginAutoUpdateAsync(InstalledPluginInfo plugin)
     {
-        if (sender is not Button { Tag: PluginCardItem card } btn) return;
-
-        var menu = new ContextMenu { PlacementTarget = btn };
-        if (TryFindResource(typeof(ContextMenu)) is Style cmStyle) menu.Style = cmStyle;
-
-        var checkItem = new MenuItem { Header = "Verificar atualização", IsEnabled = card.HasRepository };
-        checkItem.Click += async (_, _) => await CheckSinglePluginInternalAsync(card.Plugin);
-
-        bool isAuto = card.Plugin.UpdatePolicy == PluginUpdatePolicy.Automatic;
-        var toggleAutoItem = new MenuItem
+        var inst = resolveInstallation();
+        if (inst is null) return;
+        bool isAuto = plugin.UpdatePolicy == PluginUpdatePolicy.Automatic;
+        var nextPolicy = isAuto ? PluginUpdatePolicy.Manual : PluginUpdatePolicy.Automatic;
+        await RunBusyAsync($"A atualizar política de '{plugin.Name}'…", async token =>
         {
-            Header = isAuto ? "Desativar atualização automática" : "Ativar atualização automática",
-            IsEnabled = card.HasRepository
-        };
-        toggleAutoItem.Click += async (_, _) =>
-        {
-            var inst = resolveInstallation();
-            if (inst is null) return;
-            var nextPolicy = isAuto ? PluginUpdatePolicy.Manual : PluginUpdatePolicy.Automatic;
-            await RunBusyAsync(async token =>
-            {
-                await pluginService.SetPluginUpdateSettingsAsync(inst, card.Plugin, nextPolicy, card.Plugin.IncludePrereleases, token);
-                OperationStatusText.Text = $"'{card.Plugin.Name}': atualização automática {(nextPolicy == PluginUpdatePolicy.Automatic ? "ativada" : "desativada")}.";
-            });
-        };
+            await pluginService.SetPluginUpdateSettingsAsync(inst, plugin, nextPolicy, plugin.IncludePrereleases, token);
+        });
+    }
 
-        var pinItem = new MenuItem { Header = $"Fixar versão atual (v{card.Plugin.DisplayVersion})" };
-        pinItem.Click += async (_, _) =>
+    private async Task TogglePinPluginVersionAsync(InstalledPluginInfo plugin)
+    {
+        var inst = resolveInstallation();
+        if (inst is null) return;
+        bool isPinned = plugin.UpdatePolicy == PluginUpdatePolicy.Pinned;
+        var nextPolicy = isPinned ? PluginUpdatePolicy.Manual : PluginUpdatePolicy.Pinned;
+        string? pinnedVer = isPinned ? null : plugin.DisplayVersion;
+        await RunBusyAsync($"A atualizar versão fixa de '{plugin.Name}'…", async token =>
         {
-            var inst = resolveInstallation();
-            if (inst is null) return;
-            await RunBusyAsync(async token =>
-            {
-                await pluginService.SetPluginUpdateSettingsAsync(inst, card.Plugin, PluginUpdatePolicy.Pinned, card.Plugin.IncludePrereleases, card.Plugin.DisplayVersion, token);
-                OperationStatusText.Text = $"'{card.Plugin.Name}' fixado em v{card.Plugin.DisplayVersion}.";
-            });
-        };
+            await pluginService.SetPluginUpdateSettingsAsync(inst, plugin, nextPolicy, plugin.IncludePrereleases, pinnedVer, token);
+        });
+    }
 
-        var cancelQueueItem = new MenuItem
+    private async Task CancelPendingQueueForPluginAsync(InstalledPluginInfo plugin)
+    {
+        if (autoUpdateService is null) return;
+        var q = autoUpdateService.GetSnapshot().Queue.LastOrDefault(x => x.PluginId.Equals(plugin.Id, StringComparison.OrdinalIgnoreCase) && !x.State.IsTerminal());
+        if (q is not null)
         {
-            Header = "Cancelar atualização pendente",
-            IsEnabled = card.Plugin.ActiveQueueState is { } qs && !qs.IsTerminal() && autoUpdateService is not null
-        };
-        cancelQueueItem.Click += async (_, _) =>
-        {
-            if (autoUpdateService is null) return;
-            var q = autoUpdateService.GetSnapshot().Queue.LastOrDefault(x => x.PluginId.Equals(card.Plugin.Id, StringComparison.OrdinalIgnoreCase) && !x.State.IsTerminal());
-            if (q is not null)
-            {
-                await autoUpdateService.CancelQueueItemAsync(q.Id);
-                await RefreshAllAsync();
-                OperationStatusText.Text = $"Atualização pendente de '{card.Plugin.Name}' cancelada.";
-            }
-        };
-
-        var repoItem = new MenuItem { Header = card.HasRepository ? "Abrir repositório GitHub" : "Associar repositório GitHub…" };
-        repoItem.Click += async (_, _) =>
-        {
-            if (card.HasRepository)
-            {
-                string url = card.Plugin.OfficialRepoUrl ?? $"https://github.com/{card.Plugin.GitHubRepository}";
-                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
-                    Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-            }
-            else
-            {
-                await OpenVersionHistoryDialogAsync(card.Plugin);
-            }
-        };
-
-        var folderItem = new MenuItem { Header = "Abrir pasta" };
-        folderItem.Click += (_, _) =>
-        {
-            if (Directory.Exists(card.Plugin.DirectoryPath))
-                Process.Start(new ProcessStartInfo("explorer.exe", card.Plugin.DirectoryPath) { UseShellExecute = true });
-        };
-
-        var historyItem = new MenuItem { Header = "Histórico de versões e detalhes…" };
-        historyItem.Click += async (_, _) => await OpenVersionHistoryDialogAsync(card.Plugin);
-
-        var latestBackup = card.Plugin.VersionHistory?.LastOrDefault(v => !string.IsNullOrWhiteSpace(v.BackupDirectory) && Directory.Exists(v.BackupDirectory));
-        var restoreItem = new MenuItem
-        {
-            Header = latestBackup is not null ? $"Restaurar versão anterior (v{latestBackup.ReleaseVersion})" : "Restaurar versão anterior (indisponível)",
-            IsEnabled = latestBackup is not null
-        };
-        restoreItem.Click += async (_, _) =>
-        {
-            if (latestBackup is null) return;
-            await RestorePluginVersionAsync(card.Plugin, latestBackup);
-        };
-
-        var removeItem = new MenuItem { Header = "Remover plugin" };
-        removeItem.Click += async (_, _) => await RemovePluginInternalAsync(card.Plugin);
-
-        menu.Items.Add(checkItem);
-        menu.Items.Add(toggleAutoItem);
-        menu.Items.Add(pinItem);
-        menu.Items.Add(cancelQueueItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(historyItem);
-        menu.Items.Add(restoreItem);
-        menu.Items.Add(repoItem);
-        menu.Items.Add(folderItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(removeItem);
-        menu.IsOpen = true;
+            await autoUpdateService.CancelQueueItemAsync(q.Id);
+            await RefreshAllAsync();
+        }
     }
 
     private async Task CheckSinglePluginInternalAsync(InstalledPluginInfo plugin)
@@ -886,13 +1457,10 @@ public partial class ExtensionsView : UserControl, IModuleView
         var installation = resolveInstallation();
         if (installation is null) return;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync($"A verificar atualizações de '{plugin.Name}'…", async token =>
         {
-            OperationStatusText.Text = $"A verificar atualizações para '{plugin.Name}'…";
-            var updated = await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, plugin, frameworkStatuses, token), token);
-            OperationStatusText.Text = updated.HasUpdateAvailable
-                ? $"Nova versão disponível para '{updated.Name}': v{updated.LatestAvailableVersion} (instalada: v{updated.DisplayVersion})."
-                : $"'{updated.Name}' está atualizado (v{updated.DisplayVersion}).";
+            await Task.Run(() => pluginService.CheckPluginUpdateAsync(installation, plugin, frameworkStatuses, token), token);
+            hasCheckedRemoteThisSession = true;
         });
     }
 
@@ -906,21 +1474,18 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         if (!string.IsNullOrWhiteSpace(dialog.AssociatedRepositoryInput))
         {
-            await RunBusyAsync(async token =>
+            await RunBusyAsync($"A associar repositório a '{plugin.Name}'…", async token =>
             {
-                OperationStatusText.Text = $"A associar '{dialog.AssociatedRepositoryInput}' a '{plugin.Name}'…";
                 await Task.Run(() => pluginService.AssociateRepositoryAsync(installation, plugin, dialog.AssociatedRepositoryInput, frameworkStatuses, token), token);
-                OperationStatusText.Text = $"Repositório associado a '{plugin.Name}'.";
             });
             return;
         }
 
         if (dialog.UpdatedPolicy is { } newPolicy)
         {
-            await RunBusyAsync(async token =>
+            await RunBusyAsync($"A guardar política de '{plugin.Name}'…", async token =>
             {
                 await pluginService.SetPluginUpdateSettingsAsync(installation, plugin, newPolicy, dialog.UpdatedIncludePrereleases, dialog.UpdatedPinnedVersion, token);
-                OperationStatusText.Text = $"Preferência de atualização de '{plugin.Name}' guardada.";
             });
             return;
         }
@@ -939,10 +1504,9 @@ public partial class ExtensionsView : UserControl, IModuleView
                 "Restaurar versão", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync($"A restaurar '{plugin.Name}' para v{entry.ReleaseVersion}…", async token =>
         {
-            var restored = await Task.Run(() => pluginService.RestorePreviousVersionAsync(installation, plugin, entry, frameworkStatuses, token), token);
-            OperationStatusText.Text = $"Plugin '{restored.Name}' restaurado para v{restored.DisplayVersion}.";
+            await Task.Run(() => pluginService.RestorePreviousVersionAsync(installation, plugin, entry, frameworkStatuses, token), token);
         });
     }
 
@@ -954,25 +1518,27 @@ public partial class ExtensionsView : UserControl, IModuleView
         if (MessageBox.Show(OwnerWindow, $"Remover o plugin '{plugin.Name}' da base partilhada V2? Um backup será guardado.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
-        await RunBusyAsync(async token =>
+        await RunBusyAsync($"A remover '{plugin.Name}'…", async token =>
         {
             await pluginService.RemovePluginAsync(installation, plugin, token);
-            OperationStatusText.Text = $"Plugin '{plugin.Name}' removido.";
+            if (selectedComponentId == plugin.Id)
+                selectedComponentId = null;
         });
     }
 
-    private async void CheckServerPluginsClick(object sender, RoutedEventArgs e)
+    private async void CheckServerPluginsClick(object sender, RoutedEventArgs e) => await ExecuteCheckRconAsync();
+
+    private async Task ExecuteCheckRconAsync()
     {
         var selectedInstance = TargetRconInstance;
         if (selectedInstance is null || rconService is null || !selectedInstance.IsProfileMode || !selectedInstance.IsRconAvailable)
         {
-            MessageBox.Show(OwnerWindow, "Selecione uma instância ativa no Perfil V2 para confirmar frameworks e plugins carregados via RCON.", "Instância inativa", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowFeedbackBanner("Selecione uma instância ativa com RCON disponível no Perfil V2 para confirmar o carregamento no servidor.", isError: false);
             return;
         }
 
-        try
+        await RunBusyAsync($"A consultar carregamento em '{selectedInstance.Data.Name}' via RCON…", async _ =>
         {
-            OperationStatusText.Text = $"A consultar frameworks e plugins carregados em '{selectedInstance.Data.Name}' via RCON…";
             lastMetaVersionLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta version");
             lastMetaListLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta list");
             try
@@ -983,23 +1549,7 @@ public partial class ExtensionsView : UserControl, IModuleView
             {
                 lastCssPluginsLines = [];
             }
-
-            await RefreshAllAsync();
-            OperationStatusText.Text = $"Estado de carregamento atualizado a partir de '{selectedInstance.Data.Name}'.";
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            OperationStatusText.Text = ex.Message;
-            MessageBox.Show(OwnerWindow, ex.Message, "Consulta RCON", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-    private void OpenConfigEditorClick(object sender, RoutedEventArgs e) => OpenConfigEditorFor(null);
-
-    private void EditSinglePluginConfigClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: PluginCardItem card }) return;
-        OpenConfigEditorFor(card.Plugin.Name);
+        });
     }
 
     private void OpenConfigEditorFor(string? pluginFilter)
@@ -1018,6 +1568,18 @@ public partial class ExtensionsView : UserControl, IModuleView
         new PluginConfigEditorWindow(installation, configService, configs, hasActiveInstances()) { Owner = OwnerWindow }.ShowDialog();
     }
 
+    private static void OpenHttpsUrl(string? url)
+    {
+        if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
+
+    private static void OpenDirectory(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+            Process.Start(new ProcessStartInfo("explorer.exe", path) { UseShellExecute = true });
+    }
+
     public void Dispose()
     {
         if (disposed) return;
@@ -1027,16 +1589,19 @@ public partial class ExtensionsView : UserControl, IModuleView
         activeCts = null;
         lifetimeCts.Cancel();
         lifetimeCts.Dispose();
-        FrameworksList.ItemsSource = null;
-        PluginsList.ItemsSource = null;
+        ComponentsList.ItemsSource = null;
         HistoryList.ItemsSource = null;
+        InlineDetailPanel.Bind(null);
         latestReleases.Clear();
         frameworkStatuses = [];
         allPlugins = [];
+        allComponents = [];
         allHistory = [];
+        allUnifiedHistory = [];
         lastMetaVersionLines = null;
         lastMetaListLines = null;
         lastCssPluginsLines = null;
         ActiveOperationCompleted = null;
+        BusyStateChanged = null;
     }
 }

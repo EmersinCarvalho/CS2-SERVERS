@@ -9,14 +9,17 @@ namespace CS2Servers.Desktop;
 
 public sealed class PluginUpdateQueueDialog : Window
 {
-    private readonly PluginAutoUpdateService autoUpdateService;
+    private readonly PluginAutoUpdateService? autoUpdateService;
     private readonly Func<CancellationToken, Task> onActionCompleted;
+    private readonly IReadOnlyList<ExtensionHistoryEntry> operationHistory;
 
     private readonly TextBlock priorityAlertBanner = new() { Foreground = FallbackError, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock settingsSummaryText = new() { FontSize = 12, Foreground = FallbackSecondary, TextWrapping = TextWrapping.Wrap };
     private readonly ListBox queueList = new() { MinHeight = 200 };
     private readonly ListBox quarantineList = new() { MinHeight = 200 };
     private readonly ListBox historyList = new() { MinHeight = 200 };
+    private readonly ListBox opHistoryList = new() { MinHeight = 200 };
+    private readonly TextBox opHistorySearchBox = new() { Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(8, 6, 8, 6) };
 
     private readonly Button applyNowBtn = new() { Content = "Aplicar selecionada agora", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 8, 8, 0), IsEnabled = false };
     private readonly Button cancelItemBtn = new() { Content = "Cancelar pendente", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 8, 8, 0), IsEnabled = false };
@@ -43,16 +46,18 @@ public sealed class PluginUpdateQueueDialog : Window
 
     public PluginUpdateQueueDialog(
         Window? owner,
-        PluginAutoUpdateService autoUpdateService,
-        Func<CancellationToken, Task> onActionCompleted)
+        PluginAutoUpdateService? autoUpdateService,
+        Func<CancellationToken, Task> onActionCompleted,
+        IReadOnlyList<ExtensionHistoryEntry>? operationHistory = null)
     {
         this.autoUpdateService = autoUpdateService;
         this.onActionCompleted = onActionCompleted;
+        this.operationHistory = operationHistory ?? [];
 
         if (owner is not null) Owner = owner;
         Title = "Fila de atualizações, quarentena e histórico";
-        Width = 760;
-        Height = 620;
+        Width = 800;
+        Height = 640;
         MinWidth = 520;
         MinHeight = 440;
         WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
@@ -71,6 +76,8 @@ public sealed class PluginUpdateQueueDialog : Window
         AutomationProperties.SetAutomationId(queueList, "PluginUpdateQueueList");
         AutomationProperties.SetAutomationId(quarantineList, "PluginQuarantineList");
         AutomationProperties.SetAutomationId(historyList, "PluginUpdateHistoryList");
+        AutomationProperties.SetAutomationId(opHistoryList, "ExtHistoryList");
+        AutomationProperties.SetAutomationId(opHistorySearchBox, "ExtHistorySearchBox");
         AutomationProperties.SetAutomationId(applyNowBtn, "QueueApplyNowBtn");
         AutomationProperties.SetAutomationId(cancelItemBtn, "QueueCancelItemBtn");
         AutomationProperties.SetAutomationId(reauthBtn, "QuarantineReauthBtn");
@@ -78,6 +85,9 @@ public sealed class PluginUpdateQueueDialog : Window
         StyleListBox(queueList);
         StyleListBox(quarantineList);
         StyleListBox(historyList);
+        StyleListBox(opHistoryList);
+        opHistorySearchBox.TextChanged += (_, _) => RefreshOperationHistory();
+        Controls.TextBoxAssist.SetPlaceholder(opHistorySearchBox, "Pesquisar operação, componente ou mensagem…");
 
         queueList.SelectionChanged += (_, _) =>
         {
@@ -126,6 +136,15 @@ public sealed class PluginUpdateQueueDialog : Window
         histGrid.Children.Add(historyList);
         tabs.Items.Add(new TabItem { Header = "Histórico de atualizações", Content = histGrid });
 
+        var opGrid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        opGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        opGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(opHistorySearchBox, 0);
+        Grid.SetRow(opHistoryList, 1);
+        opGrid.Children.Add(opHistorySearchBox);
+        opGrid.Children.Add(opHistoryList);
+        tabs.Items.Add(new TabItem { Header = "Histórico geral", Content = opGrid });
+
         var headerCard = new Border
         {
             Background = Res("BgCard", FallbackCard),
@@ -169,8 +188,51 @@ public sealed class PluginUpdateQueueDialog : Window
         lb.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
     }
 
+    private void RefreshOperationHistory()
+    {
+        opHistoryList.Items.Clear();
+        string q = opHistorySearchBox.Text.Trim();
+        var filtered = operationHistory.AsEnumerable().Reverse()
+            .Where(h => q.Length == 0
+                || h.Operation.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || h.Target.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || h.Message.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        foreach (var h in filtered)
+        {
+            opHistoryList.Items.Add(new ListBoxItem
+            {
+                Content = new TextBlock
+                {
+                    Text = $"[{h.TimestampUtc.LocalDateTime:g}] {h.Status} · {h.Operation} ({h.Target}) — {h.Message}",
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = FallbackText,
+                    Margin = new Thickness(4)
+                }
+            });
+        }
+        if (filtered.Length == 0)
+            opHistoryList.Items.Add(new ListBoxItem { IsEnabled = false, Foreground = FallbackSecondary, Content = "Nenhuma operação registada para esta pesquisa." });
+    }
+
     private void RefreshLists()
     {
+        RefreshOperationHistory();
+        if (autoUpdateService is null)
+        {
+            priorityAlertBanner.Visibility = Visibility.Collapsed;
+            settingsSummaryText.Text = "Serviço automático de atualização indisponível neste contexto. Utilize a aba 'Histórico geral' para consultar operações.";
+            queueList.Items.Clear();
+            queueList.Items.Add(new ListBoxItem { IsEnabled = false, Foreground = FallbackSecondary, Content = "Fila automática indisponível neste contexto." });
+            quarantineList.Items.Clear();
+            quarantineList.Items.Add(new ListBoxItem { IsEnabled = false, Foreground = FallbackSecondary, Content = "Sem itens em quarentena." });
+            historyList.Items.Clear();
+            historyList.Items.Add(new ListBoxItem { IsEnabled = false, Foreground = FallbackSecondary, Content = "Sem histórico automático disponível." });
+            return;
+        }
         var doc = autoUpdateService.GetSnapshot();
         if (!string.IsNullOrWhiteSpace(doc.Settings.PriorityAlert))
         {
@@ -255,6 +317,7 @@ public sealed class PluginUpdateQueueDialog : Window
 
     private async Task ApplySelectedAsync()
     {
+        if (autoUpdateService is null) return;
         if (queueList.SelectedItem is not ListBoxItem { Tag: PluginUpdateQueueItem q }) return;
         if (MessageBox.Show(this,
                 $"Aplicar manualmente a atualização '{q.PluginName}' (v{q.CurrentVersion} → v{q.TargetVersion})? As instâncias ativas na base partilhada serão paradas temporariamente e reiniciadas após validação RCON.",
@@ -277,6 +340,7 @@ public sealed class PluginUpdateQueueDialog : Window
 
     private async Task CancelSelectedAsync()
     {
+        if (autoUpdateService is null) return;
         if (queueList.SelectedItem is not ListBoxItem { Tag: PluginUpdateQueueItem q }) return;
         await autoUpdateService.CancelQueueItemAsync(q.Id);
         await onActionCompleted(CancellationToken.None);
@@ -285,6 +349,7 @@ public sealed class PluginUpdateQueueDialog : Window
 
     private async Task ReauthorizeSelectedAsync()
     {
+        if (autoUpdateService is null) return;
         if (quarantineList.SelectedItem is not ListBoxItem { Tag: QuarantinedPluginVersion q }) return;
         await autoUpdateService.ClearQuarantineAsync(q.PluginId, q.Version);
         await onActionCompleted(CancellationToken.None);

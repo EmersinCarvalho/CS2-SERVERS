@@ -21,14 +21,18 @@ public sealed partial class FrameworkManagerService
     private const string CssRepo = "roflmuffin/CounterStrikeSharp";
     private const string Cs2FixesRepo = "Source2ZE/CS2Fixes";
 
+    private const string VerificationStateFileName = "extensions-verification-state.json";
+
     private sealed record InstalledFrameworkRecord(string Version, int? PluginApiVersion, DateTimeOffset InstalledAtUtc);
     private sealed record CachedJsonResponse(string? ETag, string JsonBody);
 
     private readonly HttpClient http;
     private readonly ExtensionHistoryStore history;
     private readonly Func<bool>? systemDotNetRuntimeDetector;
+    private readonly TimeProvider timeProvider;
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly ConcurrentDictionary<string, CachedJsonResponse> jsonCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Dictionary<FrameworkKind, FrameworkVerificationRecord>> verificationCache = new(StringComparer.OrdinalIgnoreCase);
     private long requestsSent;
     private long cacheHits304;
     private long rateLimitHits;
@@ -36,11 +40,13 @@ public sealed partial class FrameworkManagerService
     public FrameworkManagerService(
         HttpClient? httpClient = null,
         ExtensionHistoryStore? historyStore = null,
-        Func<bool>? systemDotNetRuntimeDetector = null)
+        Func<bool>? systemDotNetRuntimeDetector = null,
+        TimeProvider? timeProvider = null)
     {
         http = httpClient ?? CreateDefaultHttpClient();
         history = historyStore ?? new ExtensionHistoryStore();
         this.systemDotNetRuntimeDetector = systemDotNetRuntimeDetector;
+        this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public HttpCacheStats GetHttpStats() =>
@@ -69,6 +75,10 @@ public sealed partial class FrameworkManagerService
         var state = installation is not null
             ? await LoadStateAsync(installation.Root, token)
             : new Dictionary<FrameworkKind, InstalledFrameworkRecord>();
+        var storedChecks = installation is not null
+            ? await LoadVerificationRecordsAsync(installation.Root, token)
+            : new Dictionary<FrameworkKind, FrameworkVerificationRecord>();
+        string normalizedRoot = installation is not null ? NormalizeRoot(installation.Root) : "";
 
         string? csgoDir = installation is not null ? Path.Combine(installation.BaseDirectory, "game", "csgo") : null;
         string? addonsDir = csgoDir is not null ? Path.Combine(csgoDir, "addons") : null;
@@ -86,6 +96,7 @@ public sealed partial class FrameworkManagerService
         state.TryGetValue(FrameworkKind.MetamodSource, out var mmRec);
         string? mmVer = mmRec?.Version ?? (mmInstalled ? ReadDllVersion(Path.Combine(mmDir, "bin", "win64", "metamod.2.cs2.dll")) : null);
         FrameworkReleaseInfo? mmAvail = available is not null && available.TryGetValue(FrameworkKind.MetamodSource, out var mma) ? mma : null;
+        var mmCheck = ResolveEffectiveVerification(FrameworkKind.MetamodSource, normalizedRoot, mmInstalled, mmVer, mmAvail, storedChecks);
 
         string mmMsg = !mmInstalled
             ? "Metamod:Source não instalado."
@@ -100,9 +111,10 @@ public sealed partial class FrameworkManagerService
         state.TryGetValue(FrameworkKind.CounterStrikeSharp, out var cssRec);
         string? cssVer = cssRec?.Version ?? (cssInstalled ? ReadDllVersion(cssDll) : null);
         FrameworkReleaseInfo? cssAvail = available is not null && available.TryGetValue(FrameworkKind.CounterStrikeSharp, out var csa) ? csa : null;
+        var cssCheck = ResolveEffectiveVerification(FrameworkKind.CounterStrikeSharp, normalizedRoot, cssInstalled, cssVer, cssAvail, storedChecks);
 
         bool cssWarn = (cssInstalled && !mmInstalled)
-            || (cssAvail?.PluginApiVersion is int reqApi && (mmRec?.PluginApiVersion ?? mmAvail?.PluginApiVersion) is int mmApi && reqApi != mmApi);
+            || (cssCheck.AvailablePluginApi is int reqApi && (mmRec?.PluginApiVersion ?? mmCheck.AvailablePluginApi) is int mmApi && reqApi != mmApi);
         string cssMsg = !cssInstalled
             ? (mmInstalled ? "Pronto para instalar (Metamod presente)." : "Requer Metamod:Source instalado primeiro.")
             : !mmInstalled
@@ -111,7 +123,7 @@ public sealed partial class FrameworkManagerService
                     ? "Metamod ausente em gameinfo.gi; CSS não carregará."
                     : "Instalado na base partilhada (plugins afetam todas as instâncias).";
 
-        if (cssAvail?.PluginApiVersion is int rApi && mmAvail?.PluginApiVersion is int aApi && rApi != aApi)
+        if (cssCheck.AvailablePluginApi is int rApi && mmCheck.AvailablePluginApi is int aApi && rApi != aApi)
             cssMsg += $" Aviso API Metamod: CSS espera {rApi}, Metamod disponível usa {aApi}.";
 
         // 3. CS2Fixes
@@ -121,6 +133,7 @@ public sealed partial class FrameworkManagerService
         state.TryGetValue(FrameworkKind.Cs2Fixes, out var fixesRec);
         string? fixesVer = fixesRec?.Version ?? (fixesInstalled ? ReadDllVersion(fixesDll) : null);
         FrameworkReleaseInfo? fixesAvail = available is not null && available.TryGetValue(FrameworkKind.Cs2Fixes, out var fxa) ? fxa : null;
+        var fixesCheck = ResolveEffectiveVerification(FrameworkKind.Cs2Fixes, normalizedRoot, fixesInstalled, fixesVer, fixesAvail, storedChecks);
 
         bool fixesWarn = fixesInstalled && !mmInstalled;
         string fixesMsg = !fixesInstalled
@@ -140,21 +153,21 @@ public sealed partial class FrameworkManagerService
             new FrameworkStatus(
                 FrameworkKind.MetamodSource, "Metamod:Source",
                 $"https://github.com/{MetamodRepo}", MetamodRepo,
-                mmInstalled, mmVer, mmAvail?.Version, mmRec?.PluginApiVersion, mmAvail?.PluginApiVersion,
+                mmInstalled, mmVer, mmCheck.AvailableVersion, mmRec?.PluginApiVersion, mmCheck.AvailablePluginApi,
                 ["CS2 Base (game/csgo)"], gameInfoConfigured, mmInstalled && !gameInfoConfigured, mmMsg, mmDir,
-                mmLoadState, mmLoadDetail),
+                mmLoadState, mmLoadDetail, mmCheck.CheckedAtUtc, mmCheck.Outcome, mmCheck.ErrorMessage),
             new FrameworkStatus(
                 FrameworkKind.CounterStrikeSharp, "CounterStrikeSharp",
                 $"https://github.com/{CssRepo}", CssRepo,
-                cssInstalled, cssVer, cssAvail?.Version, cssRec?.PluginApiVersion, cssAvail?.PluginApiVersion,
+                cssInstalled, cssVer, cssCheck.AvailableVersion, cssRec?.PluginApiVersion, cssCheck.AvailablePluginApi,
                 ["Metamod:Source 2.x", "Visual C++ Redistributable x64"], gameInfoConfigured, cssWarn, cssMsg, cssDir,
-                cssLoadState, cssLoadDetail),
+                cssLoadState, cssLoadDetail, cssCheck.CheckedAtUtc, cssCheck.Outcome, cssCheck.ErrorMessage),
             new FrameworkStatus(
                 FrameworkKind.Cs2Fixes, "CS2Fixes (Opcional)",
                 $"https://github.com/{Cs2FixesRepo}", Cs2FixesRepo,
-                fixesInstalled, fixesVer, fixesAvail?.Version, null, null,
+                fixesInstalled, fixesVer, fixesCheck.AvailableVersion, null, null,
                 ["Metamod:Source 2.x"], gameInfoConfigured, fixesWarn, fixesMsg, fixesDir,
-                fixesLoadState, fixesLoadDetail)
+                fixesLoadState, fixesLoadDetail, fixesCheck.CheckedAtUtc, fixesCheck.Outcome, fixesCheck.ErrorMessage)
         ];
     }
 
@@ -185,50 +198,201 @@ public sealed partial class FrameworkManagerService
         return (PluginServerLoadState.Unknown, "Presença no disco não comprova carregamento; consulte um servidor em execução via RCON.");
     }
 
-    public Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(CancellationToken token = default) =>
-        FetchLatestReleasesAsync(installation: null, includePrereleases: false, token);
-
-    public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(
+    public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> CheckAndPersistReleasesAsync(
         Installation? installation,
         bool includePrereleases = false,
         CancellationToken token = default)
     {
         var result = new Dictionary<FrameworkKind, FrameworkReleaseInfo>();
-        var preferredCssVariant = ResolvePreferredCssRuntimeVariant(installation);
+        var currentStatuses = installation is not null
+            ? (await InspectAsync(installation, available: null, serverStates: null, token).ConfigureAwait(false))
+                .ToDictionary(s => s.Kind)
+            : new Dictionary<FrameworkKind, FrameworkStatus>();
+        string normalizedRoot = installation is not null ? NormalizeRoot(installation.Root) : "";
+        var stored = installation is not null
+            ? await LoadVerificationRecordsAsync(installation.Root, token).ConfigureAwait(false)
+            : new Dictionary<FrameworkKind, FrameworkVerificationRecord>();
+        var now = timeProvider.GetUtcNow();
 
-        var cssRelease = await SelectGitHubReleaseAsync(CssRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
-        if (cssRelease is { } cssRel)
+        await CheckSingleFrameworkAsync(
+            FrameworkKind.CounterStrikeSharp,
+            () => FetchLatestCounterStrikeSharpAsync(installation, includePrereleases, token),
+            result, currentStatuses, stored, normalizedRoot, now, token).ConfigureAwait(false);
+
+        await CheckSingleFrameworkAsync(
+            FrameworkKind.MetamodSource,
+            () => FetchLatestMetamodAsync(token),
+            result, currentStatuses, stored, normalizedRoot, now, token).ConfigureAwait(false);
+
+        await CheckSingleFrameworkAsync(
+            FrameworkKind.Cs2Fixes,
+            () => FetchLatestCs2FixesAsync(includePrereleases, token),
+            result, currentStatuses, stored, normalizedRoot, now, token).ConfigureAwait(false);
+
+        if (installation is not null)
+            await SaveVerificationRecordsAsync(installation.Root, stored, token).ConfigureAwait(false);
+
+        return result;
+    }
+
+    public async Task<FrameworkReleaseInfo?> GetCachedReleaseAsync(
+        Installation installation,
+        FrameworkKind kind,
+        CancellationToken token = default)
+    {
+        var stored = await LoadVerificationRecordsAsync(installation.Root, token).ConfigureAwait(false);
+        if (!stored.TryGetValue(kind, out var rec) || rec.ReleaseInfo is null)
+            return null;
+
+        var statuses = await InspectAsync(installation, available: null, serverStates: null, token).ConfigureAwait(false);
+        var current = statuses.FirstOrDefault(s => s.Kind == kind);
+        if (current is null)
+            return null;
+
+        return IsVerificationRecordValid(rec, NormalizeRoot(installation.Root), current.IsInstalled, current.InstalledVersion)
+            ? rec.ReleaseInfo
+            : null;
+    }
+
+    public async Task InvalidateVerificationAsync(
+        string installationRoot,
+        FrameworkKind? kind = null,
+        CancellationToken token = default)
+    {
+        string normalizedRoot = NormalizeRoot(installationRoot);
+        var stored = await LoadVerificationRecordsAsync(normalizedRoot, token).ConfigureAwait(false);
+        bool changed = false;
+        if (kind is FrameworkKind k)
+            changed = stored.Remove(k);
+        else if (stored.Count > 0)
         {
-            string cssTag = cssRel.GetProperty("tag_name").GetString() ?? "";
-            if (TrySelectCssAsset(cssRel, preferredCssVariant, out var cssAsset, out var actualVariant))
-            {
-                int? cssExpectedApi = null;
-                try
-                {
-                    var sub = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/contents/libraries/metamod-source?ref={Uri.EscapeDataString(cssTag)}", token);
-                    string? sha = sub.TryGetProperty("sha", out var sEl) ? sEl.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(sha))
-                        cssExpectedApi = await FetchMetamodPluginApiAsync(sha, token);
-                }
-                catch { }
-
-                string variantLabel = actualVariant == CssRuntimeVariant.WithoutRuntime ? "without-runtime" : "with-runtime";
-                result[FrameworkKind.CounterStrikeSharp] = new FrameworkReleaseInfo(
-                    FrameworkKind.CounterStrikeSharp, cssTag, cssAsset.Name, cssAsset.Url, cssAsset.Sha256, cssExpectedApi,
-                    cssExpectedApi.HasValue ? $"Requer Metamod PLAPI {cssExpectedApi} ({variantLabel})" : $"Release Windows {variantLabel}",
-                    actualVariant);
-            }
-            else
-            {
-                throw new InvalidDataException($"Pacote Windows compatível não encontrado no release de {CssRepo}.");
-            }
+            stored.Clear();
+            changed = true;
         }
 
+        if (changed)
+            await SaveVerificationRecordsAsync(normalizedRoot, stored, token).ConfigureAwait(false);
+    }
+
+    public static bool IsVerificationRecordValid(
+        FrameworkVerificationRecord record,
+        string normalizedBaseRoot,
+        bool isInstalled,
+        string? installedVersion)
+    {
+        if (string.IsNullOrWhiteSpace(record.BaseRoot) ||
+            !string.Equals(NormalizeRoot(record.BaseRoot), normalizedBaseRoot, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (record.WasInstalled != isInstalled)
+            return false;
+
+        if (isInstalled)
+        {
+            string storedVer = record.InstalledVersionAtCheck?.Trim() ?? "";
+            string currentVer = installedVersion?.Trim() ?? "";
+            if (!string.Equals(storedVer, currentVer, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
+    }
+
+    private async Task CheckSingleFrameworkAsync(
+        FrameworkKind kind,
+        Func<Task<FrameworkReleaseInfo?>> fetcher,
+        Dictionary<FrameworkKind, FrameworkReleaseInfo> outReleases,
+        Dictionary<FrameworkKind, FrameworkStatus> currentStatuses,
+        Dictionary<FrameworkKind, FrameworkVerificationRecord> stored,
+        string normalizedRoot,
+        DateTimeOffset now,
+        CancellationToken token)
+    {
+        currentStatuses.TryGetValue(kind, out var status);
+        bool installed = status?.IsInstalled ?? false;
+        string? installedVer = status?.InstalledVersion;
+        try
+        {
+            var rel = await fetcher().ConfigureAwait(false);
+            if (rel is null)
+            {
+                stored[kind] = new FrameworkVerificationRecord(
+                    kind, normalizedRoot, installed, installedVer,
+                    AvailableVersion: null, AvailablePluginApi: null,
+                    Outcome: ExtensionCheckOutcome.Failed,
+                    CheckedAtUtc: now,
+                    ErrorMessage: "Nenhum pacote Windows compatível encontrado na origem oficial.",
+                    ReleaseInfo: null);
+                return;
+            }
+
+            outReleases[kind] = rel;
+            bool hasUpdate = installed
+                && !string.IsNullOrWhiteSpace(installedVer)
+                && !string.Equals(installedVer.Trim(), rel.Version.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            stored[kind] = new FrameworkVerificationRecord(
+                kind, normalizedRoot, installed, installedVer,
+                AvailableVersion: rel.Version,
+                AvailablePluginApi: rel.PluginApiVersion,
+                Outcome: hasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate,
+                CheckedAtUtc: now,
+                ErrorMessage: null,
+                ReleaseInfo: rel);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or TaskCanceledException)
+        {
+            stored[kind] = new FrameworkVerificationRecord(
+                kind, normalizedRoot, installed, installedVer,
+                AvailableVersion: null, AvailablePluginApi: null,
+                Outcome: ExtensionCheckOutcome.Failed,
+                CheckedAtUtc: now,
+                ErrorMessage: $"Falha ao verificar atualizações: {ex.Message}",
+                ReleaseInfo: null);
+        }
+    }
+
+    private async Task<FrameworkReleaseInfo?> FetchLatestCounterStrikeSharpAsync(
+        Installation? installation,
+        bool includePrereleases,
+        CancellationToken token)
+    {
+        var preferredCssVariant = ResolvePreferredCssRuntimeVariant(installation);
+        var cssRelease = await SelectGitHubReleaseAsync(CssRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
+        if (cssRelease is not { } cssRel)
+            return null;
+
+        string cssTag = cssRel.GetProperty("tag_name").GetString() ?? "";
+        if (!TrySelectCssAsset(cssRel, preferredCssVariant, out var cssAsset, out var actualVariant))
+            throw new InvalidDataException($"Pacote Windows compatível não encontrado no release de {CssRepo}.");
+
+        int? cssExpectedApi = null;
+        try
+        {
+            var sub = await GetJsonAsync($"https://api.github.com/repos/{CssRepo}/contents/libraries/metamod-source?ref={Uri.EscapeDataString(cssTag)}", token);
+            string? sha = sub.TryGetProperty("sha", out var sEl) ? sEl.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(sha))
+                cssExpectedApi = await FetchMetamodPluginApiAsync(sha, token);
+        }
+        catch { }
+
+        string variantLabel = actualVariant == CssRuntimeVariant.WithoutRuntime ? "without-runtime" : "with-runtime";
+        return new FrameworkReleaseInfo(
+            FrameworkKind.CounterStrikeSharp, cssTag, cssAsset.Name, cssAsset.Url, cssAsset.Sha256, cssExpectedApi,
+            cssExpectedApi.HasValue ? $"Requer Metamod PLAPI {cssExpectedApi} ({variantLabel})" : $"Release Windows {variantLabel}",
+            actualVariant);
+    }
+
+    private async Task<FrameworkReleaseInfo?> FetchLatestMetamodAsync(CancellationToken token)
+    {
         var mmReleases = await GetJsonAsync($"https://api.github.com/repos/{MetamodRepo}/releases?per_page=15", token);
         foreach (var rel in mmReleases.EnumerateArray())
         {
             if (rel.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
-            // AlliedModders distributes CS2 2.x builds on GitHub tagged as prereleases when stable 2.0 is not finalized.
             string mmTag = rel.GetProperty("tag_name").GetString() ?? "";
             if (!mmTag.StartsWith("2.", StringComparison.Ordinal)) continue;
             if (!TryFindWindowsAsset(rel, MetamodRepo, name =>
@@ -238,26 +402,46 @@ public sealed partial class FrameworkManagerService
 
             int? mmApi = null;
             try { mmApi = await FetchMetamodPluginApiAsync(mmTag, token); } catch { }
-            result[FrameworkKind.MetamodSource] = new FrameworkReleaseInfo(
+            return new FrameworkReleaseInfo(
                 FrameworkKind.MetamodSource, mmTag, mmAsset.Name, mmAsset.Url, mmAsset.Sha256, mmApi,
                 mmApi.HasValue ? $"Metamod PLAPI {mmApi}" : "Build Windows 2.x");
-            break;
         }
+        return null;
+    }
 
+    private async Task<FrameworkReleaseInfo?> FetchLatestCs2FixesAsync(bool includePrereleases, CancellationToken token)
+    {
+        var fxRelease = await SelectGitHubReleaseAsync(Cs2FixesRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
+        if (fxRelease is not { } fxRel)
+            return null;
+
+        string fxTag = fxRel.GetProperty("tag_name").GetString() ?? "";
+        if (!TryFindWindowsAsset(fxRel, Cs2FixesRepo, name =>
+                name.Contains("windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                out var fxAsset))
+            return null;
+
+        return new FrameworkReleaseInfo(
+            FrameworkKind.Cs2Fixes, fxTag, fxAsset.Name, fxAsset.Url, fxAsset.Sha256, null, "Extensão Windows para Metamod");
+    }
+
+    public Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(CancellationToken token = default) =>
+        FetchLatestReleasesAsync(installation: null, includePrereleases: false, token);
+
+    public async Task<Dictionary<FrameworkKind, FrameworkReleaseInfo>> FetchLatestReleasesAsync(
+        Installation? installation,
+        bool includePrereleases = false,
+        CancellationToken token = default)
+    {
+        var result = new Dictionary<FrameworkKind, FrameworkReleaseInfo>();
+        if (await FetchLatestCounterStrikeSharpAsync(installation, includePrereleases, token).ConfigureAwait(false) is { } css)
+            result[FrameworkKind.CounterStrikeSharp] = css;
+        if (await FetchLatestMetamodAsync(token).ConfigureAwait(false) is { } mm)
+            result[FrameworkKind.MetamodSource] = mm;
         try
         {
-            var fxRelease = await SelectGitHubReleaseAsync(Cs2FixesRepo, includePrereleases, targetTag: null, token).ConfigureAwait(false);
-            if (fxRelease is { } fxRel)
-            {
-                string fxTag = fxRel.GetProperty("tag_name").GetString() ?? "";
-                if (TryFindWindowsAsset(fxRel, Cs2FixesRepo, name =>
-                        name.Contains("windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
-                        out var fxAsset))
-                {
-                    result[FrameworkKind.Cs2Fixes] = new FrameworkReleaseInfo(
-                        FrameworkKind.Cs2Fixes, fxTag, fxAsset.Name, fxAsset.Url, fxAsset.Sha256, null, "Extensão Windows para Metamod");
-                }
-            }
+            if (await FetchLatestCs2FixesAsync(includePrereleases, token).ConfigureAwait(false) is { } fx)
+                result[FrameworkKind.Cs2Fixes] = fx;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { }
@@ -493,6 +677,7 @@ public sealed partial class FrameworkManagerService
                 var state = await LoadStateAsync(installation.Root, CancellationToken.None);
                 state[release.Kind] = new InstalledFrameworkRecord(release.Version, release.PluginApiVersion, DateTimeOffset.UtcNow);
                 await SaveStateAsync(installation.Root, state, CancellationToken.None);
+                await InvalidateVerificationAsync(installation.Root, release.Kind, CancellationToken.None);
 
                 await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
                     DateTimeOffset.UtcNow, "Instalação/Atualização", display, "Concluída",
@@ -573,6 +758,7 @@ public sealed partial class FrameworkManagerService
             var state = await LoadStateAsync(installation.Root, token);
             state.Remove(kind);
             await SaveStateAsync(installation.Root, state, token);
+            await InvalidateVerificationAsync(installation.Root, kind, token);
 
             await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
                 DateTimeOffset.UtcNow, "Remoção", display, "Concluída",
@@ -873,6 +1059,7 @@ public sealed partial class FrameworkManagerService
         string liveState = Path.Combine(installation.Root, "extensions-state.json");
         if (File.Exists(backedState))
             File.Copy(backedState, liveState, overwrite: true);
+        await InvalidateVerificationAsync(installation.Root, snapshot.Kind, CancellationToken.None).ConfigureAwait(false);
 
         await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
             DateTimeOffset.UtcNow,
@@ -955,6 +1142,86 @@ public sealed partial class FrameworkManagerService
             return !string.IsNullOrWhiteSpace(info.ProductVersion) ? info.ProductVersion : info.FileVersion;
         }
         catch { return null; }
+    }
+
+    private static string NormalizeRoot(string root) =>
+        Path.GetFullPath(root.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static (string? AvailableVersion, int? AvailablePluginApi, DateTimeOffset? CheckedAtUtc, ExtensionCheckOutcome Outcome, string? ErrorMessage)
+        ResolveEffectiveVerification(
+            FrameworkKind kind,
+            string normalizedRoot,
+            bool isInstalled,
+            string? installedVersion,
+            FrameworkReleaseInfo? explicitRelease,
+            Dictionary<FrameworkKind, FrameworkVerificationRecord> storedChecks)
+    {
+        if (explicitRelease is not null)
+        {
+            bool hasUpdate = isInstalled
+                && !string.IsNullOrWhiteSpace(installedVersion)
+                && !string.Equals(installedVersion.Trim(), explicitRelease.Version.Trim(), StringComparison.OrdinalIgnoreCase);
+            DateTimeOffset? ts = storedChecks.TryGetValue(kind, out var rec)
+                && IsVerificationRecordValid(rec, normalizedRoot, isInstalled, installedVersion)
+                ? rec.CheckedAtUtc
+                : null;
+            return (explicitRelease.Version, explicitRelease.PluginApiVersion, ts,
+                hasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate, null);
+        }
+
+        if (storedChecks.TryGetValue(kind, out var saved)
+            && IsVerificationRecordValid(saved, normalizedRoot, isInstalled, installedVersion))
+        {
+            if (saved.Outcome == ExtensionCheckOutcome.Failed)
+                return (null, null, saved.CheckedAtUtc, ExtensionCheckOutcome.Failed, saved.ErrorMessage);
+
+            bool hasUpdate = isInstalled
+                && !string.IsNullOrWhiteSpace(installedVersion)
+                && !string.IsNullOrWhiteSpace(saved.AvailableVersion)
+                && !string.Equals(installedVersion.Trim(), saved.AvailableVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+            return (saved.AvailableVersion, saved.AvailablePluginApi, saved.CheckedAtUtc,
+                hasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate, null);
+        }
+
+        return (null, null, null, ExtensionCheckOutcome.NotChecked, null);
+    }
+
+    private async Task<Dictionary<FrameworkKind, FrameworkVerificationRecord>> LoadVerificationRecordsAsync(string root, CancellationToken token)
+    {
+        string normalizedRoot = NormalizeRoot(root);
+        if (verificationCache.TryGetValue(normalizedRoot, out var cached))
+            return new Dictionary<FrameworkKind, FrameworkVerificationRecord>(cached);
+
+        string path = Path.Combine(normalizedRoot, VerificationStateFileName);
+        if (!File.Exists(path))
+            return new Dictionary<FrameworkKind, FrameworkVerificationRecord>();
+
+        try
+        {
+            var loaded = JsonSerializer.Deserialize<Dictionary<FrameworkKind, FrameworkVerificationRecord>>(
+                await File.ReadAllTextAsync(path, token).ConfigureAwait(false)) ?? new();
+            verificationCache[normalizedRoot] = new Dictionary<FrameworkKind, FrameworkVerificationRecord>(loaded);
+            return loaded;
+        }
+        catch
+        {
+            return new Dictionary<FrameworkKind, FrameworkVerificationRecord>();
+        }
+    }
+
+    private async Task SaveVerificationRecordsAsync(string root, Dictionary<FrameworkKind, FrameworkVerificationRecord> records, CancellationToken token)
+    {
+        string normalizedRoot = NormalizeRoot(root);
+        Directory.CreateDirectory(normalizedRoot);
+        string path = Path.Combine(normalizedRoot, VerificationStateFileName);
+        string tmp = path + ".tmp";
+        await File.WriteAllTextAsync(
+            tmp,
+            JsonSerializer.Serialize(records, new JsonSerializerOptions { WriteIndented = true }),
+            new UTF8Encoding(false),
+            token).ConfigureAwait(false);
+        File.Move(tmp, path, true);
+        verificationCache[normalizedRoot] = new Dictionary<FrameworkKind, FrameworkVerificationRecord>(records);
     }
 
     private static async Task<Dictionary<FrameworkKind, InstalledFrameworkRecord>> LoadStateAsync(string root, CancellationToken token)

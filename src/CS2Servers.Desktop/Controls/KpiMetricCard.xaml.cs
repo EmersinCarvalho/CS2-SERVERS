@@ -18,6 +18,15 @@ public partial class KpiMetricCard : UserControl
     public static readonly DependencyProperty IconGlyphProperty = DependencyProperty.Register(
         nameof(IconGlyph), typeof(string), typeof(KpiMetricCard), new PropertyMetadata("\uE977"));
 
+    public static readonly DependencyProperty PresentationIconProperty = DependencyProperty.Register(
+        nameof(PresentationIcon), typeof(Geometry), typeof(KpiMetricCard));
+
+    public Geometry? PresentationIcon
+    {
+        get => (Geometry?)GetValue(PresentationIconProperty);
+        set => SetValue(PresentationIconProperty, value);
+    }
+
     public static readonly DependencyProperty AccentBrushProperty = DependencyProperty.Register(
         nameof(AccentBrush), typeof(Brush), typeof(KpiMetricCard), new PropertyMetadata(Brushes.White));
 

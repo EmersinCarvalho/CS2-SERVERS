@@ -35,6 +35,8 @@ public partial class MainWindow : Window
         panel.DashboardSortMode = prefs.DashboardSortMode;
 
         InitializeComponent();
+        if (CS2Servers.Core.AppMetadata.IsUiPreview)
+            Title += " · Preview 2.2.4";
         InitializeLifecycle();
         DataContext = panel;
         ArrangePanel();
@@ -198,7 +200,8 @@ public partial class MainWindow : Window
                         {
                             _ = RefreshCs2BaseSummaryAsync();
                             _ = RefreshPersistedActivityFeedAsync();
-                        }));
+                        },
+                        onOpenExtensions: () => NavigateToSection(NavSection.Extensions)));
                     Cs2BaseHost.Content = baseView;
                 }
                 return baseView;
@@ -241,6 +244,11 @@ public partial class MainWindow : Window
                         sharedPluginService,
                         sharedFrameworkService,
                         pluginAutoUpdate));
+                    extView.BusyStateChanged += busy => Dispatcher.BeginInvoke(() =>
+                    {
+                        ExtHeaderAddPluginBtn.IsEnabled = !busy;
+                        ExtHeaderCheckUpdatesBtn.IsEnabled = !busy;
+                    });
                     ExtensionsHost.Content = extView;
                 }
                 return extView;
@@ -476,11 +484,18 @@ public partial class MainWindow : Window
 
     private void ToggleRightPanel(object sender, RoutedEventArgs e)
     {
+        if (panel.IsExtensionsActive) return;
         userWantsRightPanel = !panel.IsRightPanelVisible;
         double w = ActualWidth > 0 ? ActualWidth : Width;
         rightPanelOverride = w < 1100 ? userWantsRightPanel : null;
         ArrangePanel();
     }
+
+    private void AddPluginFromHeader(object sender, RoutedEventArgs e) =>
+        (EnsureModuleForSection(NavSection.Extensions) as ExtensionsView)?.TriggerAddPlugin();
+
+    private void CheckExtensionsUpdatesFromHeader(object sender, RoutedEventArgs e) =>
+        (EnsureModuleForSection(NavSection.Extensions) as ExtensionsView)?.TriggerCheckAllUpdates();
 
     private void ResetUiLayout(object sender, RoutedEventArgs e)
     {
@@ -539,6 +554,14 @@ public partial class MainWindow : Window
             {
                 InstanceTabs.SelectedIndex = 1;
             }
+            else if (panel.IsExtensionsActive)
+            {
+                (ExtensionsHost.Content as ExtensionsView)?.FocusSearchBox();
+            }
+            else if (panel.IsCs2BaseActive)
+            {
+                (Cs2BaseHost.Content as Cs2BaseView)?.FocusConsoleSearchBox();
+            }
             else
             {
                 if (!panel.IsServersActive)
@@ -579,7 +602,7 @@ public partial class MainWindow : Window
         if (w >= 1100) rightPanelOverride = null;
 
         bool collapseSidebar = sidebarOverride ?? (userWantsSidebarCollapsed || w < 920);
-        bool showRight = rightPanelOverride ?? (userWantsRightPanel && w >= 1100);
+        bool showRight = !panel.HideGlobalRightPanel && (rightPanelOverride ?? (userWantsRightPanel && w >= 1100));
 
         panel.IsSidebarCollapsed = collapseSidebar;
         SidebarColumn.Width = collapseSidebar ? new GridLength(64) : new GridLength(228);
@@ -592,13 +615,19 @@ public partial class MainWindow : Window
         bool compactCentral = centralWidth < 720 || h < 620;
 
         TopHeaderBar.Padding = compactCentral ? new Thickness(14, 0, 14, 0) : new Thickness(20, 0, 20, 0);
-        HeaderAccessBadge.Visibility = centralWidth < 600 ? Visibility.Collapsed : Visibility.Visible;
-        HeaderSubtitle.Visibility = h < 640 || centralWidth < 580 ? Visibility.Collapsed : Visibility.Visible;
+        HeaderAccessBadge.Visibility = !panel.IsDashboardActive && centralWidth < 600 ? Visibility.Collapsed : Visibility.Visible;
+        HeaderSubtitle.Visibility = panel.IsDashboardActive || panel.HideGlobalRightPanel || h < 640 || centralWidth < 580 ? Visibility.Collapsed : Visibility.Visible;
+        bool compactHeader = centralWidth < 540;
+        DashboardNewServerBtn.Content = compactHeader ? "Novo" : "Novo servidor";
+        ExtHeaderAddPluginBtn.Content = centralWidth < 680 ? "Adicionar" : "Adicionar plugin";
+        ExtHeaderCheckUpdatesBtn.Content = centralWidth < 680 ? "Verificar" : "Verificar atualizações";
+        DockPanel.SetDock(HeaderTitle, compactHeader ? Dock.Top : Dock.Left);
+        HeaderDemoBadge.Margin = compactHeader ? new Thickness(0, 1, 0, 0) : new Thickness(10, 0, 0, 0);
         HeaderArchiveBtn.Visibility = centralWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
         HeaderRestoreBtn.Visibility = centralWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
         ContentHost.Margin = compactCentral ? new Thickness(12, 10, 12, 10) : new Thickness(18, 16, 18, 16);
 
-        DashboardKpiGrid.Columns = centralWidth < 540 ? 1 : (centralWidth < 860 ? 2 : 4);
+        DashboardKpiGrid.Columns = centralWidth < 440 ? 1 : (centralWidth < 860 ? 2 : 4);
         DashOpsKpiGrid.Columns = DashboardKpiGrid.Columns;
         NotificationCenterOverlay.Width = Math.Min(440, Math.Max(280, centralWidth - 16));
         panel.DashboardColumns = centralWidth >= 1220 ? 4 : (centralWidth >= 820 ? 3 : (centralWidth >= 540 ? 2 : 1));

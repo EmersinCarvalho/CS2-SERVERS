@@ -16,7 +16,12 @@ namespace CS2Servers.Core.Governance;
 public sealed record GovernanceMetaDocument(
     int SchemaVersion,
     AutonomousOperationProfile SelectedProfile,
-    ExternalAlertSettingsDto ExternalAlerts);
+    ExternalAlertSettingsDto ExternalAlerts,
+    IReadOnlyList<InstanceOperationPolicyDto>? InstancePolicies = null,
+    bool IsAutomationPaused = false,
+    DateTimeOffset? AutomationPausedAtUtc = null,
+    string? AutomationPauseReason = null,
+    bool HasExplicitProfileChoice = false);
 
 public sealed class GovernanceManagerService
 {
@@ -25,6 +30,8 @@ public sealed class GovernanceManagerService
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
+
+    public const int CurrentSchemaVersion = 2;
 
     private readonly string profileDirectory;
     private readonly string metaPath;
@@ -36,12 +43,21 @@ public sealed class GovernanceManagerService
     private readonly BackupMetadataStore backupStore;
     private readonly NotificationCenterService notificationCenter;
     private readonly Func<string?> resolveInstallRoot;
+    private readonly OperationDecisionStore? decisionStore;
+    private readonly Func<IReadOnlyList<CS2Servers.Core.Automation.AutomationTaskDefinition>>? getAutomationTasks;
+    private readonly Func<bool, CancellationToken, Task>? onApplyWindowsAutostart;
+    private readonly TimeProvider timeProvider;
     private readonly SemaphoreSlim gate = new(1, 1);
 
     private GovernanceMetaDocument metaDoc = new(
-        1,
-        AutonomousOperationProfile.Custom,
-        new ExternalAlertSettingsDto());
+        CurrentSchemaVersion,
+        AutonomousOperationProfile.Manual,
+        new ExternalAlertSettingsDto(),
+        [],
+        false,
+        null,
+        null,
+        false);
 
     public event Action? Changed;
 
@@ -53,7 +69,11 @@ public sealed class GovernanceManagerService
         SelfUpdateCoordinatorService selfUpdateCoordinator,
         BackupMetadataStore backupStore,
         NotificationCenterService notificationCenter,
-        Func<string?> resolveInstallRoot)
+        Func<string?> resolveInstallRoot,
+        OperationDecisionStore? decisionStore = null,
+        Func<IReadOnlyList<CS2Servers.Core.Automation.AutomationTaskDefinition>>? getAutomationTasks = null,
+        TimeProvider? timeProvider = null,
+        Func<bool, CancellationToken, Task>? onApplyWindowsAutostart = null)
     {
         this.profileDirectory = Path.GetFullPath(profileDirectory);
         metaPath = Path.Combine(this.profileDirectory, "governance-settings.json");
@@ -65,6 +85,10 @@ public sealed class GovernanceManagerService
         this.backupStore = backupStore;
         this.notificationCenter = notificationCenter;
         this.resolveInstallRoot = resolveInstallRoot;
+        this.decisionStore = decisionStore;
+        this.getAutomationTasks = getAutomationTasks;
+        this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.onApplyWindowsAutostart = onApplyWindowsAutostart;
     }
 
     public async Task InitializeAsync(CancellationToken token = default)
@@ -100,7 +124,145 @@ public sealed class GovernanceManagerService
             ToDto(maint),
             notifRet,
             maskedAlerts,
-            $"logs/: rotação automática; notificações <= {notifRet.MaxRetainedNotifications} ({notifRet.RetentionDays} dias)");
+            $"logs/: rotação automática; notificações <= {notifRet.MaxRetainedNotifications} ({notifRet.RetentionDays} dias)",
+            metaSnapshot.InstancePolicies ?? [],
+            metaSnapshot.IsAutomationPaused,
+            metaSnapshot.AutomationPausedAtUtc,
+            metaSnapshot.AutomationPauseReason,
+            metaSnapshot.HasExplicitProfileChoice,
+            BuildScheduleStatus(timeProvider.GetUtcNow(), metaSnapshot));
+    }
+
+    public AutonomousOperationProfile GetActiveProfile()
+    {
+        gate.Wait();
+        try { return metaDoc.SelectedProfile; }
+        finally { gate.Release(); }
+    }
+
+    public bool IsAutomationPaused()
+    {
+        gate.Wait();
+        try { return metaDoc.IsAutomationPaused; }
+        finally { gate.Release(); }
+    }
+
+    public InstanceOperationPolicyDto GetInstancePolicy(string instanceId)
+    {
+        gate.Wait();
+        try
+        {
+            var match = metaDoc.InstancePolicies?.FirstOrDefault(p => string.Equals(p.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase));
+            return match ?? new InstanceOperationPolicyDto(instanceId);
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<GovernanceSettingsDto> SetAutomationPauseAsync(bool paused, string? reason = null, CancellationToken token = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        string? normalizedReason = paused
+            ? (string.IsNullOrWhiteSpace(reason) ? "Pausado pelo utilizador" : reason.Trim())
+            : null;
+
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            metaDoc = metaDoc with
+            {
+                SchemaVersion = CurrentSchemaVersion,
+                IsAutomationPaused = paused,
+                AutomationPausedAtUtc = paused ? now : null,
+                AutomationPauseReason = normalizedReason
+            };
+            await WriteMetaInternalAsync(metaDoc, token).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+
+        if (decisionStore is not null)
+        {
+            await decisionStore.RecordAsync(new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                paused ? "Pausar automações" : "Retomar automações",
+                null,
+                normalizedReason ?? "Automações retomadas pelo utilizador",
+                now,
+                now,
+                true,
+                paused ? "Pausado" : "Retomado",
+                "Manual"), token).ConfigureAwait(false);
+        }
+
+        Changed?.Invoke();
+        return GetCurrentSettings();
+    }
+
+    public OperationScheduleStatusDto BuildScheduleStatus(DateTimeOffset nowUtc, GovernanceMetaDocument? snapshotOverride = null)
+    {
+        GovernanceMetaDocument meta;
+        if (snapshotOverride is not null)
+        {
+            meta = snapshotOverride;
+        }
+        else
+        {
+            gate.Wait();
+            try { meta = metaDoc; }
+            finally { gate.Release(); }
+        }
+
+        var (maintNext, maintDeferral, waitCount, waitSummary) = maintenanceOrchestrator.GetEffectiveScheduleSummary(nowUtc);
+
+        DateTimeOffset? nextTaskUtc = null;
+        string? nextTaskName = null;
+        if (getAutomationTasks is not null && !meta.IsAutomationPaused && meta.SelectedProfile != AutonomousOperationProfile.Manual)
+        {
+            var due = getAutomationTasks()
+                .Where(t => t.IsEnabled && t.NextRunUtc.HasValue)
+                .OrderBy(t => t.NextRunUtc!.Value)
+                .FirstOrDefault();
+            if (due is not null)
+            {
+                nextTaskUtc = due.NextRunUtc;
+                nextTaskName = due.Name;
+            }
+        }
+
+        DateTimeOffset? nextUtc = null;
+        string nextLabel;
+        if (meta.IsAutomationPaused)
+        {
+            nextLabel = "Automações pausadas temporariamente";
+        }
+        else if (meta.SelectedProfile == AutonomousOperationProfile.Manual)
+        {
+            nextLabel = "Sem agendamento automático (modo Manual)";
+        }
+        else if (nextTaskUtc.HasValue && (!maintNext.HasValue || nextTaskUtc.Value <= maintNext.Value))
+        {
+            nextUtc = nextTaskUtc;
+            nextLabel = $"{nextTaskName} ({nextTaskUtc.Value.ToLocalTime():dd/MM HH:mm})";
+        }
+        else if (maintNext.HasValue)
+        {
+            nextUtc = maintNext;
+            nextLabel = $"Próxima janela de manutenção ({maintNext.Value.ToLocalTime():dd/MM HH:mm})";
+        }
+        else
+        {
+            nextLabel = "Sem janela ou tarefa agendada";
+        }
+
+        string? deferral = meta.IsAutomationPaused ? meta.AutomationPauseReason : maintDeferral;
+        return new OperationScheduleStatusDto(
+            meta.SelectedProfile,
+            meta.IsAutomationPaused,
+            meta.AutomationPauseReason,
+            nextUtc,
+            nextLabel,
+            deferral,
+            waitCount,
+            waitSummary);
     }
 
     public string? TryUnprotectWebhookUrl()
@@ -161,7 +323,18 @@ public sealed class GovernanceManagerService
                 MinIntervalSeconds = Math.Clamp(updated.ExternalAlerts.MinIntervalSeconds, 5, 3600)
             };
 
-            metaDoc = new GovernanceMetaDocument(1, updated.SelectedProfile, ext);
+            var policies = updated.InstancePolicies ?? metaDoc.InstancePolicies ?? [];
+            metaDoc = metaDoc with
+            {
+                SchemaVersion = CurrentSchemaVersion,
+                SelectedProfile = updated.SelectedProfile,
+                ExternalAlerts = ext,
+                InstancePolicies = policies,
+                IsAutomationPaused = updated.IsAutomationPaused,
+                AutomationPausedAtUtc = updated.IsAutomationPaused ? (updated.AutomationPausedAtUtc ?? metaDoc.AutomationPausedAtUtc ?? timeProvider.GetUtcNow()) : null,
+                AutomationPauseReason = updated.IsAutomationPaused ? updated.AutomationPauseReason : null,
+                HasExplicitProfileChoice = updated.HasExplicitProfileChoice || metaDoc.HasExplicitProfileChoice
+            };
             await WriteMetaInternalAsync(metaDoc, token).ConfigureAwait(false);
         }
         finally
@@ -183,7 +356,9 @@ public sealed class GovernanceManagerService
             backupStore,
             token);
 
-    public async Task<AutonomousProfilePreviewDto> ApplyProfileAsync(ApplyAutonomousProfileRequest request, CancellationToken token = default)
+    public async Task<AutonomousProfilePreviewDto> ApplyProfileAsync(
+        ApplyAutonomousProfileRequest request,
+        CancellationToken token = default)
     {
         var preview = await AutonomousProfileService.ApplyAsync(
             request,
@@ -195,15 +370,41 @@ public sealed class GovernanceManagerService
             backupStore,
             token).ConfigureAwait(false);
 
+        if (request.ApplyWindowsAutostart.HasValue && onApplyWindowsAutostart is not null)
+        {
+            await onApplyWindowsAutostart(request.ApplyWindowsAutostart.Value, token).ConfigureAwait(false);
+        }
+
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            metaDoc = metaDoc with { SelectedProfile = request.TargetProfile };
+            metaDoc = metaDoc with
+            {
+                SchemaVersion = CurrentSchemaVersion,
+                SelectedProfile = request.TargetProfile,
+                InstancePolicies = request.InstancePolicies ?? metaDoc.InstancePolicies ?? [],
+                HasExplicitProfileChoice = true
+            };
             await WriteMetaInternalAsync(metaDoc, token).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
+        }
+
+        if (decisionStore is not null)
+        {
+            var now = timeProvider.GetUtcNow();
+            await decisionStore.RecordAsync(new OperationDecisionRecord(
+                Guid.NewGuid().ToString("N")[..12],
+                $"Aplicar perfil {request.TargetProfile}",
+                null,
+                request.Reason ?? preview.Summary,
+                now,
+                now,
+                true,
+                "Aplicado",
+                "Manual"), token).ConfigureAwait(false);
         }
 
         Changed?.Invoke();
@@ -282,11 +483,36 @@ public sealed class GovernanceManagerService
                 string raw = await File.ReadAllTextAsync(candidate, token).ConfigureAwait(false);
                 var parsed = JsonSerializer.Deserialize<GovernanceMetaDocument>(raw, JsonOptions);
                 if (parsed is not null)
-                    return parsed with { SchemaVersion = 1, ExternalAlerts = parsed.ExternalAlerts ?? new ExternalAlertSettingsDto() };
+                {
+                    // Safe migration rule: never infer automations on upgrade.
+                    // Schema v1 records that defaulted to Custom without an explicit user choice migrate to Manual (preserving all other preferences).
+                    bool hasExplicit = parsed.HasExplicitProfileChoice ||
+                                       (parsed.SchemaVersion < CurrentSchemaVersion && parsed.SelectedProfile != AutonomousOperationProfile.Custom);
+                    var resolvedProfile = (!hasExplicit && parsed.SelectedProfile == AutonomousOperationProfile.Custom)
+                        ? AutonomousOperationProfile.Manual
+                        : parsed.SelectedProfile;
+
+                    return parsed with
+                    {
+                        SchemaVersion = CurrentSchemaVersion,
+                        SelectedProfile = resolvedProfile,
+                        ExternalAlerts = parsed.ExternalAlerts ?? new ExternalAlertSettingsDto(),
+                        InstancePolicies = parsed.InstancePolicies ?? [],
+                        HasExplicitProfileChoice = hasExplicit
+                    };
+                }
             }
             catch (Exception ex) when (ex is JsonException or IOException) { }
         }
-        return new GovernanceMetaDocument(1, AutonomousOperationProfile.Custom, new ExternalAlertSettingsDto());
+        return new GovernanceMetaDocument(
+            CurrentSchemaVersion,
+            AutonomousOperationProfile.Manual,
+            new ExternalAlertSettingsDto(),
+            [],
+            false,
+            null,
+            null,
+            false);
     }
 
     private async Task WriteMetaInternalAsync(GovernanceMetaDocument document, CancellationToken token)

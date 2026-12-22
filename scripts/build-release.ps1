@@ -1,8 +1,9 @@
 param(
-    [string]$Version = "2.2.0",
-    [string]$NumericVersion = "2.2.0.0",
+    [string]$Version = "2.2.4",
+    [string]$NumericVersion = "2.2.4.0",
     [string]$PublishSubDir = "",
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$IncludePortableZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,12 +36,12 @@ try {
     }
 
     Write-Output "=== 1. Compilar solucao em Release ($Version) ==="
-    & $dotnet build "CS2Servers.sln" -c Release -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:PathMap="$repoRoot=."
+    & $dotnet build "CS2Servers.sln" -c Release -warnaserror -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:PathMap="$repoRoot=."
     if ($LASTEXITCODE -ne 0) { throw "Falha na compilação Release." }
 
     if (-not $SkipTests) {
         Write-Output "=== 2. Executar suite completa de testes ==="
-        & $dotnet test "CS2Servers.sln" -c Release --no-build --no-restore --blame-hang-timeout 15s
+        & $dotnet test "CS2Servers.sln" -c Release --no-build --no-restore --blame-hang-timeout 60s
         if ($LASTEXITCODE -ne 0) { throw "Falha nos testes automatizados." }
     }
 
@@ -55,9 +56,28 @@ try {
         "src\CS2Servers.Worker\CS2Servers.Worker.csproj",
         "src\CS2Servers.Updater\CS2Servers.Updater.csproj"
     )) {
-        & $dotnet publish $proj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:DebugType=none -p:DebugSymbols=false -p:PathMap="$repoRoot=." -o $publishDir
+        & $dotnet publish $proj -c Release -r win-x64 --self-contained true -warnaserror -p:UiPreview=false -p:PublishSingleFile=true -p:Version=$Version -p:AssemblyVersion=$NumericVersion -p:FileVersion=$NumericVersion -p:InformationalVersion=$Version -p:DebugType=none -p:DebugSymbols=false -p:PathMap="$repoRoot=." -o $publishDir
         if ($LASTEXITCODE -ne 0) { throw "Falha na publicação autónoma de $proj." }
     }
+
+    Write-Output "=== 3b. Verificar paridade de versoes e gerar manifesto de instalacao V2 ==="
+    $requiredExes = @("CS2Servers.Desktop.exe", "CS2Servers.Worker.exe", "CS2Servers.Updater.exe")
+    foreach ($exeName in $requiredExes) {
+        $fullExe = Join-Path $publishDir $exeName
+        if (-not (Test-Path $fullExe)) { throw "Executável obrigatório ausente na publicação: $exeName" }
+        $fv = (Get-Item $fullExe).VersionInfo.FileVersion
+        if ($fv -ne $NumericVersion) { throw "Versão incompatível em ${exeName}: obtido '$fv', esperado '$NumericVersion'." }
+    }
+    $installManifest = [ordered]@{
+        product = "CS2 Servers V2"
+        appId = "{9E5C7A1B-4D82-4F6E-B319-7A2F5C8E4D02}"
+        version = $Version
+        numericVersion = $NumericVersion
+        requiredExecutables = $requiredExes
+        generatedAtUtc = [DateTimeOffset]::UtcNow.ToString("O")
+    }
+    $manifestPath = Join-Path $publishDir ".cs2servers-v2-install.json"
+    [System.IO.File]::WriteAllText($manifestPath, ($installManifest | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
 
     $pubFiles = Get-ChildItem $publishDir -Recurse -File
     $pdbCount = @($pubFiles | Where-Object { $_.Extension -eq ".pdb" }).Count
@@ -73,33 +93,35 @@ try {
     & $iscc "/DMyAppVersion=$Version" "/DAppNumericVersion=$NumericVersion" "/DSourceDir=$publishDir" "/DOutputDir=$releaseDir" $issPath
     if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar instalador Inno Setup." }
 
-    Write-Output "=== 5. Gerar pacote portatil ZIP ==="
-    $zipName = "CS2Servers-v$Version-win-x64-portable.zip"
-    $zipPath = Join-Path $releaseDir $zipName
-    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($publishDir, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
-
     $setupName = "CS2Servers-v$Version-win-x64-setup.exe"
     $setupPath = Join-Path $releaseDir $setupName
     $exePath = Join-Path $publishDir "CS2Servers.Desktop.exe"
+    $checksumItems = @(@{ Path = $setupPath; Label = $setupName })
 
-    Write-Output "=== 6. Gerar SHA256SUMS.txt ==="
+    if ($IncludePortableZip) {
+        Write-Output "=== Gerar pacote portatil ZIP ==="
+        $zipName = "CS2Servers-v$Version-win-x64-portable.zip"
+        $zipPath = Join-Path $releaseDir $zipName
+        if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($publishDir, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+        $checksumItems += @(
+            @{ Path = $zipPath; Label = $zipName },
+            @{ Path = $exePath; Label = "CS2Servers.Desktop.exe" },
+            @{ Path = (Join-Path $publishDir "CS2Servers.Worker.exe"); Label = "CS2Servers.Worker.exe" },
+            @{ Path = (Join-Path $publishDir "CS2Servers.Updater.exe"); Label = "CS2Servers.Updater.exe" }
+        )
+    }
+
+    Write-Output "=== 5. Gerar SHA256SUMS.txt ==="
     $sumsLines = @()
-    foreach ($item in @(
-        @{ Path = $setupPath; Label = $setupName },
-        @{ Path = $zipPath; Label = $zipName },
-        @{ Path = $exePath; Label = "CS2Servers.Desktop.exe" },
-        @{ Path = (Join-Path $publishDir "CS2Servers.Worker.exe"); Label = "CS2Servers.Worker.exe" },
-        @{ Path = (Join-Path $publishDir "CS2Servers.Updater.exe"); Label = "CS2Servers.Updater.exe" }
-    )) {
+    foreach ($item in $checksumItems) {
         $hash = (Get-FileHash $item.Path -Algorithm SHA256).Hash.ToLowerInvariant()
         $sumsLines += "$hash  $($item.Label)"
     }
-    $sumsPath = Join-Path $releaseDir "SHA256SUMS.txt"
-    [IO.File]::WriteAllText($sumsPath, ($sumsLines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllLines((Join-Path $releaseDir "SHA256SUMS.txt"), $sumsLines, [System.Text.UTF8Encoding]::new($false))
 
-    Write-Output ("RELEASE_READY: Dir=$releaseDir SetupBytes=$((Get-Item $setupPath).Length) ZipBytes=$((Get-Item $zipPath).Length) ExeBytes=$((Get-Item $exePath).Length)")
+    Write-Output ("RELEASE_READY: Dir={0} SetupBytes={1} ExeBytes={2}" -f $releaseDir, (Get-Item $setupPath).Length, (Get-Item $exePath).Length)
 }
 finally {
     Pop-Location

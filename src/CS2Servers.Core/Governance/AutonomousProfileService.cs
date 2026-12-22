@@ -48,7 +48,23 @@ public static class AutonomousProfileService
                     "Manual",
                     "Políticas individuais de plugins e recuperações explicitamente autorizadas são preservadas.");
                 AddDiff(diffs, "Atualização do gestor", "Política", currentSelfUpd.Policy.ToString(), SelfUpdatePolicy.Manual.ToString());
-                break;
+                return new AutonomousProfilePreviewDto(
+                    targetProfile,
+                    diffs.Count == 0
+                        ? "O perfil 'Manual' já corresponde às definições atuais."
+                        : $"Serão revistas {diffs.Count} definição(ões) ao aplicar o perfil 'Manual'.",
+                    RequiresConfirmation: diffs.Count > 0,
+                    diffs,
+                    AutomaticActionsSummary:
+                    [
+                        "Nenhuma ação automática de arranque, atualização ou manutenção é executada."
+                    ],
+                    ManualActionsSummary:
+                    [
+                        "Iniciar, parar e reiniciar servidores pela interface.",
+                        "Verificar e instalar atualizações da base CS2, SteamCMD, frameworks e plugins.",
+                        "Executar manutenção e backups manualmente."
+                    ]);
 
             case AutonomousOperationProfile.Assisted:
                 AddDiff(diffs, "Modo autónomo", "ContinueAfterUiClose", currentAuto.ContinueAfterUiClose.ToString(), "True");
@@ -58,7 +74,24 @@ public static class AutonomousProfileService
                     "Manual (verificar e notificar)",
                     "Verifica periodicamente e alerta sem instalar automaticamente.");
                 AddDiff(diffs, "Atualização do gestor", "Política", currentSelfUpd.Policy.ToString(), SelfUpdatePolicy.CheckAndNotify.ToString());
-                break;
+                return new AutonomousProfilePreviewDto(
+                    targetProfile,
+                    diffs.Count == 0
+                        ? "O perfil 'Semiautomático' já corresponde às definições atuais."
+                        : $"Serão revistas {diffs.Count} definição(ões) ao aplicar o perfil 'Semiautomático'.",
+                    RequiresConfirmation: diffs.Count > 0,
+                    diffs,
+                    AutomaticActionsSummary:
+                    [
+                        "Opcionalmente iniciar o Worker com o Windows (sessão atual, HKCU Run).",
+                        "Arrancar automaticamente apenas as instâncias selecionadas por instância.",
+                        "Verificar periodicamente atualizações e preparar a fila de manutenção."
+                    ],
+                    ManualActionsSummary:
+                    [
+                        "Confirmar explicitamente antes de instalar atualizações da base CS2, SteamCMD, frameworks ou plugins.",
+                        "Confirmar reinícios que exijam paragem de servidores ativos."
+                    ]);
 
             case AutonomousOperationProfile.ConservativeAutonomous:
                 AddDiff(diffs, "Modo autónomo", "ContinueAfterUiClose", currentAuto.ContinueAfterUiClose.ToString(), "True");
@@ -78,7 +111,26 @@ public static class AutonomousProfileService
                 AddDiff(diffs, "Atualização do gestor", "Política", currentSelfUpd.Policy.ToString(),
                     currentSelfUpd.IsProductionChannelAuthenticated ? SelfUpdatePolicy.Automatic.ToString() : SelfUpdatePolicy.CheckAndNotify.ToString(),
                     selfUpdateNote);
-                break;
+                return new AutonomousProfilePreviewDto(
+                    targetProfile,
+                    diffs.Count == 0
+                        ? "O perfil 'Automático' já corresponde às definições atuais."
+                        : $"Serão revistas {diffs.Count} definição(ões) ao aplicar o perfil 'Automático'.",
+                    RequiresConfirmation: diffs.Count > 0,
+                    diffs,
+                    AutomaticActionsSummary:
+                    [
+                        "Iniciar o Worker com o Windows (quando autorizado) e manter os servidores ativos mesmo após fechar a janela.",
+                        "Arrancar e recuperar as instâncias selecionadas após falha (com backoff e circuit breaker).",
+                        "Verificar e aplicar atualizações da base CS2, SteamCMD, frameworks e plugins autorizados na janela configurada.",
+                        "Criar pontos de recuperação automáticos e respeitar a política de jogadores ligados antes de reiniciar."
+                    ],
+                    ManualActionsSummary:
+                    [
+                        "Plugins em política Manual ou Pinned continuam a exigir intervenção explícita.",
+                        "Atualizações do próprio gestor permanecem bloqueadas sem canal oficial autenticado.",
+                        "Resolução manual quando a base entra em Recuperação necessária ou Circuit Breaker."
+                    ]);
         }
 
         string summary = diffs.Count == 0

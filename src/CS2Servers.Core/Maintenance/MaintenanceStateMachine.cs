@@ -60,6 +60,10 @@ public static class MaintenanceStateMachine
         MaintenanceOperationKind.Restore => "Restauro",
         MaintenanceOperationKind.ScheduledRestart => "Reinício programado",
         MaintenanceOperationKind.AutoRecovery => "Recuperação automática",
+        MaintenanceOperationKind.ManagerSelfUpdate => "Atualização do gestor",
+        MaintenanceOperationKind.InstanceStart => "Arranque de instância",
+        MaintenanceOperationKind.InstanceStop => "Paragem de instância",
+        MaintenanceOperationKind.InstanceRestart => "Reinício de instância",
         _ => kind.ToString()
     };
 
@@ -94,7 +98,8 @@ public static class MaintenanceStateMachine
                 or MaintenanceOperationState.RecoveryRequired) => true,
 
             (MaintenanceOperationState.WaitingForMaintenance,
-                MaintenanceOperationState.Preparing
+                MaintenanceOperationState.Pending
+                or MaintenanceOperationState.Preparing
                 or MaintenanceOperationState.BackingUp
                 or MaintenanceOperationState.StoppingServers
                 or MaintenanceOperationState.Applying

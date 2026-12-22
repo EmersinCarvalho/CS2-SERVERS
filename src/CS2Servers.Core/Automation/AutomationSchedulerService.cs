@@ -31,6 +31,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     private readonly TimeZoneInfo timeZone;
     private readonly IProcessRunner processRunner;
     private readonly MaintenanceOrchestratorService? orchestrator;
+    private readonly Func<bool>? isAutomationPaused;
+    private readonly Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile;
 
     private readonly SemaphoreSlim stateGate = new(1, 1);
     private readonly SemaphoreSlim maintenanceGate = new(1, 1);
@@ -72,7 +74,9 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         TimeZoneInfo? timeZone = null,
         IProcessRunner? processRunner = null,
         BackupService? backupService = null,
-        MaintenanceOrchestratorService? orchestrator = null)
+        MaintenanceOrchestratorService? orchestrator = null,
+        Func<bool>? isAutomationPaused = null,
+        Func<CS2Servers.Contracts.AutonomousOperationProfile>? getOperationProfile = null)
     {
         this.store = store;
         this.autoRecovery = autoRecovery;
@@ -89,6 +93,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         this.timeZone = timeZone ?? TimeZoneInfo.Local;
         this.processRunner = processRunner ?? new ProcessRunner();
         this.orchestrator = orchestrator;
+        this.isAutomationPaused = isAutomationPaused;
+        this.getOperationProfile = getOperationProfile;
 
         this.autoRecovery.RecoveryEventRecorded += OnRecoveryEventRecorded;
         this.autoRecovery.StateChanged += OnRecoveryStateChanged;
@@ -302,6 +308,8 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
     public async Task EvaluateDueTasksAsync(bool isStartupOrTimeJump = false, CancellationToken token = default)
     {
         if (disposed || !initialized) return;
+        if (isAutomationPaused?.Invoke() == true) return;
+        if (getOperationProfile?.Invoke() == CS2Servers.Contracts.AutonomousOperationProfile.Manual) return;
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         TimeSpan delta = now - lastTickUtc;
@@ -499,6 +507,17 @@ public sealed partial class AutomationSchedulerService : IAsyncDisposable
         AutomationTaskDefinition task,
         CancellationToken token)
     {
+        if (task.Kind is AutomationKind.UpdateCs2Base or AutomationKind.CleanOldLogs)
+        {
+            var inst = resolveInstallation();
+            if (inst is not null)
+            {
+                var (safeBase, safety) = BasePathSafetyValidator.ValidateForAutomaticWrite(inst.Root);
+                if (!safeBase)
+                    return (AutomationExecutionStatus.SkippedOrDeferred, safety.Message);
+            }
+        }
+
         return task.Kind switch
         {
             AutomationKind.ServerStart => await RunServerActionAsync(task, ServerAction.Start, token),

@@ -12,20 +12,20 @@
 | **Runtime** | Não necessita de instalar `.NET SDK` nem runtime à parte (publicação autónoma) | Incluído na transferência do AppID `730` |
 | **CPU** | Testado com `2` threads lógicos (`0,05%–0,27%` em repouso; média `0,68%` com 3 `cs2.exe`) | Recomendado `>= 2` núcleos por servidor ativo |
 | **RAM** | `~85–163 MiB` privados típicos (`~134–163 MiB` com 3 servidores ativos) | `~1,0–1,2 GiB` privados por instância `cs2.exe` |
-| **Espaço em disco** | `~141 MiB` (instalado) + `44,6 MiB` (`46 818 898 B`) instalador / `60,6 MiB` (`63 573 368 B`) ZIP | Mínimo `80 GiB` livres para instalação inicial da base CS2 (`~67 GiB` finais) e `10 GiB` livres para atualizações |
+| **Espaço em disco** | `~283 MiB` instalados e `~89,5 MiB` para o instalador 2.2.1 | Mínimo `80 GiB` livres para instalação inicial da base CS2 (`~67 GiB` finais) e `10 GiB` livres para atualizações |
 
 ---
 
 ## 2. Opção A — Instalação com o Assistente Windows (Recomendado)
 
-1. Descarregue ou obtenha `CS2Servers-v2.1.0-win-x64-setup.exe` e confirme o hash SHA-256 em `SHA256SUMS.txt`.
+1. Obtenha o instalador e confirme o hash SHA-256. [Instalador 2.2.1](../artifacts/releases/v2.2.1/CS2Servers-v2.2.1-win-x64-setup.exe) · [SHA256SUMS.txt](../artifacts/releases/v2.2.1/SHA256SUMS.txt)
 2. **Aviso SmartScreen:** como o instalador não possui assinatura de código digital, o Windows SmartScreen pode apresentar um aviso na primeira execução — escolha **Mais informações → Executar mesmo assim** apenas se o SHA-256 corresponder.
 3. A instalação corre **por utilizador sem privilégios de administrador** (`%LOCALAPPDATA%\Programs\CS2 Servers V2` por omissão) e instala conjuntamente **CS2Servers.Desktop.exe**, **CS2Servers.Worker.exe** e **CS2Servers.Updater.exe** (preservando sempre `C:\CS2Manager` da V1 e bloqueando a instalação ou remoção se `worker.lock` indicar Worker ativo).
 4. Opcionalmente, selecione a criação do atalho no Ambiente de Trabalho; na desinstalação, o registo `HKCU\...\Run\CS2ServersV2_Worker_Autostart` é limpo automaticamente sem remover os dados do utilizador salvo confirmação dupla.
 
 ---
 
-## 3. Opção B — Versão Portátil (ZIP)
+## 3. Pacotes portáteis de versões anteriores
 
 1. Extraia integralmente `CS2Servers-v2.1.0-win-x64-portable.zip` para uma pasta local com permissões de escrita (incluindo caminhos com espaços).
 2. Execute `CS2Servers.Desktop.exe`.

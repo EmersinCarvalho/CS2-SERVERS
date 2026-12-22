@@ -124,7 +124,9 @@ public sealed class WorkerSingleInstanceGuard : IDisposable
                 throw new IOException(failureReason);
             }
 
-            if (!string.IsNullOrWhiteSpace(installationRoot) && !string.IsNullOrWhiteSpace(canonicalBase))
+            if (!string.IsNullOrWhiteSpace(installationRoot) &&
+                !string.IsNullOrWhiteSpace(canonicalBase) &&
+                !CS2Servers.Core.Operations.BasePathSafetyValidator.IsV1Path(installationRoot))
             {
                 Directory.CreateDirectory(installationRoot);
                 string bMutexName = IpcProtocol.BuildBaseMutexName(canonicalBase);
@@ -225,7 +227,7 @@ public sealed class WorkerSingleInstanceGuard : IDisposable
         disposed = true;
 
         try { baseLockStream?.Dispose(); } catch { }
-        if (!string.IsNullOrWhiteSpace(installationRoot))
+        if (baseLockStream is not null && !string.IsNullOrWhiteSpace(installationRoot))
         {
             try { File.Delete(GetBaseLockPath(installationRoot)); } catch { }
         }

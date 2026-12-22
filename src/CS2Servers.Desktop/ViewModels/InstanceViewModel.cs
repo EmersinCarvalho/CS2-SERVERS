@@ -113,6 +113,7 @@ public sealed class InstanceViewModel : ObservableObject
     }
 
     private TimeSpan? confirmedUptime;
+    private int? cardConfirmedSlots;
     private double? confirmedCpu;
     private double? confirmedMemoryMb;
     private double? confirmedWorkingSetMb;
@@ -275,6 +276,52 @@ public sealed class InstanceViewModel : ObservableObject
     public bool IsReconciledWithoutStdio => IsProfileMode &&
         string.Equals(Status, "Ativo (reabertura confirmada)", StringComparison.Ordinal);
 
+    public bool IsConfirmedOffline => IsProfileMode
+        ? LifecycleState == InstanceLifecycleState.Stopped
+        : string.Equals(Status, "Offline", StringComparison.Ordinal);
+
+    public bool IsCardStateUnknown => !IsOnlineState && !IsStartingState && !IsAttentionState && !IsConfirmedOffline;
+
+    public ShellStatus CardStatus => IsOnlineState ? ShellStatus.Healthy
+        : IsStartingState ? ShellStatus.Busy
+        : IsAttentionState ? ShellStatus.Failure
+        : IsConfirmedOffline ? ShellStatus.Unavailable : ShellStatus.Unknown;
+
+    public string CardStatusLabel => IsOnlineState ? "Online" : IsConfirmedOffline ? "Offline" : Status;
+    public string CardStatusDetails => string.IsNullOrWhiteSpace(StateMessage) ? Status : $"{Status}\n{StateMessage}";
+    public string CardMapLabel => DisplayMapName;
+    public string CardMapDetails => IsCurrentMapConfirmed ? $"Mapa em jogo: {ConfirmedMapId}"
+        : $"Mapa configurado: {Data.Map} · Mapa em jogo por confirmar";
+    public string CardPortLabel => Data.Port > 0 ? $":{Data.Port}" : "—";
+    public string CardUptimeLabel => confirmedUptime.HasValue ? UptimeCompactText : "—";
+    public string CardUptimeDetails => $"Tempo ativo: {UptimeCompactText}";
+
+    public string CardPlayersLabel
+    {
+        get
+        {
+            string players = IsConfirmedOffline ? "0" : ConfirmedPlayersCount?.ToString() ?? "—";
+            int slots = cardConfirmedSlots ?? Data.MaxPlayers;
+            return $"{players} / {(slots > 0 ? slots.ToString() : "—")}";
+        }
+    }
+
+    public string CardPlayersDetails
+    {
+        get
+        {
+            string capacity = cardConfirmedSlots.HasValue ? "lotação confirmada" : "lotação configurada";
+            return $"Jogadores: {CardPlayersLabel} ({capacity}) · — indica dados por confirmar";
+        }
+    }
+
+    public double CardOccupancy => CardHasOccupancy
+        ? Math.Clamp(100d * ConfirmedPlayersCount!.Value / cardConfirmedSlots!.Value, 0, 100) : 0;
+
+    // A configured maximum is useful for context, but does not confirm the runtime occupancy.
+    public bool CardHasOccupancy => (IsOnlineState || IsStartingState) &&
+        ConfirmedPlayersCount.HasValue && cardConfirmedSlots > 0;
+
     public string DisplayMapName => ConfirmedMapId ?? Data.Map;
     public bool IsCurrentMapConfirmed => ConfirmedMapId is not null;
 
@@ -392,6 +439,19 @@ public sealed class InstanceViewModel : ObservableObject
         Notify(nameof(IsStartingState));
         Notify(nameof(IsAttentionState));
         Notify(nameof(IsReconciledWithoutStdio));
+        Notify(nameof(IsConfirmedOffline));
+        Notify(nameof(IsCardStateUnknown));
+        Notify(nameof(CardStatus));
+        Notify(nameof(CardStatusLabel));
+        Notify(nameof(CardStatusDetails));
+        Notify(nameof(CardMapLabel));
+        Notify(nameof(CardMapDetails));
+        Notify(nameof(CardUptimeLabel));
+        Notify(nameof(CardUptimeDetails));
+        Notify(nameof(CardPlayersLabel));
+        Notify(nameof(CardPlayersDetails));
+        Notify(nameof(CardHasOccupancy));
+        Notify(nameof(CardOccupancy));
         Notify(nameof(DisplayMapName));
         Notify(nameof(IsCurrentMapConfirmed));
         Notify(nameof(CpuCompactText));
@@ -416,6 +476,7 @@ public sealed class InstanceViewModel : ObservableObject
         StateMessage = snapshot.Message;
         ProcessId = snapshot.ProcessId;
         HasSlotMismatch = snapshot.HasSlotMismatch;
+        cardConfirmedSlots = snapshot.ConfirmedSlots is > 0 ? snapshot.ConfirmedSlots : null;
         RuntimeAlertText = snapshot.HasSlotMismatch
             ? $"Lotação confirmada ({snapshot.ConfirmedSlots}) difere da configuração ({Data.MaxPlayers})."
             : (snapshot.ErrorMessage ?? "");

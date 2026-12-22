@@ -280,7 +280,24 @@ public sealed class SelfUpdateApplier
                 token: token).ConfigureAwait(false);
 
             SnapshotCurrentInstallation(installDirectory, backupDir);
+            var stageParity = AppInstallationValidator.VerifyExecutableSuiteParity(plan.ExtractedDirectory, plan.Manifest.Version);
+            bool stageHasRealPe = stageParity.VersionsByExecutable.Values.Any(v => !string.IsNullOrWhiteSpace(v));
+            if (stageParity.MissingExecutables.Count > 0 || (stageHasRealPe && !stageParity.IsValid))
+                throw new InvalidDataException($"Pacote de atualização incompleto ou incompatível: {stageParity.Summary}");
+
+            AppInstallationValidator.CleanSafeV2Residuals(installDirectory);
             CopyStagingToInstallation(plan.ExtractedDirectory, installDirectory);
+
+            var parity = AppInstallationValidator.VerifyExecutableSuiteParity(installDirectory, plan.Manifest.Version);
+            bool anyRealPeVersion = parity.VersionsByExecutable.Values.Any(v => !string.IsNullOrWhiteSpace(v));
+            if (parity.MissingExecutables.Count > 0 || (anyRealPeVersion && !parity.IsValid))
+                throw new InvalidDataException($"Falha na verificação de paridade pós-substituição: {parity.Summary}");
+
+            await AppInstallationValidator.WriteManifestAsync(
+                installDirectory,
+                plan.Manifest.Version,
+                NormalizeNumericVersion(plan.Manifest.Version),
+                token).ConfigureAwait(false);
             await SelfUpdateStateStore.WriteInstallVersionAsync(
                 installDirectory,
                 new CurrentInstallVersionRecord(plan.Manifest.Version, installedVersion, backupDir, timeProvider.GetUtcNow()),
@@ -317,6 +334,15 @@ public sealed class SelfUpdateApplier
 
             if (ok)
             {
+                try
+                {
+                    var autoSettings = await new AutonomousSettingsStore(profileDirectory).LoadAsync(token).ConfigureAwait(false);
+                    string workerExe = Path.Combine(installDirectory, "CS2Servers.Worker.exe");
+                    if (autoSettings.StartWithWindows && File.Exists(workerExe))
+                        await new WindowsAutostartManager().ReconcileExecutablePathAsync(workerExe, profileDirectory, shouldBeEnabled: true, token: token).ConfigureAwait(false);
+                }
+                catch { }
+
                 await SaveStateAsync(
                     runId,
                     SelfUpdateOperationState.Completed,
@@ -850,6 +876,14 @@ public sealed class SelfUpdateApplier
             timeProvider.GetUtcNow());
         await stateStore.SaveAsync(rec, token).ConfigureAwait(false);
         return rec;
+    }
+
+    private static string NormalizeNumericVersion(string version)
+    {
+        string core = version.Split('-', '+')[0].Trim();
+        var parts = core.Split('.').ToList();
+        while (parts.Count < 4) parts.Add("0");
+        return string.Join('.', parts.Take(4));
     }
 
     private static string SanitizeSegment(string s)

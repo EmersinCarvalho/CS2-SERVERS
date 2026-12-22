@@ -99,6 +99,8 @@ public static class IpcCommands
     public const string PreviewAutonomousProfile = "PreviewAutonomousProfile";
     public const string ApplyAutonomousProfile = "ApplyAutonomousProfile";
     public const string TestExternalAlertChannel = "TestExternalAlertChannel";
+    public const string SetAutomationPause = "SetAutomationPause";
+    public const string ConfirmPendingMaintenance = "ConfirmPendingMaintenance";
 
     public static bool IsAllowed(string? command) => command is Ping
         or GetOperationalSnapshot
@@ -144,7 +146,9 @@ public static class IpcCommands
         or SaveGovernanceSettings
         or PreviewAutonomousProfile
         or ApplyAutonomousProfile
-        or TestExternalAlertChannel;
+        or TestExternalAlertChannel
+        or SetAutomationPause
+        or ConfirmPendingMaintenance;
 }
 
 public sealed record WorkerLockMetadata(

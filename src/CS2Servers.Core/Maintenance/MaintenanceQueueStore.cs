@@ -65,7 +65,18 @@ public sealed class MaintenanceQueueStore
             await File.WriteAllTextAsync(tmp, json, new UTF8Encoding(false), token).ConfigureAwait(false);
             if (File.Exists(path))
                 File.Copy(path, bak, overwrite: true);
-            File.Move(tmp, path, overwrite: true);
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmp, path, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+                {
+                    await Task.Delay(25 * attempt, token).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {

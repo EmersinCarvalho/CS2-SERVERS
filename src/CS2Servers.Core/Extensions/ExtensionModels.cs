@@ -37,6 +37,26 @@ public sealed record FrameworkReleaseInfo(
     string CompatibilityNote,
     CssRuntimeVariant RuntimeVariant = CssRuntimeVariant.Unknown);
 
+public enum ExtensionCheckOutcome
+{
+    NotChecked,
+    UpToDate,
+    UpdateAvailable,
+    Failed
+}
+
+public sealed record FrameworkVerificationRecord(
+    FrameworkKind Kind,
+    string BaseRoot,
+    bool WasInstalled,
+    string? InstalledVersionAtCheck,
+    string? AvailableVersion,
+    int? AvailablePluginApi,
+    ExtensionCheckOutcome Outcome,
+    DateTimeOffset CheckedAtUtc,
+    string? ErrorMessage = null,
+    FrameworkReleaseInfo? ReleaseInfo = null);
+
 public sealed record FrameworkStatus(
     FrameworkKind Kind,
     string DisplayName,
@@ -53,7 +73,10 @@ public sealed record FrameworkStatus(
     string StatusMessage,
     string InstallPath,
     PluginServerLoadState ServerLoadState = PluginServerLoadState.Unknown,
-    string ServerLoadDetail = "Estado no servidor não consultado (use Verificar no servidor).")
+    string ServerLoadDetail = "Estado no servidor não consultado (use Verificar no servidor).",
+    DateTimeOffset? LastCheckedAtUtc = null,
+    ExtensionCheckOutcome CheckOutcome = ExtensionCheckOutcome.NotChecked,
+    string? CheckErrorMessage = null)
 {
     public string InstalledLabel => IsInstalled
         ? (string.IsNullOrWhiteSpace(InstalledVersion) ? "Instalado (versão desconhecida)" : InstalledVersion)
@@ -251,7 +274,9 @@ public sealed record InstalledPluginInfo(
     PluginUpdateQueueState? ActiveQueueState = null,
     string? QueueStatusDetail = null,
     bool IsQuarantined = false,
-    string? QuarantineReason = null)
+    string? QuarantineReason = null,
+    ExtensionCheckOutcome CheckOutcome = ExtensionCheckOutcome.NotChecked,
+    string? CheckErrorMessage = null)
 {
     public string DisplayVersion
     {

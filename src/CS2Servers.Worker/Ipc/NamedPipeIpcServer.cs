@@ -766,6 +766,20 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             case IpcCommands.TestExternalAlertChannel:
                 return Serialize(await engine.TestExternalAlertChannelAsync(token).ConfigureAwait(false));
 
+            case IpcCommands.SetAutomationPause:
+            {
+                var req = Deserialize<AutomationPauseRequest>(payloadJson);
+                return Serialize(await engine.SetAutomationPauseAsync(req.Paused, req.Reason, token).ConfigureAwait(false));
+            }
+
+            case IpcCommands.ConfirmPendingMaintenance:
+            {
+                var req = string.IsNullOrWhiteSpace(payloadJson)
+                    ? new ConfirmPendingMaintenanceRequest()
+                    : Deserialize<ConfirmPendingMaintenanceRequest>(payloadJson);
+                return Serialize(await engine.ConfirmPendingMaintenanceAsync(req.OperationId, token).ConfigureAwait(false));
+            }
+
             case IpcCommands.SelfUpdateAction:
             {
                 var req = Deserialize<SelfUpdateActionRequest>(payloadJson);

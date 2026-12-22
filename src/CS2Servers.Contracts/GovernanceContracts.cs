@@ -117,7 +117,9 @@ public sealed record UnifiedHistoryItemDto(
     string? FailureReason,
     string CorrelationId,
     string SourceStore,
-    string Details);
+    string Details,
+    DateTimeOffset? StartedAtUtc = null,
+    DateTimeOffset? CompletedAtUtc = null);
 
 public sealed record UnifiedHistoryQueryRequest(
     DateTimeOffset? FromUtc = null,
@@ -161,8 +163,35 @@ public enum ConnectedPlayersMaintenancePolicy
 {
     DeferUntilEmpty,
     WarnAndProceedWhenUrgent,
-    BlockAlways
+    BlockAlways,
+    WarnAndDefer,
+    ExecuteOnSchedule
 }
+
+public sealed record InstanceOperationPolicyDto(
+    string InstanceId,
+    bool AutoStartWithManager = false,
+    string? MaintenanceWindowStartLocal = null,
+    string? MaintenanceWindowEndLocal = null,
+    ConnectedPlayersMaintenancePolicy? ConnectedPlayersPolicyOverride = null,
+    bool NotifyOnFailure = true);
+
+public sealed record OperationScheduleStatusDto(
+    AutonomousOperationProfile ActiveProfile,
+    bool IsAutomationPaused,
+    string? PauseReason,
+    DateTimeOffset? NextScheduledActionUtc,
+    string NextScheduledActionLabel,
+    string? ActiveDeferralReason,
+    int PendingConfirmationCount,
+    string? PendingConfirmationSummary);
+
+public sealed record AutomationPauseRequest(
+    bool Paused,
+    string? Reason = null);
+
+public sealed record ConfirmPendingMaintenanceRequest(
+    string? OperationId = null);
 
 public sealed record MaintenancePolicyConfigDto(
     bool OnlyWhenNoHumanPlayers,
@@ -199,7 +228,13 @@ public sealed record GovernanceSettingsDto(
     MaintenancePolicyConfigDto MaintenancePolicy,
     NotificationRetentionSettingsDto NotificationRetention,
     ExternalAlertSettingsDto ExternalAlerts,
-    string? WorkerLogRetentionPolicySummary = null);
+    string? WorkerLogRetentionPolicySummary = null,
+    IReadOnlyList<InstanceOperationPolicyDto>? InstancePolicies = null,
+    bool IsAutomationPaused = false,
+    DateTimeOffset? AutomationPausedAtUtc = null,
+    string? AutomationPauseReason = null,
+    bool HasExplicitProfileChoice = false,
+    OperationScheduleStatusDto? ScheduleStatus = null);
 
 public sealed record AutonomousProfileDiffEntryDto(
     string Area,
@@ -212,12 +247,16 @@ public sealed record AutonomousProfilePreviewDto(
     AutonomousOperationProfile TargetProfile,
     string Summary,
     bool RequiresConfirmation,
-    IReadOnlyList<AutonomousProfileDiffEntryDto> Changes);
+    IReadOnlyList<AutonomousProfileDiffEntryDto> Changes,
+    IReadOnlyList<string>? AutomaticActionsSummary = null,
+    IReadOnlyList<string>? ManualActionsSummary = null);
 
 public sealed record ApplyAutonomousProfileRequest(
     AutonomousOperationProfile TargetProfile,
     bool Confirmed,
-    string? Reason = null);
+    string? Reason = null,
+    bool? ApplyWindowsAutostart = null,
+    IReadOnlyList<InstanceOperationPolicyDto>? InstancePolicies = null);
 
 public sealed record CentralDiagnosticsReportDto(
     DateTimeOffset GeneratedAtUtc,

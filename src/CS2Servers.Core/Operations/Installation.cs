@@ -77,16 +77,17 @@ public sealed class Installation
         }
     }
 
+    public BasePathSafetyAssessment AssessSafety() => BasePathSafetyValidator.Assess(Root);
+
     public void PrepareRoot()
     {
-        // A selected existing nonempty directory is never silently adopted.
-        if (Directory.Exists(Root) && !File.Exists(Path.Combine(Root, ".cs2servers-v2")) && Directory.EnumerateFileSystemEntries(Root).Any())
-            throw new IOException("Escolha uma pasta vazia ou uma instalação marcada da V2.");
-        for (var parent = new DirectoryInfo(Root); parent is not null; parent = parent.Parent)
-            if (parent.Exists && parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("O diretório de instalação não pode atravessar ligações de diretório.");
+        // A selected existing nonempty directory is only prepared if confirmed V2 or strictly recognized V2 residuals.
+        var safety = BasePathSafetyValidator.Assess(Root);
+        if (!safety.CanPrepareWithUserConsent)
+            throw new IOException(safety.Message);
+
         Directory.CreateDirectory(Root);
-        File.WriteAllText(Path.Combine(Root, ".cs2servers-v2"), "1");
+        File.WriteAllText(Path.Combine(Root, BasePathSafetyValidator.V2MarkerFileName), "1");
         if (!File.Exists(MaintenanceLockPath))
         {
             using var _ = new FileStream(MaintenanceLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
@@ -140,7 +141,8 @@ public sealed class Installation
         long freeBytes = SafeFreeSpaceBytes();
         long requiredBytes = ComputeRequiredFreeBytes(exeReady && manifestValid);
         string opStatus = await StatusAsync();
-        bool verified = prepared && steamReady && exeReady && manifestValid
+        bool isV1 = BasePathSafetyValidator.IsV1Path(Root);
+        bool verified = !isV1 && prepared && steamReady && exeReady && manifestValid
             && opStatus.StartsWith("Concluída", StringComparison.Ordinal);
 
         return new InstallationInspection(

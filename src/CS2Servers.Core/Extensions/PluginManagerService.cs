@@ -35,7 +35,11 @@ public sealed partial class PluginManagerService
         PluginUpdatePolicy UpdatePolicy = PluginUpdatePolicy.Manual,
         bool IncludePrereleases = false,
         List<PluginVersionHistoryEntry>? VersionHistory = null,
-        string? PinnedVersion = null);
+        string? PinnedVersion = null,
+        string? CheckedBaseRoot = null,
+        string? CheckedInstalledVersion = null,
+        ExtensionCheckOutcome CheckOutcome = ExtensionCheckOutcome.NotChecked,
+        string? CheckErrorMessage = null);
 
     private readonly HttpClient http;
     private readonly ExtensionHistoryStore history;
@@ -121,10 +125,10 @@ public sealed partial class PluginManagerService
         string cssPluginsDir = GetCssPluginsDirectory(installation.BaseDirectory);
         if (Directory.Exists(cssPluginsDir))
         {
-            ScanCssFolder(cssPluginsDir, enabled: true, mmReady, cssReady, stored, serverStates, results);
+            ScanCssFolder(installation.Root, cssPluginsDir, enabled: true, mmReady, cssReady, stored, serverStates, results);
             string disabledDir = Path.Combine(cssPluginsDir, "disabled");
             if (Directory.Exists(disabledDir))
-                ScanCssFolder(disabledDir, enabled: false, mmReady, cssReady, stored, serverStates, results);
+                ScanCssFolder(installation.Root, disabledDir, enabled: false, mmReady, cssReady, stored, serverStates, results);
         }
 
         var fixes = frameworks.FirstOrDefault(f => f.Kind == FrameworkKind.Cs2Fixes && f.IsInstalled);
@@ -261,7 +265,44 @@ public sealed partial class PluginManagerService
         if (string.IsNullOrWhiteSpace(plugin.GitHubRepository))
             throw new InvalidOperationException($"O plugin '{plugin.Name}' não tem repositório GitHub associado.");
 
-        var inspection = await Inspector.InspectAsync(plugin.GitHubRepository, plugin.IncludePrereleases, token);
+        string normalizedRoot = Path.GetFullPath(installation.Root.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        PluginInspectionResult inspection;
+        try
+        {
+            inspection = await Inspector.InspectAsync(plugin.GitHubRepository, plugin.IncludePrereleases, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException or TaskCanceledException)
+        {
+            DateTimeOffset failTime = timeProvider.GetUtcNow();
+            await gate.WaitAsync(CancellationToken.None);
+            try
+            {
+                var stored = await LoadMetadataAsync(installation.Root, CancellationToken.None);
+                stored.TryGetValue(plugin.Id, out var existing);
+                stored[plugin.Id] = (existing ?? CreateStoredFromPlugin(plugin)) with
+                {
+                    LatestAvailableVersion = null,
+                    LastCheckedUtc = failTime,
+                    CheckedBaseRoot = normalizedRoot,
+                    CheckedInstalledVersion = plugin.DisplayVersion,
+                    CheckOutcome = ExtensionCheckOutcome.Failed,
+                    CheckErrorMessage = $"Falha ao verificar atualizações: {ex.Message}"
+                };
+                await SaveMetadataAsync(installation.Root, stored, CancellationToken.None);
+                await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
+                    failTime, "Verificação", plugin.Name, "Falha", ex.Message), CancellationToken.None);
+            }
+            finally
+            {
+                gate.Release();
+            }
+            throw;
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         await gate.WaitAsync(token);
@@ -270,6 +311,13 @@ public sealed partial class PluginManagerService
             var stored = await LoadMetadataAsync(installation.Root, token);
             stored.TryGetValue(plugin.Id, out var existing);
             string? latest = inspection.SelectedRelease?.NormalizedVersion;
+            bool hasUpdate = latest is not null
+                && PluginSourceResolver.TryCompareVersionsSafely(latest, plugin.DisplayVersion, out int cmp)
+                && cmp > 0;
+            ExtensionCheckOutcome outcome = latest is null
+                ? ExtensionCheckOutcome.Failed
+                : (hasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate);
+            string? errorMsg = latest is null ? $"Sem release compatível detetada em {plugin.GitHubRepository}." : null;
 
             var updated = (existing ?? CreateStoredFromPlugin(plugin)) with
             {
@@ -277,6 +325,10 @@ public sealed partial class PluginManagerService
                 OfficialRepoUrl = inspection.OfficialRepositoryUrl ?? plugin.OfficialRepoUrl ?? $"https://github.com/{plugin.GitHubRepository}",
                 LatestAvailableVersion = latest,
                 LastCheckedUtc = now,
+                CheckedBaseRoot = normalizedRoot,
+                CheckedInstalledVersion = plugin.DisplayVersion,
+                CheckOutcome = outcome,
+                CheckErrorMessage = errorMsg,
                 Author = string.IsNullOrWhiteSpace(existing?.Author) || existing.Author == "Desconhecido"
                     ? (inspection.Author ?? plugin.Author)
                     : existing.Author,
@@ -289,13 +341,13 @@ public sealed partial class PluginManagerService
             await SaveMetadataAsync(installation.Root, stored, token);
 
             string statusMsg = latest is null
-                ? $"Sem release compatível detetada em {plugin.GitHubRepository}."
-                : PluginSourceResolver.CompareVersions(latest, plugin.DisplayVersion) > 0
+                ? errorMsg!
+                : hasUpdate
                     ? $"Nova versão disponível para {plugin.Name}: {latest} (atual: {plugin.DisplayVersion})."
                     : $"{plugin.Name} está atualizado ({plugin.DisplayVersion}).";
 
             await history.AppendAsync(installation.Root, new ExtensionHistoryEntry(
-                now, "Verificação", plugin.Name, "Concluída", statusMsg), token);
+                now, "Verificação", plugin.Name, latest is null ? "Falha" : "Concluída", statusMsg), token);
         }
         finally
         {
@@ -362,12 +414,21 @@ public sealed partial class PluginManagerService
             stored.TryGetValue(plugin.Id, out var existing);
             var baseRec = existing ?? CreateStoredFromPlugin(plugin);
 
+            string normalizedRoot = Path.GetFullPath(installation.Root.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? assocLatest = inspection.SelectedRelease?.NormalizedVersion;
+            bool assocHasUpdate = assocLatest is not null
+                && PluginSourceResolver.TryCompareVersionsSafely(assocLatest, plugin.DisplayVersion, out int cmp)
+                && cmp > 0;
             stored[plugin.Id] = baseRec with
             {
                 GitHubRepository = parsed.GitHubRepository,
                 OfficialRepoUrl = inspection.OfficialRepositoryUrl ?? $"https://github.com/{parsed.GitHubRepository}",
-                LatestAvailableVersion = inspection.SelectedRelease?.NormalizedVersion ?? baseRec.LatestAvailableVersion,
+                LatestAvailableVersion = assocLatest ?? baseRec.LatestAvailableVersion,
                 LastCheckedUtc = now,
+                CheckedBaseRoot = normalizedRoot,
+                CheckedInstalledVersion = plugin.DisplayVersion,
+                CheckOutcome = assocLatest is null ? ExtensionCheckOutcome.NotChecked : (assocHasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate),
+                CheckErrorMessage = null,
                 SourceKind = PluginSourceKind.GitHubRelease,
                 SourceReference = baseRec.SourceReference ?? $"{parsed.GitHubRepository}@{plugin.DisplayVersion}"
             };
@@ -415,11 +476,18 @@ public sealed partial class PluginManagerService
                     : (baseRec.PinnedVersion ?? plugin.DisplayVersion))
                 : null;
 
+            bool prereleaseChanged = baseRec.IncludePrereleases != includePrereleases;
             stored[plugin.Id] = baseRec with
             {
                 UpdatePolicy = policy,
                 IncludePrereleases = includePrereleases,
-                PinnedVersion = resolvedPin
+                PinnedVersion = resolvedPin,
+                LatestAvailableVersion = prereleaseChanged ? null : baseRec.LatestAvailableVersion,
+                LastCheckedUtc = prereleaseChanged ? null : baseRec.LastCheckedUtc,
+                CheckedBaseRoot = prereleaseChanged ? null : baseRec.CheckedBaseRoot,
+                CheckedInstalledVersion = prereleaseChanged ? null : baseRec.CheckedInstalledVersion,
+                CheckOutcome = prereleaseChanged ? ExtensionCheckOutcome.NotChecked : baseRec.CheckOutcome,
+                CheckErrorMessage = prereleaseChanged ? null : baseRec.CheckErrorMessage
             };
 
             await SaveMetadataAsync(installation.Root, stored, token);
@@ -486,7 +554,13 @@ public sealed partial class PluginManagerService
                     AssetUsed = targetVersion.AssetName,
                     PackageSha256 = targetVersion.PackageSha256,
                     UpdatedAtUtc = now,
-                    VersionHistory = historyList
+                    VersionHistory = historyList,
+                    LatestAvailableVersion = null,
+                    LastCheckedUtc = null,
+                    CheckedBaseRoot = null,
+                    CheckedInstalledVersion = null,
+                    CheckOutcome = ExtensionCheckOutcome.NotChecked,
+                    CheckErrorMessage = null
                 };
                 await SaveMetadataAsync(installation.Root, stored, CancellationToken.None);
 
@@ -703,6 +777,11 @@ public sealed partial class PluginManagerService
                         versionHistory.RemoveRange(0, versionHistory.Count - 12);
                 }
 
+                string normalizedInstallRoot = Path.GetFullPath(installation.Root.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                bool hasCheckedAfterInstall = gitHubRepo is not null && !string.IsNullOrWhiteSpace(latestAvailableVersion);
+                bool installHasUpdate = hasCheckedAfterInstall
+                    && PluginSourceResolver.TryCompareVersionsSafely(latestAvailableVersion!, primaryVer, out int instCmp)
+                    && instCmp > 0;
                 stored[id] = new StoredPluginMetadata(
                     id,
                     payload.PluginName,
@@ -717,15 +796,20 @@ public sealed partial class PluginManagerService
                     officialRepoUrl ?? existing?.OfficialRepoUrl,
                     releaseTag ?? existing?.InstalledRelease,
                     internalDllVer ?? existing?.InternalDllVersion,
-                    latestAvailableVersion ?? releaseTag ?? existing?.LatestAvailableVersion,
+                    hasCheckedAfterInstall ? latestAvailableVersion : null,
                     assetName ?? existing?.AssetUsed,
                     packageSha256,
                     existing?.InstalledAtUtc ?? now,
                     existing is not null ? now : null,
-                    gitHubRepo is not null ? now : existing?.LastCheckedUtc,
+                    hasCheckedAfterInstall ? now : null,
                     existing is not null ? existing.UpdatePolicy : updatePolicy,
                     existing is not null ? existing.IncludePrereleases : includePrereleases,
-                    versionHistory);
+                    versionHistory,
+                    existing?.PinnedVersion,
+                    hasCheckedAfterInstall ? normalizedInstallRoot : null,
+                    hasCheckedAfterInstall ? primaryVer : null,
+                    hasCheckedAfterInstall ? (installHasUpdate ? ExtensionCheckOutcome.UpdateAvailable : ExtensionCheckOutcome.UpToDate) : ExtensionCheckOutcome.NotChecked,
+                    null);
 
                 await SaveMetadataAsync(installation.Root, stored, CancellationToken.None);
 
@@ -867,7 +951,8 @@ public sealed partial class PluginManagerService
                 AssetUsed = snap?.AssetName ?? existing.AssetUsed,
                 PackageSha256 = snap?.PackageSha256 ?? existing.PackageSha256,
                 SourceReference = snap?.SourceReference ?? existing.SourceReference,
-                UpdatedAtUtc = now
+                UpdatedAtUtc = now,
+                CheckedInstalledVersion = restoredVersion
             };
             await SaveMetadataAsync(installationRoot, stored, token);
 
@@ -921,6 +1006,7 @@ public sealed partial class PluginManagerService
     }
 
     private static void ScanCssFolder(
+        string installationRoot,
         string folder,
         bool enabled,
         bool mmReady,
@@ -929,6 +1015,7 @@ public sealed partial class PluginManagerService
         Dictionary<string, (PluginServerLoadState State, string Detail)> serverStates,
         List<InstalledPluginInfo> results)
     {
+        string normalizedRoot = Path.GetFullPath(installationRoot.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         foreach (string dir in Directory.EnumerateDirectories(folder))
         {
             string name = Path.GetFileName(dir);
@@ -964,6 +1051,17 @@ public sealed partial class PluginManagerService
             bool hasServerReport = serverStates.Count > 0;
             var (loadState, loadDetail) = ResolveServerState(name, serverStates, hasServerReport);
 
+            bool checkRootValid = string.IsNullOrWhiteSpace(meta?.CheckedBaseRoot)
+                || string.Equals(Path.GetFullPath(meta.CheckedBaseRoot.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedRoot, StringComparison.OrdinalIgnoreCase);
+            bool checkVersionValid = string.IsNullOrWhiteSpace(meta?.CheckedInstalledVersion)
+                || string.Equals(meta.CheckedInstalledVersion.Trim(), version.Trim(), StringComparison.OrdinalIgnoreCase);
+            bool isCheckValid = meta is not null && checkRootValid && checkVersionValid;
+
+            string? validLatest = isCheckValid ? meta!.LatestAvailableVersion : null;
+            DateTimeOffset? validLastChecked = isCheckValid ? meta!.LastCheckedUtc : null;
+            var validOutcome = isCheckValid ? meta!.CheckOutcome : ExtensionCheckOutcome.NotChecked;
+            string? validError = isCheckValid ? meta!.CheckErrorMessage : null;
+
             results.Add(new InstalledPluginInfo(
                 id,
                 name,
@@ -984,18 +1082,24 @@ public sealed partial class PluginManagerService
                 meta?.OfficialRepoUrl ?? (meta?.GitHubRepository is not null ? $"https://github.com/{meta.GitHubRepository}" : null),
                 installedRel,
                 internalDllVer,
-                meta?.LatestAvailableVersion,
+                validLatest,
                 meta?.AssetUsed,
                 meta?.PackageSha256,
                 meta?.InstalledAtUtc,
                 meta?.UpdatedAtUtc,
-                meta?.LastCheckedUtc,
+                validLastChecked,
                 meta?.UpdatePolicy ?? PluginUpdatePolicy.Manual,
                 meta?.IncludePrereleases ?? false,
                 meta?.VersionHistory,
                 false,
                 false,
-                meta?.PinnedVersion));
+                meta?.PinnedVersion,
+                null,
+                null,
+                false,
+                null,
+                validOutcome,
+                validError));
         }
     }
 
