@@ -14,6 +14,7 @@ public partial class DiagnosticsView : UserControl
     public DiagnosticsView()
     {
         InitializeComponent();
+        SizeChanged += (_, _) => DiagKpiGrid.Columns = ActualWidth > 0 && ActualWidth < 560 ? 1 : 3;
     }
 
     public event Func<Task>? RefreshRequested;

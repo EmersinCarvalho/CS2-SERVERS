@@ -13,11 +13,11 @@ public sealed class Stage156ReleaseTests
     public void VersionMetadata_ReportsStableReleaseWithoutPreviewSuffix()
     {
         Assert.Equal("CS2 Servers V2", AppMetadata.ProductName);
-        Assert.Equal("2.2.4", AppMetadata.Version);
+        Assert.Equal("2.2.8", AppMetadata.Version);
         Assert.DoesNotContain("preview", AppMetadata.Version, StringComparison.OrdinalIgnoreCase);
 
         using var vm = new PanelViewModel();
-        Assert.Contains("v2.2.4", vm.AppVersionDisplayText, StringComparison.Ordinal);
+        Assert.Contains("v2.2.8", vm.AppVersionDisplayText, StringComparison.Ordinal);
         Assert.DoesNotContain("preview", vm.AppVersionDisplayText, StringComparison.OrdinalIgnoreCase);
     }
 

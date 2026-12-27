@@ -1,9 +1,12 @@
+using System.ComponentModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using CS2Servers.Contracts;
 using CS2Servers.Core.Updates;
+using CS2Servers.Desktop.Navigation;
 
 namespace CS2Servers.Desktop.Views;
 
@@ -15,11 +18,14 @@ public sealed record ComponentMatrixRowView(
     string StateLabel,
     Brush StateBrush);
 
-public sealed record PlayersPolicyOptionItem(string Key, string Label);
+public sealed record PlayersPolicyOptionItem(string Key, string Label)
+{
+    public override string ToString() => Label;
+}
 
 public sealed record InstancePolicyDisplayItem(string InstanceId, string DisplayName);
 
-public sealed class InstancePolicyRowView
+public sealed class InstancePolicyRowView : INotifyPropertyChanged
 {
     public static readonly IReadOnlyList<PlayersPolicyOptionItem> SharedOptions =
     [
@@ -31,14 +37,51 @@ public sealed class InstancePolicyRowView
         new(nameof(ConnectedPlayersMaintenancePolicy.BlockAlways), "Bloquear sempre")
     ];
 
+    private bool autoStartWithManager;
+    private string maintenanceWindowStartLocal = "";
+    private string maintenanceWindowEndLocal = "";
+    private string playersPolicyKey = "Global";
+    private bool notifyOnFailure = true;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public required string InstanceId { get; init; }
     public required string DisplayName { get; init; }
-    public bool AutoStartWithManager { get; set; }
-    public string MaintenanceWindowStartLocal { get; set; } = "";
-    public string MaintenanceWindowEndLocal { get; set; } = "";
-    public string PlayersPolicyKey { get; set; } = "Global";
-    public bool NotifyOnFailure { get; set; } = true;
+
+    public bool AutoStartWithManager
+    {
+        get => autoStartWithManager;
+        set { if (autoStartWithManager != value) { autoStartWithManager = value; OnPropertyChanged(); } }
+    }
+
+    public string MaintenanceWindowStartLocal
+    {
+        get => maintenanceWindowStartLocal;
+        set { if (maintenanceWindowStartLocal != value) { maintenanceWindowStartLocal = value; OnPropertyChanged(); } }
+    }
+
+    public string MaintenanceWindowEndLocal
+    {
+        get => maintenanceWindowEndLocal;
+        set { if (maintenanceWindowEndLocal != value) { maintenanceWindowEndLocal = value; OnPropertyChanged(); } }
+    }
+
+    public string PlayersPolicyKey
+    {
+        get => playersPolicyKey;
+        set { if (playersPolicyKey != value) { playersPolicyKey = value; OnPropertyChanged(); } }
+    }
+
+    public bool NotifyOnFailure
+    {
+        get => notifyOnFailure;
+        set { if (notifyOnFailure != value) { notifyOnFailure = value; OnPropertyChanged(); } }
+    }
+
     public IReadOnlyList<PlayersPolicyOptionItem> PlayersPolicyOptions => SharedOptions;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 
     public InstanceOperationPolicyDto ToDto()
     {
@@ -61,14 +104,207 @@ public sealed class InstancePolicyRowView
 public partial class SettingsGovernanceView : UserControl
 {
     private GovernanceSettingsDto? currentSettings;
+    private GovernanceSettingsDto? savedSettingsSnapshot;
     private IReadOnlyList<InstancePolicyDisplayItem> knownInstances = [];
     private List<InstancePolicyRowView> instanceRows = [];
     private bool suppressingProfileSync;
+    private bool applyingSettings;
+    private bool useUnifiedSaveBar;
+    private bool hasUnsavedChanges;
 
     public SettingsGovernanceView()
     {
         InitializeComponent();
         MaintTzBox.Text = TimeZoneInfo.Local.Id;
+        SizeChanged += (_, _) => ApplyResponsiveLayout(ActualWidth);
+        WireDirtyTracking();
+    }
+
+    public bool UseUnifiedSaveBar
+    {
+        get => useUnifiedSaveBar;
+        set
+        {
+            if (useUnifiedSaveBar == value) return;
+            useUnifiedSaveBar = value;
+            var vis = value ? Visibility.Collapsed : Visibility.Visible;
+            GovApplyProfileBtn.Visibility = vis;
+            GovSaveInstancePoliciesBtn.Visibility = vis;
+            GovSaveMaintBtn.Visibility = vis;
+            GovSaveAlertsBtn.Visibility = vis;
+        }
+    }
+
+    public bool HasUnsavedChanges => hasUnsavedChanges;
+    public event Action? DirtyStateChanged;
+
+    public void ApplyResponsiveLayout(double width)
+    {
+        if (width <= 0) return;
+        bool stackedProfiles = width < 620;
+        ProfileCardsGrid.Columns = stackedProfiles ? 1 : 3;
+        if (stackedProfiles)
+        {
+            ProfileManualCardBtn.Margin = new Thickness(0, 0, 0, 8);
+            ProfileAssistedCardBtn.Margin = new Thickness(0, 0, 0, 8);
+            ProfileAutoCardBtn.Margin = new Thickness(0);
+        }
+        else
+        {
+            ProfileManualCardBtn.Margin = new Thickness(0, 0, 6, 0);
+            ProfileAssistedCardBtn.Margin = new Thickness(3, 0, 3, 0);
+            ProfileAutoCardBtn.Margin = new Thickness(6, 0, 0, 0);
+        }
+        PreviewSplitGrid.Columns = width < 580 ? 1 : 2;
+        MaintRow1Grid.Columns = width < 480 ? 1 : (width < 720 ? 2 : 4);
+        MaintRow2Grid.Columns = width < 640 ? 1 : 3;
+        AlertsGrid.Columns = width < 600 ? 1 : 3;
+        SectionRecoveryBackupGrid.Columns = useUnifiedSaveBar || width < 640 ? 1 : 2;
+    }
+
+    private void WireDirtyTracking()
+    {
+        foreach (var chk in new[]
+        {
+            DayMonChk, DayTueChk, DayWedChk, DayThuChk, DayFriChk, DaySatChk, DaySunChk,
+            MaintOnlyEmptyChk, MaintNeverZeroChk, MaintUrgentBypassChk,
+            NotifBadgesChk, AlertEnabledChk, AlertCritChk, AlertFailChk, AlertRecChk, AlertUpdChk, AlertRbChk, AlertBkChk
+        })
+        {
+            chk.Checked += (_, _) => RecomputeDirtyState();
+            chk.Unchecked += (_, _) => RecomputeDirtyState();
+        }
+
+        foreach (var box in new[]
+        {
+            MaintStartBox, MaintEndBox, MaintTzBox, MaintMaxDeferBox, MaintWarningsBox, MaintTemplateBox,
+            NotifMaxRetainedBox, NotifRetentionDaysBox, AlertMinIntervalBox, AlertWebhookInputBox
+        })
+        {
+            box.TextChanged += (_, _) => RecomputeDirtyState();
+        }
+
+        MaintPlayersPolicyCombo.SelectionChanged += (_, _) => RecomputeDirtyState();
+    }
+
+    private void RecomputeDirtyState()
+    {
+        if (applyingSettings || savedSettingsSnapshot is null) return;
+        bool dirty = HasDraftDifferences();
+        if (hasUnsavedChanges != dirty)
+        {
+            hasUnsavedChanges = dirty;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    private bool HasDraftDifferences()
+    {
+        if (savedSettingsSnapshot is null) return false;
+        if (!string.IsNullOrWhiteSpace(AlertWebhookInputBox.Text)) return true;
+
+        var draft = BuildEditedSettings();
+        var s = savedSettingsSnapshot;
+        if (draft.SelectedProfile != s.SelectedProfile) return true;
+
+        var dm = draft.MaintenancePolicy;
+        var sm = s.MaintenancePolicy;
+        if (dm.WindowStartLocal != sm.WindowStartLocal
+            || dm.WindowEndLocal != sm.WindowEndLocal
+            || dm.TimeZoneId != sm.TimeZoneId
+            || dm.MaxDeferMinutes != sm.MaxDeferMinutes
+            || dm.ConnectedPlayersPolicy != sm.ConnectedPlayersPolicy
+            || dm.OnlyWhenNoHumanPlayers != sm.OnlyWhenNoHumanPlayers
+            || dm.NeverAssumeUnknownPlayersZero != sm.NeverAssumeUnknownPlayersZero
+            || dm.AllowUrgentSecurityBypass != sm.AllowUrgentSecurityBypass
+            || dm.WarningMessageTemplate != sm.WarningMessageTemplate
+            || !dm.AllowedDaysOfWeek.OrderBy(d => d).SequenceEqual(sm.AllowedDaysOfWeek.OrderBy(d => d))
+            || !dm.WarningScheduleSeconds.SequenceEqual(sm.WarningScheduleSeconds))
+            return true;
+
+        if (draft.NotificationRetention != s.NotificationRetention) return true;
+
+        var da = draft.ExternalAlerts;
+        var sa = s.ExternalAlerts;
+        if (da.Enabled != sa.Enabled
+            || da.MinIntervalSeconds != sa.MinIntervalSeconds
+            || da.NotifyCriticalAlerts != sa.NotifyCriticalAlerts
+            || da.NotifyServerFailures != sa.NotifyServerFailures
+            || da.NotifyRecoveries != sa.NotifyRecoveries
+            || da.NotifyUpdatesCompleted != sa.NotifyUpdatesCompleted
+            || da.NotifyRollbacks != sa.NotifyRollbacks
+            || da.NotifyBackupFailures != sa.NotifyBackupFailures)
+            return true;
+
+        var dInst = draft.InstancePolicies ?? [];
+        var sInst = s.InstancePolicies ?? [];
+        var sMap = sInst.ToDictionary(p => p.InstanceId, StringComparer.OrdinalIgnoreCase);
+        foreach (var dp in dInst)
+        {
+            sMap.TryGetValue(dp.InstanceId, out var sp);
+            var baseline = sp ?? new InstanceOperationPolicyDto(dp.InstanceId, false, null, null, null, true);
+            if (dp != baseline) return true;
+        }
+
+        return false;
+    }
+
+    public void DiscardChanges()
+    {
+        AlertWebhookInputBox.Text = "";
+        if (savedSettingsSnapshot is not null)
+            ApplySettings(savedSettingsSnapshot, force: true);
+        if (hasUnsavedChanges)
+        {
+            hasUnsavedChanges = false;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    public async Task SavePendingChangesAsync(Window? owner = null)
+    {
+        if (!hasUnsavedChanges || savedSettingsSnapshot is null) return;
+        var edited = BuildEditedSettings();
+        bool profileChanged = edited.SelectedProfile != savedSettingsSnapshot.SelectedProfile;
+
+        if (profileChanged && PreviewProfileRequested is not null && ApplyProfileRequested is not null)
+        {
+            var prev = await PreviewProfileRequested(edited.SelectedProfile);
+            if (prev is not null)
+            {
+                ShowProfilePreview(prev);
+                var msg = $"{prev.Summary}\n\n" +
+                          "Ações automáticas:\n" + string.Join(Environment.NewLine, (prev.AutomaticActionsSummary ?? GetDefaultAutoSummary(edited.SelectedProfile)).Select(a => $"• {a}")) +
+                          "\n\nAlterações:\n" +
+                          string.Join(Environment.NewLine, prev.Changes.Select(c => $"• [{c.Area}] {c.SettingName}: {c.BeforeValue} → {c.AfterValue}{(string.IsNullOrWhiteSpace(c.SecurityNote) ? "" : $" ({c.SecurityNote})")}"));
+                if (owner is not null && MessageBox.Show(owner, msg, $"Confirmar perfil {ToFriendlyProfileName(edited.SelectedProfile)}", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+
+                bool? autostart = edited.SelectedProfile == AutonomousOperationProfile.Manual
+                    ? false
+                    : GovAutostartWithProfileChk.IsChecked == true ? true : null;
+
+                await ApplyProfileRequested(new ApplyAutonomousProfileRequest(
+                    edited.SelectedProfile,
+                    Confirmed: true,
+                    $"Aplicado nas Definições ({ToFriendlyProfileName(edited.SelectedProfile)})",
+                    ApplyWindowsAutostart: autostart,
+                    InstancePolicies: BuildInstancePolicies()));
+            }
+        }
+
+        if (SaveGovernanceRequested is not null)
+        {
+            string? plainWebhook = string.IsNullOrWhiteSpace(AlertWebhookInputBox.Text) ? null : AlertWebhookInputBox.Text.Trim();
+            await SaveGovernanceRequested(edited, plainWebhook);
+            AlertWebhookInputBox.Text = "";
+        }
+
+        savedSettingsSnapshot = edited;
+        currentSettings = edited;
+        hasUnsavedChanges = false;
+        GovFeedbackText.Text = "Alterações guardadas.";
+        DirtyStateChanged?.Invoke();
     }
 
     public event Func<GovernanceSettingsDto, string?, Task>? SaveGovernanceRequested;
@@ -82,13 +318,18 @@ public partial class SettingsGovernanceView : UserControl
     public void ApplyInstances(IReadOnlyList<InstancePolicyDisplayItem> instances)
     {
         knownInstances = instances;
-        RebuildInstancePolicyRows();
+        if (!hasUnsavedChanges)
+            RebuildInstancePolicyRows();
     }
 
-    public void ApplySettings(GovernanceSettingsDto settings)
+    public void ApplySettings(GovernanceSettingsDto settings, bool force = false)
     {
         currentSettings = settings;
+        savedSettingsSnapshot = settings;
+        if (useUnifiedSaveBar && hasUnsavedChanges && !force)
+            return;
 
+        applyingSettings = true;
         suppressingProfileSync = true;
         try
         {
@@ -202,6 +443,12 @@ public partial class SettingsGovernanceView : UserControl
             GovBackupRetentionSummary.Text = settings.WorkerLogRetentionPolicySummary;
 
         RebuildInstancePolicyRows();
+        applyingSettings = false;
+        if (force && hasUnsavedChanges)
+        {
+            hasUnsavedChanges = false;
+            DirtyStateChanged?.Invoke();
+        }
     }
 
     public void ApplyComponentMatrix(ComponentUpdateStoreDocument? doc, SelfUpdateStatusDto? selfUpdate)
@@ -259,6 +506,21 @@ public partial class SettingsGovernanceView : UserControl
         SectionBackupsCard.Visibility = showAll || sectionIndex == 7 ? Visibility.Visible : Visibility.Collapsed;
         SectionNotificationsCard.Visibility = showAll || sectionIndex == 8 ? Visibility.Visible : Visibility.Collapsed;
         SectionSecurityCard.Visibility = showAll || sectionIndex == 9 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public void SetVisibleSettingsSection(SettingsSectionId section)
+    {
+        SectionProfileCard.Visibility = section == SettingsSectionId.OperationProfiles ? Visibility.Visible : Visibility.Collapsed;
+        SectionUpdatesCard.Visibility = section == SettingsSectionId.Updates ? Visibility.Visible : Visibility.Collapsed;
+        SectionMaintenanceCard.Visibility = section == SettingsSectionId.Maintenance ? Visibility.Visible : Visibility.Collapsed;
+        SectionRecoveryBackupGrid.Visibility = section is SettingsSectionId.Maintenance or SettingsSectionId.Backups ? Visibility.Visible : Visibility.Collapsed;
+        SectionRecoveryCard.Visibility = section == SettingsSectionId.Maintenance ? Visibility.Visible : Visibility.Collapsed;
+        SectionBackupsCard.Visibility = section == SettingsSectionId.Backups ? Visibility.Visible : Visibility.Collapsed;
+        SectionRecoveryCard.Margin = new Thickness(0, 0, 0, 0);
+        SectionBackupsCard.Margin = new Thickness(0, 0, 0, 0);
+        SectionRecoveryBackupGrid.Columns = 1;
+        SectionNotificationsCard.Visibility = section == SettingsSectionId.Alerts ? Visibility.Visible : Visibility.Collapsed;
+        SectionSecurityCard.Visibility = section == SettingsSectionId.Security ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public GovernanceSettingsDto BuildEditedSettings()
@@ -371,7 +633,7 @@ public partial class SettingsGovernanceView : UserControl
         instanceRows = sourceList.Select(inst =>
         {
             savedMap.TryGetValue(inst.InstanceId, out var p);
-            return new InstancePolicyRowView
+            var row = new InstancePolicyRowView
             {
                 InstanceId = inst.InstanceId,
                 DisplayName = inst.DisplayName,
@@ -381,6 +643,8 @@ public partial class SettingsGovernanceView : UserControl
                 PlayersPolicyKey = p?.ConnectedPlayersPolicyOverride?.ToString() ?? "Global",
                 NotifyOnFailure = p?.NotifyOnFailure ?? true
             };
+            row.PropertyChanged += (_, _) => RecomputeDirtyState();
+            return row;
         }).ToList();
 
         GovInstancePoliciesList.ItemsSource = instanceRows;
@@ -410,6 +674,7 @@ public partial class SettingsGovernanceView : UserControl
             suppressingProfileSync = true;
             try { SelectComboByTag(GovProfileCombo, target.ToString()); }
             finally { suppressingProfileSync = false; }
+            RecomputeDirtyState();
             await ShowQuickLocalOrRemotePreviewAsync(target);
         }
     }
@@ -419,6 +684,7 @@ public partial class SettingsGovernanceView : UserControl
         if (suppressingProfileSync || !IsLoaded) return;
         var target = GetSelectedProfile();
         SyncProfileCards(target);
+        RecomputeDirtyState();
         await ShowQuickLocalOrRemotePreviewAsync(target);
     }
 

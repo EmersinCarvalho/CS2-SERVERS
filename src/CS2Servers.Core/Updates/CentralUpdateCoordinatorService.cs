@@ -27,8 +27,10 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
 
     private readonly SemaphoreSlim tickGate = new(1, 1);
     private readonly SemaphoreSlim opGate = new(1, 1);
+    private readonly SemaphoreSlim syncGate = new(1, 1);
     private readonly CancellationTokenSource lifetimeCts = new();
     private ComponentUpdateStoreDocument currentDoc = ComponentUpdateStore.CreateEmpty();
+    private long lastDiskSyncTicks;
     private bool initialized;
     private bool disposed;
 
@@ -120,11 +122,297 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         if (resolveInstallation() is { } inst)
         {
             await EnsureBaseRecordsExistAsync(inst, token).ConfigureAwait(false);
+            await SyncFromPersistedVerificationCoreAsync(inst, notifyIfChanged: false, token).ConfigureAwait(false);
         }
 
         initialized = true;
         NotifyStateChanged();
     }
+
+    public bool HasNewerPersistedVerificationFiles()
+    {
+        var inst = resolveInstallation();
+        if (inst is null) return false;
+        long currentTicks = ComputeVerificationFilesMaxTicks(inst.Root);
+        return currentTicks > Interlocked.Read(ref lastDiskSyncTicks);
+    }
+
+    public async Task<DashboardUpdateSummary> SyncFromPersistedVerificationAsync(CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var inst = resolveInstallation();
+        if (inst is not null)
+        {
+            await SyncFromPersistedVerificationCoreAsync(inst, notifyIfChanged: true, token).ConfigureAwait(false);
+        }
+        return GetDashboardSummary();
+    }
+
+    private async Task SyncFromPersistedVerificationCoreAsync(
+        Installation installation,
+        bool notifyIfChanged,
+        CancellationToken token)
+    {
+        await syncGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var (baseKey, basePhysical) = Cs2AndSteamCmdUpdateService.ResolveBaseIdentity(installation);
+            var doc = await store.LoadAsync(profileDirectory, token).ConfigureAwait(false);
+            var comps = doc.Components.ToList();
+            bool changed = false;
+
+            // Ensure baseline records exist for active base without rewriting needlessly
+            var baseSettings = new Dictionary<string, BaseUpdateSettings>(doc.BaseSettings, StringComparer.OrdinalIgnoreCase);
+            if (!baseSettings.ContainsKey(baseKey))
+            {
+                baseSettings[baseKey] = new BaseUpdateSettings(baseKey, AutomaticUpdatesEnabled: false);
+                changed = true;
+            }
+
+            foreach (var kind in Enum.GetValues<ManagedComponentKind>())
+            {
+                if (!comps.Any(c => string.Equals(c.BaseCanonicalKey, baseKey, StringComparison.OrdinalIgnoreCase) && c.ComponentKind == kind))
+                {
+                    comps.Add(ComponentUpdateRecord.CreateInitial(kind, baseKey, basePhysical, null));
+                    changed = true;
+                }
+            }
+
+            int IndexOf(ManagedComponentKind k) =>
+                comps.FindIndex(c => string.Equals(c.BaseCanonicalKey, baseKey, StringComparison.OrdinalIgnoreCase) && c.ComponentKind == k);
+
+            void ApplyRecord(ManagedComponentKind k, ComponentUpdateRecord next)
+            {
+                int idx = IndexOf(k);
+                if (idx >= 0 && comps[idx] != next)
+                {
+                    comps[idx] = next;
+                    changed = true;
+                }
+            }
+
+            // 1. Reconcile Frameworks from canonical persisted verification state (extensions-verification-state.json)
+            var fwStatuses = await frameworkManager.InspectAsync(installation, null, token).ConfigureAwait(false);
+            foreach (var fw in fwStatuses)
+            {
+                var compKind = fw.Kind.ToComponentKind();
+                int idx = IndexOf(compKind);
+                if (idx < 0) continue;
+                var existing = NormalizeLegacyFailureState(comps[idx]);
+                if (IsTransientState(existing.State))
+                    continue;
+
+                ComponentUpdateRecord reconciled;
+                if (!fw.IsInstalled)
+                {
+                    var nextState = fw.CheckOutcome == ExtensionCheckOutcome.Failed
+                        ? ComponentUpdateState.Failed
+                        : existing.CompatibilityState == ComponentCompatibilityState.DependencyMissing
+                            ? ComponentUpdateState.Incompatible
+                            : ComponentUpdateState.Unknown;
+
+                    reconciled = existing with
+                    {
+                        BasePhysicalPath = basePhysical,
+                        InstalledVersion = null,
+                        LatestAvailableVersion = fw.AvailableVersion ?? existing.LatestAvailableVersion,
+                        State = nextState,
+                        UpdatePending = false,
+                        LastCheckUtc = fw.LastCheckedAtUtc ?? (fw.CheckOutcome == ExtensionCheckOutcome.NotChecked ? null : existing.LastCheckUtc),
+                        LastResultSummary = fw.CheckOutcome == ExtensionCheckOutcome.Failed
+                            ? (fw.CheckErrorMessage ?? "Falha ao verificar atualizações.")
+                            : existing.LastResultSummary
+                    };
+                }
+                else
+                {
+                    reconciled = fw.CheckOutcome switch
+                    {
+                        ExtensionCheckOutcome.UpToDate => existing with
+                        {
+                            BasePhysicalPath = basePhysical,
+                            InstalledVersion = fw.InstalledVersion,
+                            LatestAvailableVersion = fw.AvailableVersion ?? fw.InstalledVersion,
+                            CompatibilityState = existing.CompatibilityState == ComponentCompatibilityState.Incompatible
+                                ? ComponentCompatibilityState.Compatible
+                                : existing.CompatibilityState,
+                            State = ComponentUpdateState.UpToDate,
+                            UpdatePending = false,
+                            LastCheckUtc = fw.LastCheckedAtUtc ?? existing.LastCheckUtc,
+                            FailureCount = 0,
+                            BackoffUntilUtc = null,
+                            LastResultSummary = $"{compKind.ToDisplayName()} atualizado ({fw.InstalledVersion ?? "desconhecida"})."
+                        },
+                        ExtensionCheckOutcome.UpdateAvailable => existing with
+                        {
+                            BasePhysicalPath = basePhysical,
+                            InstalledVersion = fw.InstalledVersion,
+                            LatestAvailableVersion = fw.AvailableVersion,
+                            State = ComponentUpdateState.UpdateAvailable,
+                            UpdatePending = true,
+                            LastCheckUtc = fw.LastCheckedAtUtc ?? existing.LastCheckUtc,
+                            FailureCount = 0,
+                            BackoffUntilUtc = null,
+                            LastResultSummary = $"Nova versão disponível: {fw.InstalledVersion ?? "?"} -> {fw.AvailableVersion}."
+                        },
+                        ExtensionCheckOutcome.Failed => existing with
+                        {
+                            BasePhysicalPath = basePhysical,
+                            InstalledVersion = fw.InstalledVersion,
+                            State = ComponentUpdateState.Failed,
+                            UpdatePending = false,
+                            LastCheckUtc = fw.LastCheckedAtUtc ?? existing.LastCheckUtc,
+                            LastResultSummary = fw.CheckErrorMessage ?? existing.LastResultSummary
+                        },
+                        _ => existing with
+                        {
+                            BasePhysicalPath = basePhysical,
+                            InstalledVersion = fw.InstalledVersion,
+                            State = ComponentUpdateState.Unknown,
+                            UpdatePending = false,
+                            LastCheckUtc = null,
+                            LastResultSummary = "Ainda não verificado."
+                        }
+                    };
+                }
+
+                ApplyRecord(compKind, reconciled);
+            }
+
+            // 2. Reconcile Plugins from canonical persisted metadata (plugins-metadata.json), ignoring ServerLoadState
+            int plIdx = IndexOf(ManagedComponentKind.Plugins);
+            if (plIdx >= 0 && !IsTransientState(comps[plIdx].State))
+            {
+                var plRec = await BuildPluginsSummaryRecordAsync(installation, comps[plIdx], fwStatuses, token).ConfigureAwait(false);
+                ApplyRecord(ManagedComponentKind.Plugins, plRec);
+            }
+
+            // 3. Reconcile Base CS2 & SteamCMD local integrity facts + legacy failure normalization
+            var inspect = await installation.InspectAsync(token).ConfigureAwait(false);
+            int cs2Idx = IndexOf(ManagedComponentKind.Cs2Base);
+            if (cs2Idx >= 0 && !IsTransientState(comps[cs2Idx].State))
+            {
+                var cs2Rec = NormalizeLegacyFailureState(comps[cs2Idx]);
+                if (cs2Rec.State == ComponentUpdateState.UpToDate &&
+                    (!(inspect.Cs2ExecutablePresent && inspect.ManifestValid) ||
+                     (!string.IsNullOrWhiteSpace(inspect.BuildId) &&
+                      !string.IsNullOrWhiteSpace(cs2Rec.InstalledVersion) &&
+                      !string.Equals(inspect.BuildId, cs2Rec.InstalledVersion, StringComparison.OrdinalIgnoreCase))))
+                {
+                    cs2Rec = cs2Rec with
+                    {
+                        InstalledVersion = inspect.Cs2ExecutablePresent && inspect.ManifestValid ? inspect.BuildId : null,
+                        State = ComponentUpdateState.Unknown,
+                        UpdatePending = false,
+                        LastCheckUtc = null,
+                        LastResultSummary = "Base CS2 alterada; requer nova verificação."
+                    };
+                }
+                ApplyRecord(ManagedComponentKind.Cs2Base, cs2Rec);
+            }
+
+            int steamIdx = IndexOf(ManagedComponentKind.SteamCmd);
+            if (steamIdx >= 0 && !IsTransientState(comps[steamIdx].State))
+            {
+                var steamRec = NormalizeLegacyFailureState(comps[steamIdx]);
+                string steamExe = Path.Combine(installation.SteamDirectory, "steamcmd.exe");
+                bool steamHealthy = File.Exists(steamExe) && new FileInfo(steamExe).Length > 0;
+                if (steamHealthy && steamRec.UpdatePending && string.IsNullOrWhiteSpace(steamRec.InstalledVersion))
+                {
+                    string ver = File.GetLastWriteTimeUtc(steamExe).ToString("yyyyMMdd-HHmm");
+                    steamRec = steamRec with
+                    {
+                        InstalledVersion = ver,
+                        LatestAvailableVersion = ver,
+                        State = ComponentUpdateState.UpToDate,
+                        UpdatePending = false,
+                        LastResultSummary = "SteamCMD presente e íntegro."
+                    };
+                }
+                else if (!steamHealthy && steamRec.State == ComponentUpdateState.UpToDate)
+                {
+                    steamRec = steamRec with
+                    {
+                        InstalledVersion = null,
+                        State = ComponentUpdateState.UpdateAvailable,
+                        UpdatePending = true,
+                        LastResultSummary = "SteamCMD ausente ou corrompido."
+                    };
+                }
+                ApplyRecord(ManagedComponentKind.SteamCmd, steamRec);
+            }
+
+            // 4. Reconcile Workshop legacy failures / empty pending ghost
+            int wsIdx = IndexOf(ManagedComponentKind.Workshop);
+            if (wsIdx >= 0 && !IsTransientState(comps[wsIdx].State))
+            {
+                var wsRec = NormalizeLegacyFailureState(comps[wsIdx]);
+                bool hasPendingMeta = wsRec.ExtraMetadata?.TryGetValue("pendingWorkshopIds", out var pendingIdsRaw) == true &&
+                                      !string.IsNullOrWhiteSpace(pendingIdsRaw);
+                if (!hasPendingMeta && wsRec.UpdatePending && string.Equals(wsRec.LatestAvailableVersion, "0 itens", StringComparison.OrdinalIgnoreCase))
+                {
+                    wsRec = wsRec with
+                    {
+                        State = ComponentUpdateState.UpToDate,
+                        UpdatePending = false,
+                        LastResultSummary = "Sem itens Workshop para verificar."
+                    };
+                }
+                ApplyRecord(ManagedComponentKind.Workshop, wsRec);
+            }
+
+            if (changed)
+            {
+                var nextDoc = doc with { BaseSettings = baseSettings, Components = comps.ToArray() };
+                await store.SaveAsync(profileDirectory, nextDoc, token).ConfigureAwait(false);
+                currentDoc = await store.LoadAsync(profileDirectory, token).ConfigureAwait(false);
+            }
+            else
+            {
+                currentDoc = doc;
+            }
+
+            Interlocked.Exchange(ref lastDiskSyncTicks, ComputeVerificationFilesMaxTicks(installation.Root));
+
+            if (changed && notifyIfChanged)
+                NotifyStateChanged();
+        }
+        finally
+        {
+            syncGate.Release();
+        }
+    }
+
+    private static long ComputeVerificationFilesMaxTicks(string installationRoot)
+    {
+        long max = 0;
+        foreach (string name in new[] { FrameworkManagerService.VerificationStateFileName, "plugins-metadata.json" })
+        {
+            string path = Path.Combine(installationRoot, name);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    long ticks = File.GetLastWriteTimeUtc(path).Ticks;
+                    if (ticks > max) max = ticks;
+                }
+            }
+            catch { }
+        }
+        return max;
+    }
+
+    private static bool IsTransientState(ComponentUpdateState state) =>
+        state is ComponentUpdateState.Checking
+            or ComponentUpdateState.Downloading
+            or ComponentUpdateState.WaitingForMaintenance
+            or ComponentUpdateState.Updating
+            or ComponentUpdateState.Validating;
+
+    private static ComponentUpdateRecord NormalizeLegacyFailureState(ComponentUpdateRecord record) =>
+        record.State == ComponentUpdateState.Unknown && record.FailureCount > 0
+            ? record with { State = ComponentUpdateState.Failed, UpdatePending = false }
+            : record;
 
     private void RegisterOrchestratorHandlers()
     {
@@ -483,12 +771,15 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
 
         ComponentUpdateRecord? Get(ManagedComponentKind k) => comps.FirstOrDefault(c => c.ComponentKind == k);
 
-        var cs2Rec = Get(ManagedComponentKind.Cs2Base);
-        var mmRec = Get(ManagedComponentKind.MetamodSource);
-        var cssRec = Get(ManagedComponentKind.CounterStrikeSharp);
-        var fxRec = Get(ManagedComponentKind.Cs2Fixes);
-        var pluginsRec = Get(ManagedComponentKind.Plugins);
-        var wsRec = Get(ManagedComponentKind.Workshop);
+        var cs2Rec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.Cs2Base));
+        var mmRec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.MetamodSource));
+        var cssRec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.CounterStrikeSharp));
+        var fxRec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.Cs2Fixes));
+        var pluginsRec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.Plugins));
+        var wsRec = NormalizeIfLegacyFailure(Get(ManagedComponentKind.Workshop));
+
+        static ComponentUpdateRecord? NormalizeIfLegacyFailure(ComponentUpdateRecord? r) =>
+            r is null ? null : NormalizeLegacyFailureState(r);
 
         static string FormatSingle(ComponentUpdateRecord? r)
         {
@@ -499,44 +790,28 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
                 ComponentUpdateState.UpToDate => string.IsNullOrWhiteSpace(r.InstalledVersion) ? "Atualizado" : $"Atualizado ({r.InstalledVersion})",
                 ComponentUpdateState.UpdateAvailable => string.IsNullOrWhiteSpace(r.LatestAvailableVersion) ? "Atualização disponível" : $"Disponível: {r.LatestAvailableVersion}",
                 ComponentUpdateState.Incompatible => "Incompatível",
+                ComponentUpdateState.Failed => "Falha na verificação",
                 ComponentUpdateState.Unknown => "Não verificado",
                 _ => r.State.ToDisplayLabel()
             };
         }
 
-        // Summarize frameworks conservatively: NEVER show Atualizado unless checked!
+        // Summarize frameworks using installed frameworks so optional uninstalled CS2Fixes never poisons Frameworks to '?'.
         var fwRecords = new[] { mmRec, cssRec, fxRec }.Where(r => r is not null).Cast<ComponentUpdateRecord>().ToArray();
-        ComponentUpdateState fwState;
-        string fwText;
-        if (fwRecords.Length == 0 || fwRecords.All(r => r.LastCheckUtc is null && r.State == ComponentUpdateState.Unknown))
+        var installedFwRecords = fwRecords.Where(r => !string.IsNullOrWhiteSpace(r.InstalledVersion)).ToArray();
+        var verifiedFwState = GetVerifiedFrameworksState(fwRecords);
+        string fwText = verifiedFwState switch
         {
-            fwState = ComponentUpdateState.Unknown;
-            fwText = "Não verificado";
-        }
-        else if (fwRecords.Any(r => r.State == ComponentUpdateState.Incompatible))
-        {
-            fwState = ComponentUpdateState.Incompatible;
-            fwText = "Incompatibilidade detetada";
-        }
-        else if (fwRecords.Any(r => r.State == ComponentUpdateState.UpdateAvailable))
-        {
-            fwState = ComponentUpdateState.UpdateAvailable;
-            int cnt = fwRecords.Count(r => r.State == ComponentUpdateState.UpdateAvailable);
-            fwText = $"{cnt} atualização(ões) disponível(eis)";
-        }
-        else if (fwRecords.Any(r => r.LastCheckUtc is null && r.State == ComponentUpdateState.Unknown))
-        {
-            fwState = ComponentUpdateState.Unknown;
-            fwText = "Verificação parcial";
-        }
-        else
-        {
-            fwState = ComponentUpdateState.UpToDate;
-            int instCount = fwRecords.Count(r => !string.IsNullOrWhiteSpace(r.InstalledVersion));
-            fwText = instCount > 0 ? $"{instCount} atualizado(s)" : "Nenhum instalado";
-        }
+            ComponentUpdateState.Failed => "Falha na verificação",
+            ComponentUpdateState.Incompatible => "Incompatibilidade detetada",
+            ComponentUpdateState.UpdateAvailable => $"{installedFwRecords.Count(r => r.State == ComponentUpdateState.UpdateAvailable)} atualização(ões) disponível(eis)",
+            ComponentUpdateState.UpToDate => installedFwRecords.Length > 0 ? $"{installedFwRecords.Length} atualizado(s)" : "Nenhum instalado",
+            ComponentUpdateState.Unknown => installedFwRecords.Any(r => r.LastCheckUtc.HasValue) ? "Verificação parcial" : "Não verificado",
+            _ => verifiedFwState.ToDisplayLabel()
+        };
 
-        int pendingCount = comps.Count(c => c.UpdatePending);
+        var normalizedComps = comps.Select(NormalizeLegacyFailureState).ToArray();
+        int pendingCount = normalizedComps.Count(c => c.UpdatePending && c.State == ComponentUpdateState.UpdateAvailable);
         var maintSnap = orchestrator.GetSnapshot();
         var activeMaint = maintSnap.Queue.FirstOrDefault(q => q.State.IsInProgress());
         bool isMaintActive = activeMaint is not null;
@@ -550,7 +825,7 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         bool hasAlert = bs?.HasPriorityAlert == true || maintSnap.BlockedBasesRequiringRecovery.Count > 0;
         string? alertText = bs?.PriorityAlertMessage ?? maintSnap.BlockedBasesRequiringRecovery.Values.FirstOrDefault();
 
-        var lastCheck = comps.Where(c => c.LastCheckUtc.HasValue).Max(c => c.LastCheckUtc);
+        var lastCheck = normalizedComps.Where(c => c.LastCheckUtc.HasValue).Max(c => c.LastCheckUtc);
         string lastCheckStr = lastCheck.HasValue
             ? $"Última verificação: {lastCheck.Value.LocalDateTime:HH:mm:ss}"
             : "Ainda não verificado";
@@ -559,7 +834,7 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             FormatSingle(cs2Rec),
             cs2Rec?.State ?? ComponentUpdateState.Unknown,
             fwText,
-            fwState,
+            verifiedFwState,
             FormatSingle(pluginsRec),
             pluginsRec?.State ?? ComponentUpdateState.Unknown,
             FormatSingle(wsRec),
@@ -571,15 +846,15 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             alertText,
             lastCheck,
             lastCheckStr,
-            CountPendingItems(comps),
-            GetVerifiedFrameworksState(fwRecords),
+            CountPendingItems(normalizedComps),
+            verifiedFwState,
             wsRec?.CompatibilityState == ComponentCompatibilityState.Warning);
     }
 
     private static int? CountPendingItems(IEnumerable<ComponentUpdateRecord> components)
     {
         int count = 0;
-        foreach (var component in components.Where(c => c.UpdatePending))
+        foreach (var component in components.Where(c => c.UpdatePending && c.State == ComponentUpdateState.UpdateAvailable))
         {
             if (component.ComponentKind == ManagedComponentKind.Workshop &&
                 component.ExtraMetadata?.TryGetValue("pendingWorkshopIds", out var ids) == true)
@@ -609,17 +884,30 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
     {
         if (records.Count == 0)
             return ComponentUpdateState.Unknown;
+
+        var installed = records.Where(r => !string.IsNullOrWhiteSpace(r.InstalledVersion)).ToArray();
+
         foreach (var state in new[] { ComponentUpdateState.Failed, ComponentUpdateState.Incompatible,
                      ComponentUpdateState.UpdateAvailable, ComponentUpdateState.Updating,
                      ComponentUpdateState.Downloading, ComponentUpdateState.Validating,
                      ComponentUpdateState.WaitingForMaintenance, ComponentUpdateState.Checking, ComponentUpdateState.Restored })
         {
-            if (records.Any(r => r.State == state))
+            if (installed.Any(r => r.State == state))
                 return state;
         }
 
-        return records.All(r => r.LastCheckUtc.HasValue && r.State == ComponentUpdateState.UpToDate)
-            ? ComponentUpdateState.UpToDate : ComponentUpdateState.Unknown;
+        // Surface real verification failures or missing dependencies even on optional uninstalled frameworks.
+        if (records.Any(r => r.State == ComponentUpdateState.Failed))
+            return ComponentUpdateState.Failed;
+        if (records.Any(r => r.State == ComponentUpdateState.Incompatible))
+            return ComponentUpdateState.Incompatible;
+
+        if (installed.Length == 0)
+            return records.Any(r => r.LastCheckUtc.HasValue) ? ComponentUpdateState.UpToDate : ComponentUpdateState.Unknown;
+
+        return installed.All(r => r.LastCheckUtc.HasValue && r.State == ComponentUpdateState.UpToDate)
+            ? ComponentUpdateState.UpToDate
+            : ComponentUpdateState.Unknown;
     }
 
     public HttpCacheStats GetAggregatedHttpStats()
@@ -662,52 +950,15 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
 
     private async Task<ComponentUpdateRecord> SyncPluginsSummaryRecordAsync(Installation installation, CancellationToken token)
     {
-        var now = timeProvider.GetUtcNow();
         var (baseKey, basePhysical) = Cs2AndSteamCmdUpdateService.ResolveBaseIdentity(installation);
         var doc = await store.LoadAsync(profileDirectory, token).ConfigureAwait(false);
         var existing = doc.Components.FirstOrDefault(c =>
             string.Equals(c.BaseCanonicalKey, baseKey, StringComparison.OrdinalIgnoreCase) &&
             c.ComponentKind == ManagedComponentKind.Plugins)
-            ?? ComponentUpdateRecord.CreateInitial(ManagedComponentKind.Plugins, baseKey, basePhysical, now);
+            ?? ComponentUpdateRecord.CreateInitial(ManagedComponentKind.Plugins, baseKey, basePhysical, timeProvider.GetUtcNow());
 
-        IReadOnlyList<InstalledPluginInfo> plugins = [];
-        if (pluginAutoUpdate is not null)
-        {
-            plugins = await pluginAutoUpdate.GetAnnotatedPluginsAsync(token).ConfigureAwait(false);
-        }
-        else if (pluginManager is not null)
-        {
-            var fw = await frameworkManager.InspectAsync(installation, null, token).ConfigureAwait(false);
-            plugins = await pluginManager.ScanPluginsAsync(installation, fw, null, null, token).ConfigureAwait(false);
-        }
-
-        int pendingUpdates = plugins.Count(p => p.HasUpdateAvailable);
-        int compatIssues = plugins.Count(p => p.HasMissingDependency);
-        var state = compatIssues > 0
-            ? ComponentUpdateState.Incompatible
-            : pendingUpdates > 0
-                ? ComponentUpdateState.UpdateAvailable
-                : ComponentUpdateState.UpToDate;
-
-        string summary = plugins.Count == 0
-            ? "Nenhum plugin instalado."
-            : pendingUpdates > 0
-                ? $"{plugins.Count} plugin(s); {pendingUpdates} atualização(ões) disponível(eis)."
-                : $"{plugins.Count} plugin(s) verificado(s).";
-
-        var interval = TimeSpan.FromMinutes(ComponentUpdateStore.NormalizeInterval(ManagedComponentKind.Plugins, existing.CheckIntervalMinutes));
-        var updated = existing with
-        {
-            InstalledVersion = $"{plugins.Count} instalado(s)",
-            LatestAvailableVersion = pendingUpdates > 0 ? $"+{pendingUpdates} pendente(s)" : $"{plugins.Count} instalado(s)",
-            CompatibilityState = compatIssues > 0 ? ComponentCompatibilityState.DependencyMissing : ComponentCompatibilityState.Compatible,
-            CompatibilityDetail = compatIssues > 0 ? $"{compatIssues} plugin(s) com dependência em falta." : "Dependências de plugins satisfeitas.",
-            State = state,
-            UpdatePending = pendingUpdates > 0,
-            LastCheckUtc = now,
-            NextCheckUtc = now + interval,
-            LastResultSummary = summary
-        };
+        var fw = await frameworkManager.InspectAsync(installation, null, token).ConfigureAwait(false);
+        var updated = await BuildPluginsSummaryRecordAsync(installation, existing, fw, token).ConfigureAwait(false);
 
         var comps = doc.Components
             .Where(c => !string.Equals(c.BaseCanonicalKey, baseKey, StringComparison.OrdinalIgnoreCase) || c.ComponentKind != ManagedComponentKind.Plugins)
@@ -715,6 +966,123 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             .ToArray();
         await store.SaveAsync(profileDirectory, doc with { Components = comps }, token).ConfigureAwait(false);
         return updated;
+    }
+
+    private async Task<ComponentUpdateRecord> BuildPluginsSummaryRecordAsync(
+        Installation installation,
+        ComponentUpdateRecord existing,
+        IReadOnlyList<FrameworkStatus> frameworks,
+        CancellationToken token)
+    {
+        var now = timeProvider.GetUtcNow();
+        var (_, basePhysical) = Cs2AndSteamCmdUpdateService.ResolveBaseIdentity(installation);
+
+        IReadOnlyList<InstalledPluginInfo> plugins = [];
+        if (pluginManager is not null)
+        {
+            var scanned = await pluginManager.ScanPluginsAsync(installation, frameworks, null, null, token).ConfigureAwait(false);
+            plugins = pluginAutoUpdate is not null ? pluginAutoUpdate.AnnotatePlugins(scanned) : scanned;
+        }
+        else if (pluginAutoUpdate is not null)
+        {
+            plugins = await pluginAutoUpdate.GetAnnotatedPluginsAsync(token).ConfigureAwait(false);
+        }
+
+        var interval = TimeSpan.FromMinutes(ComponentUpdateStore.NormalizeInterval(ManagedComponentKind.Plugins, existing.CheckIntervalMinutes));
+
+        if (plugins.Count == 0)
+        {
+            var emptyCheckedAt = existing.LastCheckUtc ?? now;
+            return existing with
+            {
+                BasePhysicalPath = basePhysical,
+                InstalledVersion = "0 instalado(s)",
+                LatestAvailableVersion = "0 instalado(s)",
+                CompatibilityState = ComponentCompatibilityState.Compatible,
+                CompatibilityDetail = "Nenhum plugin instalado.",
+                State = ComponentUpdateState.UpToDate,
+                UpdatePending = false,
+                LastCheckUtc = emptyCheckedAt,
+                NextCheckUtc = emptyCheckedAt + interval,
+                LastResultSummary = "Nenhum plugin instalado.",
+                FailureCount = 0,
+                BackoffUntilUtc = null
+            };
+        }
+
+        // Ignore ServerLoadState completely: offline server or lack of RCON never alters component update status.
+        int missingDeps = plugins.Count(p => p.HasMissingDependency);
+        int failedChecks = plugins.Count(p => p.CheckOutcome == ExtensionCheckOutcome.Failed || p.IsQuarantined || p.IsIncompatible);
+        int pendingUpdates = plugins.Count(p => p.HasUpdateAvailable);
+        int unverifiedGitHub = plugins.Count(p => !string.IsNullOrWhiteSpace(p.GitHubRepository) && p.CheckOutcome == ExtensionCheckOutcome.NotChecked);
+        DateTimeOffset? latestPluginCheck = plugins.Where(p => p.LastCheckedUtc.HasValue).Max(p => p.LastCheckedUtc);
+
+        ComponentUpdateState state;
+        ComponentCompatibilityState compat;
+        string compatDetail;
+        string summary;
+        bool updatePending;
+
+        if (missingDeps > 0)
+        {
+            state = ComponentUpdateState.Incompatible;
+            compat = ComponentCompatibilityState.DependencyMissing;
+            compatDetail = $"{missingDeps} plugin(s) com dependência em falta.";
+            summary = compatDetail;
+            updatePending = pendingUpdates > 0;
+        }
+        else if (failedChecks > 0)
+        {
+            state = ComponentUpdateState.Failed;
+            compat = ComponentCompatibilityState.Warning;
+            compatDetail = $"{failedChecks} plugin(s) com falha de verificação, incompatibilidade ou quarentena.";
+            summary = compatDetail;
+            updatePending = pendingUpdates > 0;
+        }
+        else if (pendingUpdates > 0)
+        {
+            state = ComponentUpdateState.UpdateAvailable;
+            compat = ComponentCompatibilityState.Compatible;
+            compatDetail = "Dependências de plugins satisfeitas.";
+            summary = $"{plugins.Count} plugin(s); {pendingUpdates} atualização(ões) disponível(eis).";
+            updatePending = true;
+        }
+        else if (unverifiedGitHub > 0)
+        {
+            state = ComponentUpdateState.Unknown;
+            compat = ComponentCompatibilityState.Unknown;
+            compatDetail = $"{unverifiedGitHub} plugin(s) ainda não verificado(s).";
+            summary = compatDetail;
+            updatePending = false;
+        }
+        else
+        {
+            state = ComponentUpdateState.UpToDate;
+            compat = ComponentCompatibilityState.Compatible;
+            compatDetail = "Dependências de plugins satisfeitas.";
+            summary = $"{plugins.Count} plugin(s) verificado(s) e atualizado(s).";
+            updatePending = false;
+        }
+
+        DateTimeOffset? lastCheck = state == ComponentUpdateState.Unknown && latestPluginCheck is null
+            ? null
+            : latestPluginCheck ?? existing.LastCheckUtc ?? now;
+
+        return existing with
+        {
+            BasePhysicalPath = basePhysical,
+            InstalledVersion = $"{plugins.Count} instalado(s)",
+            LatestAvailableVersion = pendingUpdates > 0 ? $"+{pendingUpdates} pendente(s)" : $"{plugins.Count} instalado(s)",
+            CompatibilityState = compat,
+            CompatibilityDetail = compatDetail,
+            State = state,
+            UpdatePending = updatePending,
+            LastCheckUtc = lastCheck,
+            NextCheckUtc = lastCheck.HasValue ? lastCheck.Value + interval : existing.NextCheckUtc,
+            FailureCount = state == ComponentUpdateState.Failed ? Math.Max(1, existing.FailureCount) : 0,
+            BackoffUntilUtc = state == ComponentUpdateState.Failed ? existing.BackoffUntilUtc : null,
+            LastResultSummary = summary
+        };
     }
 
     private async Task EnqueueSingleComponentRequestAsync(
@@ -799,6 +1167,7 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         lifetimeCts.Dispose();
         tickGate.Dispose();
         opGate.Dispose();
+        syncGate.Dispose();
         return ValueTask.CompletedTask;
     }
 }

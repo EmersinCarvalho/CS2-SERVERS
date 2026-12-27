@@ -213,10 +213,11 @@ public sealed class Stage164CWorkshopUpdateTests : IDisposable
         Assert.Equal("99990001", rotAfter.WorkshopCollectionId);
         Assert.Contains("workshop:3070244462", rotAfter.Maps);
 
-        // 4. Steam API error transitions cleanly to Unknown with backoff
+        // 4. Steam API error transitions cleanly to Failed with UpdatePending cleared and backoff
         failApi = true;
         var failed = await svc.CheckWorkshopAsync(inst);
-        Assert.Equal(ComponentUpdateState.Unknown, failed.State);
+        Assert.Equal(ComponentUpdateState.Failed, failed.State);
+        Assert.False(failed.UpdatePending);
         Assert.NotNull(failed.BackoffUntilUtc);
     }
 

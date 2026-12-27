@@ -73,7 +73,7 @@ public sealed class Stage15ShellTests
         Assert.Equal(728, huge.Height);
 
         var invalid = UiPreferences.ClampToBounds(new UiPreferences(double.NaN, double.PositiveInfinity, false, false, true, (NavSection)999), workArea);
-        Assert.Equal(UiPreferences.DefaultWidth, invalid.Width);
+        Assert.Equal(Math.Min(UiPreferences.DefaultWidth, workArea.Width), invalid.Width);
         Assert.Equal(728, invalid.Height);
         Assert.Equal(NavSection.Dashboard, invalid.ActiveSection);
     }

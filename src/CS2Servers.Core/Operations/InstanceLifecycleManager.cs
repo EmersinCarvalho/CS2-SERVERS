@@ -497,14 +497,6 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 runtime.IntermissionAdvanceScheduled = false;
             }
 
-            await WriteRunRecordAsync(
-                GetRunRecordPath(installation.Root, id),
-                new PersistedRunRecord(id, runId, process.ProcessId, process.StartTimeUtc, Path.GetFullPath(installation.Executable), profile.Instance.Port, startedUtc),
-                CancellationToken.None);
-
-            process.OutputLineReceived += (line, isError) => OnProcessOutput(runtime, generation, line, isError);
-            process.Exited += code => OnProcessExited(runtime, generation, installation.Root, code);
-
             var createdSnapshot = new InstanceRuntimeSnapshot(
                 id,
                 InstanceLifecycleState.ProcessCreated,
@@ -520,6 +512,21 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 false,
                 null);
             Publish(runtime, createdSnapshot);
+
+            process.OutputLineReceived += (line, isError) => OnProcessOutput(runtime, generation, line, isError);
+            process.Exited += code => OnProcessExited(runtime, generation, installation.Root, code);
+
+            string runRecordPath = GetRunRecordPath(installation.Root, id);
+            if (!process.HasExited)
+            {
+                await WriteRunRecordAsync(
+                    runRecordPath,
+                    new PersistedRunRecord(id, runId, process.ProcessId, process.StartTimeUtc, Path.GetFullPath(installation.Executable), profile.Instance.Port, startedUtc),
+                    CancellationToken.None);
+
+                if (process.HasExited || ReadGeneration(runtime) != generation)
+                    TryDeleteFile(runRecordPath);
+            }
 
             if (process.HasExited)
                 OnProcessExited(runtime, generation, installation.Root, process.ExitCode);

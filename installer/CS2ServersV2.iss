@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.4"
+  #define MyAppVersion "2.2.8"
 #endif
 #ifndef AppNumericVersion
-  #define AppNumericVersion "2.2.4.0"
+  #define AppNumericVersion "2.2.8.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\CS2Servers-v2.2.4-win-x64"
+  #define SourceDir "..\artifacts\CS2Servers-v2.2.8-win-x64"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\artifacts\releases\v2.2.4"
+  #define OutputDir "..\artifacts\releases\v2.2.8"
 #endif
 
 [Setup]
@@ -192,12 +192,111 @@ begin
     (ExtractFileExt(L) = '.tmp');
 end;
 
+function IsLegacyMultiFileV2Directory(const CleanDir: string): Boolean;
+var
+  Base: string;
+begin
+  Base := AddBackslash(CleanDir);
+  Result :=
+    FileExists(Base + 'CS2Servers.Core.dll') or
+    FileExists(Base + 'CS2Servers.Desktop.deps.json') or
+    FileExists(Base + 'CS2Servers.Desktop.runtimeconfig.json');
+end;
+
+function IsRecognizedLegacyMultiFileV2Entry(const EntryName: string; const IsDir: Boolean): Boolean;
+var
+  L: string;
+begin
+  L := Lowercase(EntryName);
+  if IsDir then
+  begin
+    Result :=
+      (L = 'cs') or
+      (L = 'de') or
+      (L = 'es') or
+      (L = 'fr') or
+      (L = 'it') or
+      (L = 'ja') or
+      (L = 'ko') or
+      (L = 'pl') or
+      (L = 'pt-br') or
+      (L = 'ru') or
+      (L = 'tr') or
+      (L = 'zh-hans') or
+      (L = 'zh-hant') or
+      (L = 'runtimes');
+  end
+  else
+  begin
+    Result :=
+      (L = 'createdump.exe') or
+      (L = 'cs2servers.desktop.deps.json') or
+      (L = 'cs2servers.desktop.runtimeconfig.json') or
+      (L = 'cs2servers.worker.deps.json') or
+      (L = 'cs2servers.worker.runtimeconfig.json') or
+      (L = 'cs2servers.updater.deps.json') or
+      (L = 'cs2servers.updater.runtimeconfig.json') or
+      (L = 'cs2servers.core.deps.json') or
+      (L = 'cs2servers.contracts.deps.json') or
+      (ExtractFileExt(L) = '.dll');
+  end;
+end;
+
+procedure CleanupLegacyMultiFileEntries(const AppDir: string);
+var
+  CleanDir, FullPath: string;
+  FindRec: TFindRec;
+  Paths: TArrayOfString;
+  IsDirs: array of Boolean;
+  Count, I: Integer;
+  IsDir: Boolean;
+begin
+  CleanDir := RemoveBackslashUnlessRoot(Trim(AppDir));
+  if not IsLegacyMultiFileV2Directory(CleanDir) then Exit;
+
+  Count := 0;
+  SetArrayLength(Paths, 0);
+  SetLength(IsDirs, 0);
+
+  if FindFirst(AddBackslash(CleanDir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          IsDir := (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0;
+          if (not IsRecognizedV2EntryName(FindRec.Name)) and
+             IsRecognizedLegacyMultiFileV2Entry(FindRec.Name, IsDir) then
+          begin
+            Count := Count + 1;
+            SetArrayLength(Paths, Count);
+            SetLength(IsDirs, Count);
+            Paths[Count - 1] := AddBackslash(CleanDir) + FindRec.Name;
+            IsDirs[Count - 1] := IsDir;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  for I := 0 to Count - 1 do
+  begin
+    FullPath := Paths[I];
+    if IsDirs[I] then
+      DelTree(FullPath, True, True, True)
+    else
+      DeleteFile(FullPath);
+  end;
+end;
+
 procedure ClassifyTargetDirectory(const DirPath: string; var DetectedMode, DetectedVersion, UnknownList: string);
 var
   CleanDir, VDesk, VWork, VUpd: string;
   FindRec: TFindRec;
   EntryCount, UnknownCount, ExeCount: Integer;
-  HasDesktop, HasWorker, HasUpdater, HasManifest, AllSameVer: Boolean;
+  HasDesktop, HasWorker, HasUpdater, HasManifest, AllSameVer, IsLegacyMultiFile, IsDir: Boolean;
 begin
   DetectedMode := 'empty';
   DetectedVersion := '';
@@ -216,6 +315,7 @@ begin
     Exit;
   end;
 
+  IsLegacyMultiFile := IsLegacyMultiFileV2Directory(CleanDir);
   EntryCount := 0;
   UnknownCount := 0;
   if FindFirst(AddBackslash(CleanDir) + '*', FindRec) then
@@ -225,7 +325,9 @@ begin
         if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
         begin
           EntryCount := EntryCount + 1;
-          if not IsRecognizedV2EntryName(FindRec.Name) then
+          IsDir := (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0;
+          if not (IsRecognizedV2EntryName(FindRec.Name) or
+                  (IsLegacyMultiFile and IsRecognizedLegacyMultiFileV2Entry(FindRec.Name, IsDir))) then
           begin
             UnknownCount := UnknownCount + 1;
             if UnknownCount <= 10 then
@@ -281,6 +383,12 @@ begin
   if HasDesktop then DetectedVersion := VDesk
   else if HasWorker then DetectedVersion := VWork
   else DetectedVersion := VUpd;
+
+  if IsLegacyMultiFile and HasDesktop then
+  begin
+    DetectedMode := 'upgrade';
+    Exit;
+  end;
 
   if ExeCount < 3 then
   begin
@@ -555,6 +663,7 @@ begin
     end
     else
     begin
+      CleanupLegacyMultiFileEntries(AppDir);
       ReconcileAutostartRegistry(AppDir, False);
     end;
   end;

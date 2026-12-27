@@ -6,20 +6,87 @@ using CS2Servers.Core.Autonomous;
 
 namespace CS2Servers.Desktop.Views;
 
+public enum AutonomousViewDisplayMode
+{
+    All,
+    StartupOnly,
+    TechnicalDiagnosticsOnly
+}
+
 public partial class AutonomousModeView : UserControl
 {
     private bool applyingState;
     private AutonomousSettingsDto currentSettings = AutonomousSettingsStore.CreateDefaults();
+    private AutonomousSettingsDto savedSettings = AutonomousSettingsStore.CreateDefaults();
+    private AutonomousViewDisplayMode displayMode = AutonomousViewDisplayMode.All;
+    private bool hasUnsavedChanges;
 
     public AutonomousModeView()
     {
         InitializeComponent();
         SizeChanged += (_, _) => UpdateResponsiveColumns();
+        ApplyDisplayMode();
         ApplyState(null, currentSettings, null, isWorkerModeEnabled: false);
+    }
+
+    public AutonomousViewDisplayMode DisplayMode
+    {
+        get => displayMode;
+        set
+        {
+            if (displayMode == value) return;
+            displayMode = value;
+            ApplyDisplayMode();
+            UpdateResponsiveColumns();
+        }
+    }
+
+    public bool UseDeferredSave { get; set; }
+    public bool HasUnsavedChanges => hasUnsavedChanges;
+    public event Action? DirtyStateChanged;
+    public event Action? TechnicalDetailsRequested;
+
+    private void ApplyDisplayMode()
+    {
+        bool showStartup = displayMode is AutonomousViewDisplayMode.All or AutonomousViewDisplayMode.StartupOnly;
+        bool showTech = displayMode is AutonomousViewDisplayMode.All or AutonomousViewDisplayMode.TechnicalDiagnosticsOnly;
+
+        TelemetryWrapPanel.Visibility = showTech ? Visibility.Visible : Visibility.Collapsed;
+        ServicesHealthCard.Visibility = showTech ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosticsBtn.Visibility = showTech ? Visibility.Visible : Visibility.Collapsed;
+
+        StartWorkerBtn.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
+        RestartWorkerBtn.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
+        StopWorkerBtn.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
+        StopAllBtn.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
+        OpenLogsBtn.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
+        TechnicalDetailsBtn.Visibility = displayMode == AutonomousViewDisplayMode.StartupOnly ? Visibility.Visible : Visibility.Collapsed;
+        PrefsCard.Visibility = showStartup ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateResponsiveColumns()
     {
+        if (displayMode == AutonomousViewDisplayMode.StartupOnly)
+        {
+            Grid.SetColumn(PrefsCard, 0);
+            Grid.SetRow(PrefsCard, 0);
+            GapCol.Width = new GridLength(0);
+            HealthCol.Width = new GridLength(0);
+            return;
+        }
+
+        if (displayMode == AutonomousViewDisplayMode.TechnicalDiagnosticsOnly)
+        {
+            Grid.SetColumn(ServicesHealthCard, 0);
+            Grid.SetRow(ServicesHealthCard, 0);
+            ServicesHealthCard.Margin = new Thickness(0);
+            PrefsCol.Width = new GridLength(1, GridUnitType.Star);
+            GapCol.Width = new GridLength(0);
+            HealthCol.Width = new GridLength(0);
+            return;
+        }
+
+        PrefsCol.Width = new GridLength(1, GridUnitType.Star);
         bool stacked = ActualWidth > 0 && ActualWidth < 680;
         if (stacked)
         {
@@ -54,19 +121,11 @@ public partial class AutonomousModeView : UserControl
         double? ipcLatencyMs,
         bool isWorkerModeEnabled)
     {
-        currentSettings = settings;
-        applyingState = true;
-        try
+        savedSettings = settings;
+        if (!UseDeferredSave || !hasUnsavedChanges)
         {
-            StartWithWindowsCheck.IsChecked = settings.StartWithWindows;
-            ContinueAfterUiCloseCheck.IsChecked = settings.ContinueAfterUiClose;
-            RecoverWorkerCheck.IsChecked = settings.RecoverWorkerAfterFailure;
-            RestoreServersCheck.IsChecked = settings.RestorePreviouslyActiveServers;
-            AutoReconnectCheck.IsChecked = settings.AutoReconnectUi;
-        }
-        finally
-        {
-            applyingState = false;
+            currentSettings = settings;
+            ApplyCheckboxes(settings);
         }
 
         if (!isWorkerModeEnabled)
@@ -158,9 +217,85 @@ public partial class AutonomousModeView : UserControl
             WorkerBadgeBorder.Background = bg;
     }
 
+    private void ApplyCheckboxes(AutonomousSettingsDto settings)
+    {
+        applyingState = true;
+        try
+        {
+            StartWithWindowsCheck.IsChecked = settings.StartWithWindows;
+            ContinueAfterUiCloseCheck.IsChecked = settings.ContinueAfterUiClose;
+            RecoverWorkerCheck.IsChecked = settings.RecoverWorkerAfterFailure;
+            RestoreServersCheck.IsChecked = settings.RestorePreviouslyActiveServers;
+            AutoReconnectCheck.IsChecked = settings.AutoReconnectUi;
+        }
+        finally
+        {
+            applyingState = false;
+        }
+    }
+
+    private AutonomousSettingsDto ReadDraftSettings() => currentSettings with
+    {
+        StartWithWindows = StartWithWindowsCheck.IsChecked == true,
+        ContinueAfterUiClose = ContinueAfterUiCloseCheck.IsChecked == true,
+        RecoverWorkerAfterFailure = RecoverWorkerCheck.IsChecked == true,
+        RestorePreviouslyActiveServers = RestoreServersCheck.IsChecked == true,
+        AutoReconnectUi = AutoReconnectCheck.IsChecked == true,
+        UpdatedAtUtc = DateTimeOffset.UtcNow
+    };
+
+    private void RecomputeDirtyState()
+    {
+        bool dirty = StartWithWindowsCheck.IsChecked == true != savedSettings.StartWithWindows
+            || ContinueAfterUiCloseCheck.IsChecked == true != savedSettings.ContinueAfterUiClose
+            || RecoverWorkerCheck.IsChecked == true != savedSettings.RecoverWorkerAfterFailure
+            || RestoreServersCheck.IsChecked == true != savedSettings.RestorePreviouslyActiveServers
+            || AutoReconnectCheck.IsChecked == true != savedSettings.AutoReconnectUi;
+        if (hasUnsavedChanges != dirty)
+        {
+            hasUnsavedChanges = dirty;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    public void DiscardChanges()
+    {
+        currentSettings = savedSettings;
+        ApplyCheckboxes(savedSettings);
+        if (hasUnsavedChanges)
+        {
+            hasUnsavedChanges = false;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    public async Task SavePendingChangesAsync()
+    {
+        if (!hasUnsavedChanges) return;
+        bool autostartChanged = (StartWithWindowsCheck.IsChecked == true) != savedSettings.StartWithWindows;
+        bool enableAutostart = StartWithWindowsCheck.IsChecked == true;
+        var updated = ReadDraftSettings();
+
+        if (autostartChanged && AutostartToggleRequested is not null)
+            await AutostartToggleRequested(enableAutostart);
+        if (SettingsSaveRequested is not null)
+            await SettingsSaveRequested(updated);
+
+        savedSettings = updated;
+        currentSettings = updated;
+        hasUnsavedChanges = false;
+        DirtyStateChanged?.Invoke();
+    }
+
     private async void OnAutostartCheckChanged(object sender, RoutedEventArgs e)
     {
         if (applyingState) return;
+        if (UseDeferredSave)
+        {
+            currentSettings = ReadDraftSettings();
+            RecomputeDirtyState();
+            return;
+        }
         bool enable = StartWithWindowsCheck.IsChecked == true;
         if (AutostartToggleRequested is not null)
             await AutostartToggleRequested(enable);
@@ -169,19 +304,19 @@ public partial class AutonomousModeView : UserControl
     private async void OnSettingCheckChanged(object sender, RoutedEventArgs e)
     {
         if (applyingState) return;
-        var updated = currentSettings with
-        {
-            StartWithWindows = StartWithWindowsCheck.IsChecked == true,
-            ContinueAfterUiClose = ContinueAfterUiCloseCheck.IsChecked == true,
-            RecoverWorkerAfterFailure = RecoverWorkerCheck.IsChecked == true,
-            RestorePreviouslyActiveServers = RestoreServersCheck.IsChecked == true,
-            AutoReconnectUi = AutoReconnectCheck.IsChecked == true,
-            UpdatedAtUtc = DateTimeOffset.UtcNow
-        };
+        var updated = ReadDraftSettings();
         currentSettings = updated;
+        if (UseDeferredSave)
+        {
+            RecomputeDirtyState();
+            return;
+        }
+        savedSettings = updated;
         if (SettingsSaveRequested is not null)
             await SettingsSaveRequested(updated);
     }
+
+    private void OnTechnicalDetailsClick(object sender, RoutedEventArgs e) => TechnicalDetailsRequested?.Invoke();
 
     private async void OnStartWorkerClick(object sender, RoutedEventArgs e)
     {

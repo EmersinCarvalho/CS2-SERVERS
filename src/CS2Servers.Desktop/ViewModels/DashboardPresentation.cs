@@ -1,4 +1,4 @@
-﻿using CS2Servers.Contracts;
+using CS2Servers.Contracts;
 using CS2Servers.Core.Updates;
 
 namespace CS2Servers.Desktop.ViewModels;
@@ -16,7 +16,73 @@ public sealed partial class PanelViewModel
     private IReadOnlyList<ShellUpdateRow> shellUpdateRows = [];
     private double? shellCpuPercent;
     private bool hasLocalMetrics;
+    private string managerMetricsScopeText = "Gestor · A aguardar";
     private int? dashboardAlertCount;
+
+    public string ManagerMetricsScopeText
+    {
+        get => managerMetricsScopeText;
+        internal set => Set(ref managerMetricsScopeText, value);
+    }
+
+    public string ManagerCpuLabel => IsWorkerModeEnabled ? "CPU (Worker)" : "CPU (Gestor)";
+    public string ManagerRamLabel => IsWorkerModeEnabled ? "RAM (Worker)" : "RAM (Gestor)";
+    public string ManagerLatencyLabel => IsWorkerModeEnabled ? "Latência IPC" : "Latência UI";
+
+    public bool HasActiveServersMetrics =>
+        (IsWorkerConnected || !IsWorkerModeEnabled) &&
+        (OnlineServersCount + StartingServersCount) > 0;
+
+    public string ActiveServersMetricsSummaryText
+    {
+        get
+        {
+            var active = all
+                .Where(s => s.LifecycleState is Core.Operations.InstanceLifecycleState.ProcessCreated or Core.Operations.InstanceLifecycleState.Ready)
+                .ToArray();
+            if (active.Length == 0)
+                return "—";
+
+            int cpuConfirmed = 0;
+            double cpuSum = 0;
+            int ramConfirmed = 0;
+            double ramSum = 0;
+            foreach (var s in active)
+            {
+                if (s.ConfirmedCpuPercent is double c)
+                {
+                    cpuConfirmed++;
+                    cpuSum += c;
+                }
+                if (s.ConfirmedMemoryMb is double m)
+                {
+                    ramConfirmed++;
+                    ramSum += m;
+                }
+            }
+
+            string cpuPart = cpuConfirmed == 0
+                ? "CPU —"
+                : cpuConfirmed == active.Length ? $"CPU {cpuSum:F1}%" : $"CPU {cpuSum:F1}%+";
+            string ramPart = ramConfirmed == 0
+                ? "RAM —"
+                : ramConfirmed == active.Length ? $"RAM {ramSum:F0} MiB" : $"RAM {ramSum:F0} MiB+";
+            return $"{cpuPart} · {ramPart}";
+        }
+    }
+
+    private void NotifyManagerScopeLabels()
+    {
+        Notify(nameof(ManagerCpuLabel));
+        Notify(nameof(ManagerRamLabel));
+        Notify(nameof(ManagerLatencyLabel));
+    }
+
+    private void NotifyActiveServersMetrics()
+    {
+        Notify(nameof(HasActiveServersMetrics));
+        Notify(nameof(ActiveServersMetricsSummaryText));
+    }
 
     public double? ShellCpuPercent
     {
@@ -125,7 +191,8 @@ public sealed partial class PanelViewModel
         latestDashboardUpdateSummary?.PendingUpdatesCount ?? 0) + (IsManagerUpdatePending(LatestSelfUpdateStatus) ? 1 : 0);
 
     public bool ShellHasPendingUpdates => ShellPendingUpdates > 0;
-    public string ShellUpdatesValue => ShellHasPendingUpdates ? ShellPendingUpdates.ToString()
+    public string ShellUpdatesValue => IsCheckingUpdates ? "Em curso"
+        : ShellHasPendingUpdates ? ShellPendingUpdates.ToString()
         : ShellAllUpdated ? "Atualizado"
         : ShellUpdateRows.Any(row => row.Status == ShellStatus.Failure) ? "Atenção"
         : IsMaintenanceActive ? "Manutenção"
@@ -167,8 +234,10 @@ public sealed partial class PanelViewModel
         var rows = new[]
         {
             UpdateRow("Base CS2", "Game", summary?.BaseCs2State, summary?.BaseCs2Text, "RightUpdCs2"),
-            UpdateRow("Frameworks", "Layers", summary?.VerifiedFrameworksState ?? summary?.FrameworksState, summary?.FrameworksText, "RightUpdFrameworks"),
-            UpdateRow("Plugins", "Plugin", summary?.PluginsState, summary?.PluginsText, "RightUpdPlugins"),
+            UpdateRow("Frameworks", "Layers", IsCheckingUpdates ? ComponentUpdateState.Checking : (summary?.VerifiedFrameworksState ?? summary?.FrameworksState),
+                IsCheckingUpdates ? "A verificar…" : summary?.FrameworksText, "RightUpdFrameworks"),
+            UpdateRow("Plugins", "Plugin", IsCheckingUpdates ? ComponentUpdateState.Checking : summary?.PluginsState,
+                IsCheckingUpdates ? "A verificar…" : summary?.PluginsText, "RightUpdPlugins"),
             workshop,
             ManagerUpdateRow(LatestSelfUpdateStatus)
         };
@@ -198,9 +267,19 @@ public sealed partial class PanelViewModel
         return new(label, icon, status, stateLabel, detail ?? stateLabel, automationId);
     }
 
+    private static bool IsSameVersion(string? left, string? right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+            return false;
+        string a = left.Trim().TrimStart('v', 'V');
+        string b = right.Trim().TrimStart('v', 'V');
+        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsManagerUpdatePending(SelfUpdateStatusDto? status) =>
         status is { AvailableVersion.Length: > 0, OperationState: SelfUpdateOperationState.Available or
-            SelfUpdateOperationState.Prepared or SelfUpdateOperationState.WaitingForMaintenance };
+            SelfUpdateOperationState.Prepared or SelfUpdateOperationState.WaitingForMaintenance } &&
+        !IsSameVersion(status.AvailableVersion, status.InstalledVersion);
 
     private ShellUpdateRow ManagerUpdateRow(SelfUpdateStatusDto? status)
     {
@@ -212,11 +291,15 @@ public sealed partial class PanelViewModel
                 (ShellStatus.Failure, ManagerUpdateSummaryText),
             { SignatureStatus: SignatureStatus.ChannelNotConfigured } => (ShellStatus.Unavailable, "Canal não configurado"),
             { LastError.Length: > 0 } => (ShellStatus.Failure, "Falha na verificação"),
-            { OperationState: SelfUpdateOperationState.Available or SelfUpdateOperationState.Prepared or SelfUpdateOperationState.RolledBack } =>
+            { OperationState: SelfUpdateOperationState.Available or SelfUpdateOperationState.Prepared or SelfUpdateOperationState.RolledBack }
+                when !IsSameVersion(status.AvailableVersion, status.InstalledVersion) =>
                 (ShellStatus.Attention, ManagerUpdateSummaryText),
+            { OperationState: SelfUpdateOperationState.Available or SelfUpdateOperationState.Prepared }
+                when IsSameVersion(status.AvailableVersion, status.InstalledVersion) =>
+                (ShellStatus.Healthy, "Atualizado"),
             { OperationState: SelfUpdateOperationState.Completed } => (ShellStatus.Healthy, "Atualizado"),
             { OperationState: SelfUpdateOperationState.Idle, LastCheckUtc: not null, SignatureStatus: SignatureStatus.Valid }
-                when string.IsNullOrEmpty(status.AvailableVersion) || status.AvailableVersion == status.InstalledVersion => (ShellStatus.Healthy, "Atualizado"),
+                when string.IsNullOrEmpty(status.AvailableVersion) || IsSameVersion(status.AvailableVersion, status.InstalledVersion) => (ShellStatus.Healthy, "Atualizado"),
             { OperationState: SelfUpdateOperationState.Idle } => (ShellStatus.Unknown, "Não confirmado"),
             _ => (ShellStatus.Busy, ManagerUpdateSummaryText)
         };

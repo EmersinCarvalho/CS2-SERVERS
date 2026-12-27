@@ -88,11 +88,24 @@ public partial class ServerCardControl : UserControl
     {
         if (sender is Button btn && btn.ContextMenu is not null)
         {
-            btn.ContextMenu.DataContext = DataContext;
-            btn.ContextMenu.PlacementTarget = btn;
-            btn.ContextMenu.Placement = PlacementMode.Bottom;
+            ConfigureCardContextMenu(btn);
             btn.ContextMenu.IsOpen = true;
         }
+    }
+
+    private void OnMoreMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is Button btn && btn.ContextMenu is not null)
+            ConfigureCardContextMenu(btn);
+    }
+
+    private void ConfigureCardContextMenu(Button btn)
+    {
+        btn.ContextMenu!.DataContext = DataContext;
+        btn.ContextMenu.PlacementTarget = btn;
+        btn.ContextMenu.Placement = PlacementMode.Bottom;
+        btn.ContextMenu.HorizontalOffset = -6;
+        btn.ContextMenu.VerticalOffset = 0;
     }
 
     private void RaiseForDataContext(RoutedEvent evt)

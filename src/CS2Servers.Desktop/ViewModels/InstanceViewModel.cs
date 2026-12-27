@@ -116,6 +116,9 @@ public sealed class InstanceViewModel : ObservableObject
     private int? cardConfirmedSlots;
     private double? confirmedCpu;
     private double? confirmedMemoryMb;
+
+    internal double? ConfirmedCpuPercent => confirmedCpu;
+    internal double? ConfirmedMemoryMb => confirmedMemoryMb;
     private double? confirmedWorkingSetMb;
     private bool hasPlayerQueryResult;
 

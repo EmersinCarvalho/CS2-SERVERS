@@ -78,7 +78,7 @@ public sealed class FrameworkAutoUpdateService
         IReadOnlyDictionary<FrameworkKind, FrameworkReleaseInfo>? releases = null;
         try
         {
-            releases = await frameworkManager.FetchLatestReleasesAsync(installation, includePrereleases: false, token).ConfigureAwait(false);
+            releases = await frameworkManager.CheckAndPersistReleasesAsync(installation, includePrereleases: false, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -94,9 +94,17 @@ public sealed class FrameworkAutoUpdateService
             return results;
         }
 
+        var storedChecks = await frameworkManager.GetVerificationRecordsAsync(installation.Root, token).ConfigureAwait(false);
         var list = new List<ComponentUpdateRecord>(3);
         foreach (var kind in new[] { FrameworkKind.MetamodSource, FrameworkKind.CounterStrikeSharp, FrameworkKind.Cs2Fixes })
         {
+            if (!releases.ContainsKey(kind) &&
+                storedChecks.TryGetValue(kind, out var rec) &&
+                rec.Outcome == ExtensionCheckOutcome.Failed)
+            {
+                list.Add(await PersistCheckErrorAsync(installation, kind, rec.ErrorMessage ?? "Falha ao verificar atualizações.", token).ConfigureAwait(false));
+                continue;
+            }
             list.Add(await CheckFrameworkAsync(installation, kind, releases, token).ConfigureAwait(false));
         }
         return list;
@@ -606,7 +614,7 @@ public sealed class FrameworkAutoUpdateService
         var (baseKey, basePhysical) = Cs2AndSteamCmdUpdateService.ResolveBaseIdentity(installation);
         var doc = await store.LoadAsync(profileDirectory, token).ConfigureAwait(false);
         var existing = FindOrCreate(doc, kind.ToComponentKind(), baseKey, basePhysical, now);
-        return await PersistOperationFailureAsync(doc, existing, errorMessage, ComponentUpdateState.Unknown, now, token).ConfigureAwait(false);
+        return await PersistOperationFailureAsync(doc, existing, errorMessage, ComponentUpdateState.Failed, now, token, action: "Verificação").ConfigureAwait(false);
     }
 
     private async Task<ComponentUpdateRecord> PersistOperationFailureAsync(
@@ -615,13 +623,15 @@ public sealed class FrameworkAutoUpdateService
         string errorMessage,
         ComponentUpdateState failureState,
         DateTimeOffset now,
-        CancellationToken token)
+        CancellationToken token,
+        string action = "Atualização")
     {
         int failures = existing.FailureCount + 1;
         var backoff = Cs2AndSteamCmdUpdateService.ComputeBackoff(failures);
         var updated = existing with
         {
             State = failureState,
+            UpdatePending = false,
             LastCheckUtc = now,
             BackoffUntilUtc = now + backoff,
             NextCheckUtc = now + backoff,
@@ -635,7 +645,7 @@ public sealed class FrameworkAutoUpdateService
                 Guid.NewGuid().ToString("N")[..12],
                 existing.ComponentKind,
                 existing.BaseCanonicalKey,
-                failureState == ComponentUpdateState.Unknown ? "Verificação" : "Atualização",
+                action,
                 failureState,
                 existing.InstalledVersion,
                 existing.LatestAvailableVersion,
@@ -759,7 +769,7 @@ public sealed class FrameworkAutoUpdateService
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException)
             {
-                return await owner.PersistOperationFailureAsync(doc, existing, ex.Message, ComponentUpdateState.Unknown, now, token).ConfigureAwait(false);
+                return await owner.PersistOperationFailureAsync(doc, existing, ex.Message, ComponentUpdateState.Failed, now, token, action: "Verificação").ConfigureAwait(false);
             }
 
             var statuses = await owner.frameworkManager.InspectAsync(installation, releases, token).ConfigureAwait(false);

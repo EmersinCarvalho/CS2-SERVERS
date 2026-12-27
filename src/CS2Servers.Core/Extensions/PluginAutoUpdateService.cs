@@ -389,7 +389,11 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
 
         return plugins.Select(p =>
         {
-            var activeQ = queue.LastOrDefault(q => q.PluginId.Equals(p.Id, StringComparison.OrdinalIgnoreCase) && !q.State.IsTerminal());
+            var activeQ = queue.LastOrDefault(q =>
+                q.PluginId.Equals(p.Id, StringComparison.OrdinalIgnoreCase) &&
+                !q.State.IsTerminal() &&
+                (q.State is PluginUpdateQueueState.Downloading or PluginUpdateQueueState.Validating or PluginUpdateQueueState.CreatingBackup or PluginUpdateQueueState.Updating or PluginUpdateQueueState.ValidatingLoad or PluginUpdateQueueState.Restoring ||
+                 (PluginSourceResolver.TryCompareVersionsSafely(q.TargetVersion, p.DisplayVersion, out int qCmp) && qCmp > 0)));
             var quar = quarantine.LastOrDefault(q =>
                 q.PluginId.Equals(p.Id, StringComparison.OrdinalIgnoreCase) &&
                 !q.ManuallyReauthorized &&

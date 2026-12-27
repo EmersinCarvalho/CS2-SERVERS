@@ -42,38 +42,164 @@ public partial class MainWindow
             {
                 string invalidMsg = string.IsNullOrWhiteSpace(error) ? "Caminho inválido" : error;
                 panel.Cs2BaseSummaryText = invalidMsg;
+                panel.Cs2BaseStatusBadgeText = invalidMsg;
+                panel.Cs2BaseBuildBadgeText = "";
+                panel.IsCs2BaseVerifiedState = false;
                 panel.UpdateCs2StatusText = invalidMsg;
                 return;
             }
             var inspection = await Task.Run(() => install.InspectAsync());
             if (inspection.IsBaseVerified)
             {
-                string verLabel = string.IsNullOrWhiteSpace(inspection.BuildId)
-                    ? "Base verificada"
+                string buildBadge = string.IsNullOrWhiteSpace(inspection.BuildId)
+                    ? ""
                     : $"Build {inspection.BuildId}";
+                string verLabel = string.IsNullOrWhiteSpace(buildBadge) ? "Base verificada" : buildBadge;
                 panel.Cs2BaseSummaryText = $"Base verificada · {verLabel}";
+                panel.Cs2BaseStatusBadgeText = "Base verificada";
+                panel.Cs2BaseBuildBadgeText = buildBadge;
+                panel.IsCs2BaseVerifiedState = true;
                 panel.UpdateCs2StatusText = verLabel;
             }
             else
             {
+                var safety = CS2Servers.Core.Operations.BasePathSafetyValidator.Assess(root);
                 string pending = string.IsNullOrWhiteSpace(inspection.OperationStatus)
                     ? (inspection.SteamCmdPresent ? "SteamCMD pronto · CS2 pendente" : "Base CS2 não instalada")
                     : inspection.OperationStatus;
                 panel.Cs2BaseSummaryText = pending;
+                panel.Cs2BaseStatusBadgeText = safety.Status == CS2Servers.Core.Operations.BasePathSafetyStatus.BlockedV1Path
+                    ? "Caminho protegido"
+                    : pending;
+                panel.Cs2BaseBuildBadgeText = "";
+                panel.IsCs2BaseVerifiedState = false;
                 panel.UpdateCs2StatusText = pending;
             }
         }
         catch
         {
             panel.Cs2BaseSummaryText = "Estado indisponível";
+            panel.Cs2BaseStatusBadgeText = "Estado indisponível";
+            panel.Cs2BaseBuildBadgeText = "";
+            panel.IsCs2BaseVerifiedState = false;
             panel.UpdateCs2StatusText = "Desconhecido";
         }
     }
+
+    internal static string? TryResolveSafeDirectoryToOpen(string? rawPath, bool allowParentOfFile)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return null;
+        string trimmed = rawPath.Trim();
+        if (!Path.IsPathFullyQualified(trimmed) || trimmed.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+
+        try
+        {
+            string full = Path.GetFullPath(trimmed);
+            string? targetDir = null;
+            if (Directory.Exists(full))
+                targetDir = full;
+            else if (allowParentOfFile && File.Exists(full))
+                targetDir = Path.GetDirectoryName(full);
+
+            if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir))
+                return null;
+
+            for (var dir = new DirectoryInfo(targetDir); dir is not null; dir = dir.Parent)
+            {
+                if (dir.Exists && dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    return null;
+            }
+
+            return targetDir;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private void CopyPathToClipboard(string? path, string label)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        try
+        {
+            Clipboard.SetText(path);
+            panel.AddActivity($"Caminho copiado: {label}.", "Sistema");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Não foi possível copiar o caminho:\n{ex.Message}", label, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OpenSafeDirectory(string? rawPath, bool allowParentOfFile, string label)
+    {
+        string? safeDir = TryResolveSafeDirectoryToOpen(rawPath, allowParentOfFile);
+        if (safeDir is null)
+        {
+            MessageBox.Show(this, $"A pasta não existe ou não pode ser aberta em segurança:\n{rawPath}", label, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = safeDir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Não foi possível abrir a pasta:\n{ex.Message}", label, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void CopySourcePathClick(object sender, RoutedEventArgs e) =>
+        CopyPathToClipboard(panel.Source, "Origem atual");
+
+    private void OpenSourceFolderClick(object sender, RoutedEventArgs e) =>
+        OpenSafeDirectory(panel.Source, allowParentOfFile: true, "Origem atual");
+
+    private void CopyCs2BasePathClick(object sender, RoutedEventArgs e) =>
+        CopyPathToClipboard(panel.Cs2BaseRootText, "Base CS2");
+
+    private void OpenCs2BaseFolderClick(object sender, RoutedEventArgs e) =>
+        OpenSafeDirectory(panel.Cs2BaseRootText, allowParentOfFile: false, "Base CS2");
+
+    private void CopyProfileDirPathClick(object sender, RoutedEventArgs e) =>
+        CopyPathToClipboard(panel.ProfileDirectoryText, "Diretório DPAPI");
+
+    private void OpenProfileDirFolderClick(object sender, RoutedEventArgs e) =>
+        OpenSafeDirectory(panel.ProfileDirectoryText, allowParentOfFile: false, "Diretório DPAPI");
 
     private void RefreshDashboardUpdatesFromCoordinator()
     {
         if (centralUpdateCoordinator is null) return;
         panel.ApplyUpdateSummary(centralUpdateCoordinator.GetDashboardSummary());
+    }
+
+    private async Task SyncUpdatesAcrossAppAsync()
+    {
+        if (windowLifetimeCts.IsCancellationRequested) return;
+        try
+        {
+            if (workerModeActive && workerBridge is not null && editingProfile)
+            {
+                var resp = await workerBridge.SyncUpdatesFromDiskAsync(windowLifetimeCts.Token);
+                var sum = WorkerBridgeService.DeserializePayload<DashboardUpdateSummary>(resp.DataJson);
+                if (sum is not null)
+                    panel.ApplyUpdateSummary(sum);
+                return;
+            }
+
+            if (centralUpdateCoordinator is not null && editingProfile)
+            {
+                var sum = await centralUpdateCoordinator.SyncFromPersistedVerificationAsync(windowLifetimeCts.Token);
+                panel.ApplyUpdateSummary(sum);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
     }
 
     private async Task CheckUpdatesNowAsync()
@@ -549,10 +675,12 @@ public partial class MainWindow
                     panel.HasLocalMetrics = true;
                     panel.ManagerRamText = ram;
                     panel.ManagerUiLatencyText = ui;
+                    panel.ManagerMetricsScopeText = "Gestor · Modo local";
                     panel.SystemHealthSummaryText = panel.AttentionServersCount > 0
                         ? $"{panel.AttentionServersCount} alerta(s)"
                         : "Operacional";
-                    panel.ManagerMetricsText = $"Gestor: CPU {cpu} · RAM {ram} · UI {ui}";
+                    string serversSuffix = panel.HasActiveServersMetrics ? $" Servidores CS2 ativos: {panel.ActiveServersMetricsSummaryText}." : "";
+                    panel.ManagerMetricsText = $"Processo do gestor — Desktop local: CPU {cpu} · RAM privada {ram} · UI {ui}. Não representa a CPU global do Windows; os servidores CS2 são medidos por instância.{serversSuffix}";
                 });
             };
             consoleUpdatedHandler = id => Dispatcher.BeginInvoke(() => RefreshSelectedConsole(id));
@@ -695,8 +823,12 @@ public partial class MainWindow
 
     private void RefreshAutonomousModeView()
     {
-        if (AutonomousModeControl is null) return;
-        AutonomousModeControl.ApplyState(
+        AutonomousModeControl?.ApplyState(
+            panel.WorkerStatus,
+            panel.AutonomousSettings,
+            panel.WorkerIpcLatencyMs,
+            workerModeActive);
+        WorkerDiagnosticsControl?.ApplyState(
             panel.WorkerStatus,
             panel.AutonomousSettings,
             panel.WorkerIpcLatencyMs,
@@ -988,6 +1120,32 @@ public partial class MainWindow
             Directory.CreateDirectory(logsDir);
             Process.Start(new ProcessStartInfo { FileName = logsDir, UseShellExecute = true });
         };
+
+        AutonomousModeControl.TechnicalDetailsRequested += () => SelectSettingsSection(SettingsSectionId.Diagnostics);
+        if (WorkerDiagnosticsControl is not null)
+        {
+            WorkerDiagnosticsControl.DiagnosticsRequested += async () =>
+            {
+                if (!workerModeActive || workerBridge is null || !panel.IsWorkerConnected) return;
+                try
+                {
+                    var diag = await workerBridge.GetDiagnosticsAsync();
+                    string summary =
+                        $"Worker PID: {diag.Status.ProcessId} ({diag.Status.WindowsAccount})\n" +
+                        $"Pipe comandos: {diag.IpcCommandPipe}\n" +
+                        $"Pipe eventos: {diag.IpcEventPipe}\n" +
+                        $"Subscritores ativos: {diag.ActiveEventSubscribers}\n" +
+                        $"Pedidos IPC: {diag.TotalRequestsHandled} (rejeitados: {diag.RejectedRequests})\n\n" +
+                        $"Últimas entradas:\n" +
+                        string.Join(Environment.NewLine, diag.RecentWorkerLogs.TakeLast(12));
+                    MessageBox.Show(this, summary, "Diagnóstico do Worker IPC", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "Diagnóstico do Worker", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            };
+        }
     }
 
     private async Task SyncWithWorkerAsync(bool startIfStopped)
@@ -1299,6 +1457,12 @@ public partial class MainWindow
                 "Operação em curso",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
+            return;
+        }
+
+        if (!ConfirmLeaveSettingsIfDirty())
+        {
+            e.Cancel = true;
             return;
         }
 
@@ -2351,24 +2515,274 @@ public partial class MainWindow
         NavigateTargetFromKey(panel.SystemHealthTargetModule);
     }
 
+    private void InitializeSettingsNavigation()
+    {
+        SettingsRightNavList.Children.Clear();
+        settingsNavButtons.Clear();
+
+        foreach (var meta in SettingsSearchCatalog.Sections)
+        {
+            var icon = new TextBlock
+            {
+                Text = meta.IconGlyph,
+                FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"),
+                FontSize = 14,
+                Width = 22,
+                TextAlignment = TextAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var label = new TextBlock
+            {
+                Text = meta.Title,
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            content.Children.Add(icon);
+            content.Children.Add(label);
+
+            var btn = new Button
+            {
+                Tag = meta.Id,
+                Content = content,
+                ToolTip = meta.Title,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(8, 8, 8, 8),
+                Margin = new Thickness(0, 0, 0, 4),
+                BorderThickness = new Thickness(1),
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            System.Windows.Automation.AutomationProperties.SetName(btn, meta.Title);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(btn, meta.AutomationId);
+            btn.Click += (_, _) => SelectSettingsSection(meta.Id);
+
+            settingsNavButtons[meta.Id] = btn;
+            SettingsRightNavList.Children.Add(btn);
+        }
+
+        AutonomousModeControl.DirtyStateChanged += UpdateSettingsUnsavedBar;
+        ManagerUpdateControl.DirtyStateChanged += UpdateSettingsUnsavedBar;
+        SettingsGovernanceControl.DirtyStateChanged += UpdateSettingsUnsavedBar;
+
+        SelectSettingsSection(activeSettingsSection);
+    }
+
+    private void SelectSettingsSection(SettingsSectionId section)
+    {
+        activeSettingsSection = section;
+        var meta = SettingsSearchCatalog.GetSection(section);
+        SettingsSectionTitleText.Text = meta.Title;
+        SettingsSectionSubtitleText.Text = meta.Subtitle;
+
+        SettingsGeneralPanel.Visibility = section == SettingsSectionId.General ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardsGrid.Visibility = section == SettingsSectionId.General ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardGeneral1.Visibility = section == SettingsSectionId.General ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardGeneral2.Visibility = section == SettingsSectionId.General ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardAboutInfo.Visibility = section == SettingsSectionId.General ? Visibility.Visible : Visibility.Collapsed;
+
+        AutonomousModeControl.Visibility = section == SettingsSectionId.StartupWorker ? Visibility.Visible : Visibility.Collapsed;
+        ManagerUpdateControl.Visibility = section == SettingsSectionId.Updates ? Visibility.Visible : Visibility.Collapsed;
+
+        bool isGovSection = section is SettingsSectionId.OperationProfiles
+            or SettingsSectionId.Updates
+            or SettingsSectionId.Maintenance
+            or SettingsSectionId.Backups
+            or SettingsSectionId.Alerts
+            or SettingsSectionId.Security;
+        SettingsGovernanceControl.Visibility = isGovSection ? Visibility.Visible : Visibility.Collapsed;
+        if (isGovSection && IsLoaded)
+            SyncGovernanceControlsFromPanel();
+        SettingsGovernanceControl.SetVisibleSettingsSection(section);
+
+        SettingsCardBackupsTools.Visibility = section == SettingsSectionId.Backups ? Visibility.Visible : Visibility.Collapsed;
+        SettingsCardInterface10.Visibility = section == SettingsSectionId.Interface ? Visibility.Visible : Visibility.Collapsed;
+        SettingsDiagnosticsPanel.Visibility = section == SettingsSectionId.Diagnostics ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdateSettingsNavVisuals();
+        SettingsContentScroll.ScrollToTop();
+
+        if (section == SettingsSectionId.Diagnostics)
+            _ = RefreshCentralDiagnosticsAsync();
+    }
+
+    private void UpdateSettingsNavVisuals()
+    {
+        var accent = TryFindResource("AccentPrimary") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Teal;
+        var accentBg = TryFindResource("AccentPrimarySubtle") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Transparent;
+        var textPrimary = TryFindResource("TextPrimary") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.White;
+        var textSecondary = TryFindResource("TextSecondary") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray;
+
+        SettingsRightNavHeaderText.Visibility = settingsRightNavCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        SettingsRightNavToggleBtn.HorizontalAlignment = settingsRightNavCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+
+        foreach (var (id, btn) in settingsNavButtons)
+        {
+            bool active = id == activeSettingsSection;
+            btn.Background = active ? accentBg : System.Windows.Media.Brushes.Transparent;
+            btn.BorderBrush = active ? accent : System.Windows.Media.Brushes.Transparent;
+            btn.HorizontalContentAlignment = settingsRightNavCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            btn.Padding = settingsRightNavCollapsed ? new Thickness(4, 8, 4, 8) : new Thickness(8, 8, 8, 8);
+
+            if (btn.Content is StackPanel sp && sp.Children.Count == 2)
+            {
+                if (sp.Children[0] is TextBlock icon)
+                    icon.Foreground = active ? accent : textSecondary;
+                if (sp.Children[1] is TextBlock label)
+                {
+                    label.Visibility = settingsRightNavCollapsed ? Visibility.Collapsed : Visibility.Visible;
+                    label.Foreground = active ? textPrimary : textSecondary;
+                    label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                }
+            }
+        }
+    }
+
+    private void UpdateSettingsRightNavLayout(double centralWidth)
+    {
+        if (SettingsRightNavColumn is null || settingsNavButtons.Count == 0) return;
+        bool collapsed = settingsRightNavUserOverride ?? (centralWidth < 860);
+        settingsRightNavCollapsed = collapsed;
+        SettingsRightNavColumn.Width = collapsed ? new GridLength(54) : new GridLength(220);
+        UpdateSettingsNavVisuals();
+    }
+
+    private void ToggleSettingsRightNavClick(object sender, RoutedEventArgs e)
+    {
+        settingsRightNavUserOverride = !settingsRightNavCollapsed;
+        settingsRightNavCollapsed = settingsRightNavUserOverride.Value;
+        SettingsRightNavColumn.Width = settingsRightNavCollapsed ? new GridLength(54) : new GridLength(220);
+        UpdateSettingsNavVisuals();
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        double leftW = panel.IsSidebarCollapsed ? 64 : 228;
+        double settingsBodyW = Math.Max(260, w - leftW - (settingsRightNavCollapsed ? 54 : 220) - 48);
+        SettingsGovernanceControl.ApplyResponsiveLayout(settingsBodyW);
+    }
+
+    private void OnSettingsSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        string query = SettingsSearchBox.Text ?? "";
+        SettingsSearchClearBtn.Visibility = string.IsNullOrEmpty(query) ? Visibility.Collapsed : Visibility.Visible;
+        SettingsSearchShortcutBadge.Visibility = string.IsNullOrEmpty(query) ? Visibility.Visible : Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SettingsSearchResultsPanel.Visibility = Visibility.Collapsed;
+            SettingsSearchResultsList.ItemsSource = null;
+            return;
+        }
+
+        var hits = SettingsSearchCatalog.Search(query);
+        SettingsSearchResultsList.ItemsSource = hits;
+        SettingsSearchEmptyText.Visibility = hits.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsSearchResultsPanel.Visibility = Visibility.Visible;
+    }
+
+    private void ClearSettingsSearchClick(object sender, RoutedEventArgs e)
+    {
+        SettingsSearchBox.Clear();
+        SettingsSearchBox.Focus();
+    }
+
+    private void OnSettingsSearchResultClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SettingsSectionId targetSection })
+        {
+            SelectSettingsSection(targetSection);
+            SettingsSearchBox.Clear();
+            SettingsSearchResultsPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private bool HasAnyUnsavedSettingsChanges() =>
+        (SettingsGovernanceControl?.HasUnsavedChanges == true)
+        || (AutonomousModeControl?.HasUnsavedChanges == true)
+        || (ManagerUpdateControl?.HasUnsavedChanges == true);
+
+    private void UpdateSettingsUnsavedBar()
+    {
+        if (SettingsUnsavedBar is null) return;
+        SettingsUnsavedBar.Visibility = HasAnyUnsavedSettingsChanges() ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task SaveAllPendingSettingsChangesAsync()
+    {
+        if (AutonomousModeControl.HasUnsavedChanges)
+            await AutonomousModeControl.SavePendingChangesAsync();
+        if (ManagerUpdateControl.HasUnsavedChanges)
+            await ManagerUpdateControl.SavePendingChangesAsync();
+        if (SettingsGovernanceControl.HasUnsavedChanges)
+            await SettingsGovernanceControl.SavePendingChangesAsync(this);
+        UpdateSettingsUnsavedBar();
+    }
+
+    private void DiscardAllPendingSettingsChanges()
+    {
+        AutonomousModeControl.DiscardChanges();
+        ManagerUpdateControl.DiscardChanges();
+        SettingsGovernanceControl.DiscardChanges();
+        UpdateSettingsUnsavedBar();
+    }
+
+    private async void OnSaveSettingsChangesClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await SaveAllPendingSettingsChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Erro ao guardar configurações", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnDiscardSettingsChangesClick(object sender, RoutedEventArgs e) =>
+        DiscardAllPendingSettingsChanges();
+
+    private bool ConfirmLeaveSettingsIfDirty()
+    {
+        if (!HasAnyUnsavedSettingsChanges())
+            return true;
+
+        var choice = MessageBox.Show(
+            this,
+            "Existem alterações não guardadas nas Configurações.\n\nSim — Guardar alterações e sair\nNão — Descartar alterações e sair\nCancelar — Permanecer nas Configurações",
+            "Alterações por guardar",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning);
+
+        if (choice == MessageBoxResult.Cancel)
+            return false;
+
+        if (choice == MessageBoxResult.Yes)
+        {
+            _ = SaveAllPendingSettingsChangesAsync();
+            return true;
+        }
+
+        DiscardAllPendingSettingsChanges();
+        return true;
+    }
+
     private void SelectSettingsSectionClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string raw } || !int.TryParse(raw, out int sec))
             return;
 
-        bool all = sec == 0;
-        SettingsCardGeneral1.Visibility = all || sec == 1 ? Visibility.Visible : Visibility.Collapsed;
-        SettingsCardAboutInfo.Visibility = all || sec == 1 ? Visibility.Visible : Visibility.Collapsed;
-        SettingsCardGeneral2.Visibility = all || sec == 2 ? Visibility.Visible : Visibility.Collapsed;
-        AutonomousModeControl.Visibility = all || sec == 3 ? Visibility.Visible : Visibility.Collapsed;
-        ManagerUpdateControl.Visibility = all || sec == 4 ? Visibility.Visible : Visibility.Collapsed;
-        SettingsCardInterface10.Visibility = all || sec == 10 ? Visibility.Visible : Visibility.Collapsed;
-        CentralDiagnosticsControl.Visibility = all || sec == 11 ? Visibility.Visible : Visibility.Collapsed;
-        SettingsCardsGrid.Visibility = (all || sec is 1 or 2 or 10) ? Visibility.Visible : Visibility.Collapsed;
-        SettingsGovernanceControl.SetVisibleSection(sec);
-
-        if (all || sec == 11)
-            _ = RefreshCentralDiagnosticsAsync();
+        SettingsSectionId mapped = sec switch
+        {
+            1 or 2 => SettingsSectionId.General,
+            3 => SettingsSectionId.OperationProfiles,
+            4 => SettingsSectionId.Updates,
+            5 or 6 => SettingsSectionId.Maintenance,
+            7 => SettingsSectionId.Backups,
+            8 => SettingsSectionId.Alerts,
+            9 => SettingsSectionId.Security,
+            10 => SettingsSectionId.Interface,
+            11 => SettingsSectionId.Diagnostics,
+            _ => SettingsSectionId.General
+        };
+        SelectSettingsSection(mapped);
     }
 
     private void NavigateTargetFromKey(string? target)

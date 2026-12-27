@@ -1034,6 +1034,7 @@ public partial class ExtensionsView : UserControl, IModuleView
         {
             if (!disposed)
             {
+                onExtensionsChanged();
                 await RefreshAllAsync();
                 ShowFeedbackBanner(ex.Message, isError: true);
             }

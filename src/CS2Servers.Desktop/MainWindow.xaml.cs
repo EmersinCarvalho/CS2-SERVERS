@@ -16,27 +16,52 @@ public partial class MainWindow : Window
     private readonly Services.ModuleUiStateCache moduleUiStateCache = new();
     private bool userWantsSidebarCollapsed;
     private bool userWantsRightPanel = true;
+    private bool userWantsStartMaximized;
     private bool? sidebarOverride;
     private bool? rightPanelOverride;
+    private bool applyingStartupUiState;
+    private SettingsSectionId activeSettingsSection = SettingsSectionId.General;
+    private bool? settingsRightNavUserOverride;
+    private bool settingsRightNavCollapsed;
+    private readonly Dictionary<SettingsSectionId, Button> settingsNavButtons = [];
 
     public MainWindow()
     {
-        var prefs = UiPreferences.ClampToBounds(uiPreferencesStore.Load(), SystemParameters.WorkArea);
+        var rawPrefs = uiPreferencesStore.Load();
+        var (monitorWorkAreas, activeWorkArea) = WindowPlacementHelper.GetMonitorWorkAreas();
+        var prefs = UiPreferences.ResolveStartupPlacement(rawPrefs, monitorWorkAreas, activeWorkArea);
         Width = prefs.Width;
         Height = prefs.Height;
+        if (prefs.Left is double left && prefs.Top is double top)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = left;
+            Top = top;
+        }
         if (prefs.IsMaximized)
             WindowState = WindowState.Maximized;
 
         userWantsSidebarCollapsed = prefs.IsSidebarCollapsed;
         userWantsRightPanel = prefs.IsRightPanelVisible;
+        userWantsStartMaximized = prefs.StartMaximized;
         panel.ActiveSection = prefs.ActiveSection;
         panel.DashboardViewMode = prefs.DashboardViewMode;
         panel.DashboardStatusFilter = prefs.DashboardStatusFilter;
         panel.DashboardSortMode = prefs.DashboardSortMode;
 
         InitializeComponent();
+        applyingStartupUiState = true;
+        try
+        {
+            StartMaximizedCheckBox.IsChecked = userWantsStartMaximized;
+        }
+        finally
+        {
+            applyingStartupUiState = false;
+        }
         if (CS2Servers.Core.AppMetadata.IsUiPreview)
-            Title += " · Preview 2.2.4";
+            Title += " · Preview 2.2.8";
+        InitializeSettingsNavigation();
         InitializeLifecycle();
         DataContext = panel;
         ArrangePanel();
@@ -108,12 +133,16 @@ public partial class MainWindow : Window
     private void NavigateToSettings(object sender, RoutedEventArgs e)
     {
         NavigateToSection(NavSection.Settings);
+        SyncGovernanceControlsFromPanel();
         _ = RefreshCs2BaseSummaryAsync();
     }
 
     internal void NavigateToSection(NavSection target)
     {
         var previousSection = panel.ActiveSection;
+        if (previousSection == NavSection.Settings && target != NavSection.Settings && !ConfirmLeaveSettingsIfDirty())
+            return;
+
         var previous = GetModuleViewForSection(previousSection);
         panel.ActiveSection = target;
         var next = EnsureModuleForSection(target);
@@ -133,6 +162,8 @@ public partial class MainWindow : Window
             next.OnNavigatedTo();
         }
         ArrangePanel();
+        if (target == NavSection.Dashboard)
+            _ = SyncUpdatesAcrossAppAsync();
     }
 
     private void ReleaseModuleSection(NavSection section)
@@ -199,6 +230,7 @@ public partial class MainWindow : Window
                         () =>
                         {
                             _ = RefreshCs2BaseSummaryAsync();
+                            _ = SyncUpdatesAcrossAppAsync();
                             _ = RefreshPersistedActivityFeedAsync();
                         },
                         onOpenExtensions: () => NavigateToSection(NavSection.Extensions)));
@@ -218,7 +250,11 @@ public partial class MainWindow : Window
                         SetInitialMapForInstanceAsync,
                         GetActiveInstanceMaps,
                         saved => lifecycle?.RefreshRotation(saved.InstanceId, saved),
-                        () => _ = RefreshWorkshopArtworkListAsync()));
+                        () =>
+                        {
+                            _ = RefreshWorkshopArtworkListAsync();
+                            _ = SyncUpdatesAcrossAppAsync();
+                        }));
                     MapsWorkshopHost.Content = mapsView;
                 }
                 return mapsView;
@@ -240,7 +276,11 @@ public partial class MainWindow : Window
                             if (backupService is not null)
                                 await backupService.CreateRecoveryPointAsync(trigger, comps);
                         },
-                        () => _ = RefreshPersistedActivityFeedAsync(),
+                        () =>
+                        {
+                            _ = SyncUpdatesAcrossAppAsync();
+                            _ = RefreshPersistedActivityFeedAsync();
+                        },
                         sharedPluginService,
                         sharedFrameworkService,
                         pluginAutoUpdate));
@@ -248,6 +288,7 @@ public partial class MainWindow : Window
                     {
                         ExtHeaderAddPluginBtn.IsEnabled = !busy;
                         ExtHeaderCheckUpdatesBtn.IsEnabled = !busy;
+                        panel.IsCheckingUpdates = busy;
                     });
                     ExtensionsHost.Content = extView;
                 }
@@ -373,11 +414,24 @@ public partial class MainWindow : Window
     {
         if (sender is Button btn && btn.ContextMenu is not null)
         {
-            btn.ContextMenu.DataContext = panel.Selected;
-            btn.ContextMenu.PlacementTarget = btn;
-            btn.ContextMenu.Placement = PlacementMode.Bottom;
+            ConfigureDetailContextMenu(btn);
             btn.ContextMenu.IsOpen = true;
         }
+    }
+
+    private void OnDetailMoreMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is Button btn && btn.ContextMenu is not null)
+            ConfigureDetailContextMenu(btn);
+    }
+
+    private void ConfigureDetailContextMenu(Button btn)
+    {
+        btn.ContextMenu!.DataContext = panel.Selected;
+        btn.ContextMenu.PlacementTarget = btn;
+        btn.ContextMenu.Placement = PlacementMode.Bottom;
+        btn.ContextMenu.HorizontalOffset = -6;
+        btn.ContextMenu.VerticalOffset = 0;
     }
 
     private void CreateInstanceFromDashboard(object sender, RoutedEventArgs e)
@@ -497,22 +551,49 @@ public partial class MainWindow : Window
     private void CheckExtensionsUpdatesFromHeader(object sender, RoutedEventArgs e) =>
         (EnsureModuleForSection(NavSection.Extensions) as ExtensionsView)?.TriggerCheckAllUpdates();
 
+    private void OnStartMaximizedChanged(object sender, RoutedEventArgs e)
+    {
+        if (applyingStartupUiState) return;
+        userWantsStartMaximized = StartMaximizedCheckBox.IsChecked == true;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        System.Windows.Media.TextOptions.SetTextFormattingMode(
+            this,
+            newDpi.DpiScaleX >= 1.5 ? System.Windows.Media.TextFormattingMode.Ideal : System.Windows.Media.TextFormattingMode.Display);
+        ArrangePanel();
+    }
+
     private void ResetUiLayout(object sender, RoutedEventArgs e)
     {
         userWantsSidebarCollapsed = false;
         userWantsRightPanel = true;
+        userWantsStartMaximized = false;
+        applyingStartupUiState = true;
+        try { StartMaximizedCheckBox.IsChecked = false; }
+        finally { applyingStartupUiState = false; }
         sidebarOverride = null;
         rightPanelOverride = null;
         panel.DashboardViewMode = DashboardViewMode.Grid;
         panel.DashboardStatusFilter = DashboardStatusFilter.All;
         panel.DashboardSortMode = DashboardSortMode.Name;
-        if (WindowState == WindowState.Maximized)
+        var adaptive = UiPreferences.ComputeAdaptiveDefault(
+            WindowPlacementHelper.GetCurrentMonitorWorkArea(this),
+            startMaximizedPreference: false);
+        if (WindowState == WindowState.Maximized && !adaptive.IsMaximized)
             WindowState = WindowState.Normal;
-        var clamped = UiPreferences.ClampToBounds(
-            UiPreferences.Default with { ActiveSection = panel.ActiveSection },
-            SystemParameters.WorkArea);
-        Width = clamped.Width;
-        Height = clamped.Height;
+        Width = adaptive.Width;
+        Height = adaptive.Height;
+        if (adaptive.Left is double l && adaptive.Top is double t)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = l;
+            Top = t;
+        }
+        if (adaptive.IsMaximized)
+            WindowState = WindowState.Maximized;
         ArrangePanel();
         panel.AddActivity("Layout da interface reposto para os valores predefinidos.", "Interface");
     }
@@ -522,6 +603,8 @@ public partial class MainWindow : Window
         bool maximized = WindowState == WindowState.Maximized;
         double w = maximized && RestoreBounds.Width > 0 ? RestoreBounds.Width : (ActualWidth > 0 ? ActualWidth : Width);
         double h = maximized && RestoreBounds.Height > 0 ? RestoreBounds.Height : (ActualHeight > 0 ? ActualHeight : Height);
+        double? left = maximized && !RestoreBounds.IsEmpty && double.IsFinite(RestoreBounds.Left) ? RestoreBounds.Left : (double.IsFinite(Left) ? Left : null);
+        double? top = maximized && !RestoreBounds.IsEmpty && double.IsFinite(RestoreBounds.Top) ? RestoreBounds.Top : (double.IsFinite(Top) ? Top : null);
         var sectionToSave = panel.ActiveSection == NavSection.ServerDetail
             ? panel.ServerDetailReturnSection
             : panel.ActiveSection;
@@ -535,8 +618,12 @@ public partial class MainWindow : Window
                 sectionToSave,
                 panel.DashboardViewMode,
                 panel.DashboardStatusFilter,
-                panel.DashboardSortMode),
-            SystemParameters.WorkArea);
+                panel.DashboardSortMode,
+                left,
+                top,
+                userWantsStartMaximized,
+                UiPreferences.CurrentLayoutVersion),
+            WindowPlacementHelper.GetCurrentMonitorWorkArea(this));
         uiPreferencesStore.Save(prefs);
     }
 
@@ -557,6 +644,11 @@ public partial class MainWindow : Window
             else if (panel.IsExtensionsActive)
             {
                 (ExtensionsHost.Content as ExtensionsView)?.FocusSearchBox();
+            }
+            else if (panel.IsSettingsActive)
+            {
+                SettingsSearchBox.Focus();
+                SettingsSearchBox.SelectAll();
             }
             else if (panel.IsCs2BaseActive)
             {
@@ -579,6 +671,8 @@ public partial class MainWindow : Window
             Search.Clear();
         else if (e.Key == Key.Escape && DashSearchBox.IsKeyboardFocused)
             DashSearchBox.Clear();
+        else if (e.Key == Key.Escape && SettingsSearchBox.IsKeyboardFocused)
+            SettingsSearchBox.Clear();
         else if (e.Key == Key.Down && Search.IsKeyboardFocused && panel.Selected is not null)
         {
             Instances.ScrollIntoView(panel.Selected);
@@ -609,9 +703,11 @@ public partial class MainWindow : Window
 
         panel.IsRightPanelVisible = showRight;
         RightContextPanel.Visibility = showRight ? Visibility.Visible : Visibility.Collapsed;
-        RightPanelColumn.Width = showRight ? new GridLength(272) : new GridLength(0);
+        double rightW = showRight ? (w >= 1440 ? 296 : 272) : 0;
+        RightPanelColumn.Width = new GridLength(rightW);
+        RightContextStack.Margin = w >= 1440 ? new Thickness(16) : new Thickness(14);
 
-        double centralWidth = Math.Max(320, w - (collapseSidebar ? 64 : 228) - (showRight ? 272 : 0));
+        double centralWidth = Math.Max(320, w - (collapseSidebar ? 64 : 228) - rightW);
         bool compactCentral = centralWidth < 720 || h < 620;
 
         TopHeaderBar.Padding = compactCentral ? new Thickness(14, 0, 14, 0) : new Thickness(20, 0, 20, 0);
@@ -627,7 +723,7 @@ public partial class MainWindow : Window
         HeaderRestoreBtn.Visibility = centralWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
         ContentHost.Margin = compactCentral ? new Thickness(12, 10, 12, 10) : new Thickness(18, 16, 18, 16);
 
-        DashboardKpiGrid.Columns = centralWidth < 440 ? 1 : (centralWidth < 860 ? 2 : 4);
+        DashboardKpiGrid.Columns = centralWidth < 440 ? 1 : (centralWidth < 720 ? 2 : 4);
         DashOpsKpiGrid.Columns = DashboardKpiGrid.Columns;
         NotificationCenterOverlay.Width = Math.Min(440, Math.Max(280, centralWidth - 16));
         panel.DashboardColumns = centralWidth >= 1220 ? 4 : (centralWidth >= 820 ? 3 : (centralWidth >= 540 ? 2 : 1));
@@ -636,7 +732,16 @@ public partial class MainWindow : Window
         panel.DetailKpiColumns = centralWidth < 460 ? 1 : (centralWidth < 660 ? 2 : 4);
         panel.DetailOverviewColumns = centralWidth < 760 ? 1 : 2;
         panel.DetailSettingsColumns = centralWidth < 760 ? 1 : 2;
-        SettingsCardsGrid.Columns = centralWidth < 760 ? 1 : 2;
+        bool twoColGeneral = centralWidth >= 760;
+        SettingsCardsGrid.Columns = twoColGeneral ? 2 : 1;
+        SettingsCardGeneral1.Margin = twoColGeneral ? new Thickness(0, 0, 6, 0) : new Thickness(0, 0, 0, 12);
+        SettingsCardGeneral2.Margin = twoColGeneral ? new Thickness(6, 0, 0, 0) : new Thickness(0);
+        bool stackAboutActions = centralWidth < 600;
+        DockPanel.SetDock(SettingsAboutActionsPanel, stackAboutActions ? Dock.Bottom : Dock.Right);
+        SettingsAboutActionsPanel.Margin = stackAboutActions ? new Thickness(0, 10, 0, 0) : new Thickness(12, 0, 0, 0);
+        UpdateSettingsRightNavLayout(centralWidth);
+        double settingsBodyW = Math.Max(260, centralWidth - (settingsRightNavCollapsed ? 54 : 220) - 14);
+        SettingsGovernanceControl.ApplyResponsiveLayout(settingsBodyW);
 
         SearchBox.Height = compactCentral ? 34 : 38;
         InstanceName.FontSize = compactCentral ? 19 : 24;

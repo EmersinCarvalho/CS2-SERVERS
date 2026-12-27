@@ -725,7 +725,8 @@ public sealed partial class Cs2AndSteamCmdUpdateService
         {
             CompatibilityState = compat,
             CompatibilityDetail = errorMessage,
-            State = ComponentUpdateState.Unknown,
+            State = ComponentUpdateState.Failed,
+            UpdatePending = false,
             LastCheckUtc = now,
             BackoffUntilUtc = now + backoff,
             NextCheckUtc = now + backoff,
@@ -741,7 +742,7 @@ public sealed partial class Cs2AndSteamCmdUpdateService
                 existing.ComponentKind,
                 existing.BaseCanonicalKey,
                 "Verificação",
-                ComponentUpdateState.Unknown,
+                ComponentUpdateState.Failed,
                 existing.InstalledVersion,
                 existing.LatestAvailableVersion,
                 now,

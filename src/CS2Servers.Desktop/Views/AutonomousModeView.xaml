@@ -34,7 +34,7 @@
             </Border>
 
             <!-- Indicadores principais responsivos -->
-            <WrapPanel Margin="0,0,0,10">
+            <WrapPanel x:Name="TelemetryWrapPanel" Margin="0,0,0,10">
                 <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
                         CornerRadius="6" Padding="10,7" Margin="0,0,8,8" MinWidth="135">
                     <StackPanel>
@@ -86,7 +86,7 @@
             </WrapPanel>
 
             <!-- Botões operacionais do Worker -->
-            <WrapPanel Margin="0,0,0,12">
+            <WrapPanel x:Name="WorkerActionsWrapPanel" Margin="0,0,0,12">
                 <Button x:Name="StartWorkerBtn" Content="Iniciar Worker" Style="{StaticResource PrimaryButton}"
                         Click="OnStartWorkerClick" Margin="0,0,8,6" AutomationProperties.AutomationId="AutoStartWorkerBtn"/>
                 <Button x:Name="RestartWorkerBtn" Content="Reiniciar Worker" Click="OnRestartWorkerClick"
@@ -95,6 +95,8 @@
                         Margin="0,0,8,6" AutomationProperties.AutomationId="AutoStopWorkerBtn"/>
                 <Button x:Name="StopAllBtn" Content="Parar servidores e Worker" Style="{StaticResource DangerButton}"
                         Click="OnStopAllClick" Margin="0,0,8,6" AutomationProperties.AutomationId="AutoStopAllBtn"/>
+                <Button x:Name="TechnicalDetailsBtn" Content="Detalhes técnicos" Click="OnTechnicalDetailsClick"
+                        Visibility="Collapsed" Margin="0,0,8,6" AutomationProperties.AutomationId="AutoTechnicalDetailsBtn"/>
                 <Button x:Name="DiagnosticsBtn" Content="Diagnóstico" Click="OnDiagnosticsClick"
                         Margin="0,0,8,6" AutomationProperties.AutomationId="AutoDiagnosticsBtn"/>
                 <Button x:Name="OpenLogsBtn" Content="Abrir logs" Click="OnOpenLogsClick"

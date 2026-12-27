@@ -95,6 +95,9 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     private bool isRightPanelVisible = true;
     private string cs2BaseSummaryText = "Não verificado";
     private string cs2BaseRootText = "";
+    private string cs2BaseStatusBadgeText = "Não verificado";
+    private string cs2BaseBuildBadgeText = "";
+    private bool isCs2BaseVerifiedState;
     private string frameworksSummaryText = "Não verificado";
     private string accessModeText = "Só de leitura";
     private readonly List<(ActivityItem Item, long Seq)> activityBuffer = [];
@@ -681,7 +684,10 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         internal set
         {
             if (Set(ref isCheckingUpdates, value))
+            {
                 Notify(nameof(CheckUpdatesButtonText));
+                RefreshShellUpdates();
+            }
         }
     }
 
@@ -739,15 +745,32 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         internal set
         {
             if (Set(ref isWorkerModeEnabled, value))
+            {
                 NotifyShellWorker();
+                Notify(nameof(WorkerIpcChipText));
+                Notify(nameof(IsWorkerIpcChipActive));
+            }
         }
     }
 
     public bool IsWorkerConnected
     {
         get => isWorkerConnected;
-        internal set => Set(ref isWorkerConnected, value);
+        internal set
+        {
+            if (Set(ref isWorkerConnected, value))
+            {
+                Notify(nameof(WorkerIpcChipText));
+                Notify(nameof(IsWorkerIpcChipActive));
+            }
+        }
     }
+
+    public string WorkerIpcChipText => IsWorkerConnected
+        ? "Worker IPC Ativo"
+        : (IsWorkerModeEnabled ? "Worker IPC Offline" : "Modo local (sem Worker)");
+
+    public bool IsWorkerIpcChipActive => IsWorkerConnected;
 
     public WorkerStatusDto? WorkerStatus
     {
@@ -837,13 +860,15 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     public bool IsCs2BaseActive => ActiveSection == NavSection.Cs2Base;
     public bool IsMapsWorkshopActive => ActiveSection == NavSection.MapsWorkshop;
     public bool IsExtensionsActive => ActiveSection == NavSection.Extensions;
-    public bool HideGlobalRightPanel => IsExtensionsActive || IsCs2BaseActive;
+    public bool HideGlobalRightPanel => IsExtensionsActive || IsCs2BaseActive || IsSettingsActive;
     public bool IsAutomationsActive => ActiveSection == NavSection.Automations;
     public bool IsBackupsActive => ActiveSection == NavSection.Backups;
     public bool IsHistoryActive => ActiveSection == NavSection.History;
     public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail && ActiveSection != NavSection.Extensions;
 
     public string AppVersionDisplayText => $"{AppMetadata.ProductName} · v{AppMetadata.Version} ({AppMetadata.Platform})";
+    public string AppVersionShortBadgeText => $"v{AppMetadata.Version}";
+    public string AppPlatformBadgeText => AppMetadata.Platform;
     public string ProfileDirectoryText => AppMetadata.GetProfileDirectory();
 
     public string BackButtonLabel => ServerDetailReturnSection == NavSection.Dashboard
@@ -911,7 +936,58 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     public string Cs2BaseRootText
     {
         get => cs2BaseRootText;
-        internal set => Set(ref cs2BaseRootText, value);
+        internal set
+        {
+            if (Set(ref cs2BaseRootText, value))
+                Notify(nameof(CanOpenCs2BaseFolder));
+        }
+    }
+
+    public string Cs2BaseStatusBadgeText
+    {
+        get => cs2BaseStatusBadgeText;
+        internal set => Set(ref cs2BaseStatusBadgeText, value);
+    }
+
+    public string Cs2BaseBuildBadgeText
+    {
+        get => cs2BaseBuildBadgeText;
+        internal set
+        {
+            if (Set(ref cs2BaseBuildBadgeText, value))
+                Notify(nameof(HasCs2BaseBuildBadge));
+        }
+    }
+
+    public bool IsCs2BaseVerifiedState
+    {
+        get => isCs2BaseVerifiedState;
+        internal set => Set(ref isCs2BaseVerifiedState, value);
+    }
+
+    public bool HasCs2BaseBuildBadge => !string.IsNullOrWhiteSpace(cs2BaseBuildBadgeText);
+
+    public bool CanOpenCs2BaseFolder =>
+        !string.IsNullOrWhiteSpace(cs2BaseRootText) && System.IO.Path.IsPathFullyQualified(cs2BaseRootText);
+
+    public bool CanOpenSourceFolder =>
+        !string.IsNullOrWhiteSpace(Source) && System.IO.Path.IsPathFullyQualified(Source);
+
+    public bool IsProfileModeActive =>
+        !IsDemo && accessModeText.Contains("editável", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsCatalogModeActive => !IsDemo && !IsProfileModeActive;
+
+    public string AccessModeBadgeText => IsProfileModeActive
+        ? "Editável"
+        : (IsDemo ? "Demonstração" : "Só de leitura");
+
+    private void NotifySourceAndModeProperties()
+    {
+        Notify(nameof(CanOpenSourceFolder));
+        Notify(nameof(IsProfileModeActive));
+        Notify(nameof(IsCatalogModeActive));
+        Notify(nameof(AccessModeBadgeText));
     }
 
     public string FrameworksSummaryText
@@ -923,7 +999,11 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     public string AccessModeText
     {
         get => accessModeText;
-        internal set => Set(ref accessModeText, value);
+        internal set
+        {
+            if (Set(ref accessModeText, value))
+                NotifySourceAndModeProperties();
+        }
     }
 
     public string SelectedNextAutomationText
@@ -1313,14 +1393,22 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
             ? $"Worker PID {status.ProcessId} · Online"
             : "Worker offline";
 
-        string cpu = status.IsOnline && status.CpuPercent is double c ? $"{c:F1}%" : "—";
+        string cpu = status.IsOnline && status.CpuPercent is double c ? $"{c:F1}%" : (status.IsOnline ? "—" : "Offline");
         string ram = status.IsOnline ? $"{status.PrivateMemoryMb:F1} MiB" : "—";
         string lat = status.IsOnline && roundTripMs is double ms ? $"{ms:F1} ms" : "—";
         ManagerCpuText = cpu;
         ShellCpuPercent = status.IsOnline ? status.CpuPercent : null;
         ManagerRamText = ram;
         ManagerUiLatencyText = lat;
-        ManagerMetricsText = $"Worker (PID {status.ProcessId}): CPU {cpu} · RAM {ram} · IPC {lat}";
+        ManagerMetricsScopeText = status.IsOnline
+            ? $"Gestor · Worker (PID {status.ProcessId})"
+            : "Gestor · Worker offline";
+        NotifyManagerScopeLabels();
+        NotifyActiveServersMetrics();
+        string serversSuffix = HasActiveServersMetrics ? $" Servidores CS2 ativos: {ActiveServersMetricsSummaryText}." : "";
+        ManagerMetricsText = status.IsOnline
+            ? $"Processo do gestor — Worker (PID {status.ProcessId}): CPU {cpu} · RAM privada {ram} · IPC {lat}. Não representa a CPU global do Windows; os servidores CS2 são medidos por instância.{serversSuffix}"
+            : $"Worker offline (PID {status.ProcessId}).";
 
         IsMaintenanceActive = status.HasActiveNonInterruptibleMaintenance;
         ActiveMaintenanceStatusText = status.ActiveMaintenanceTitle ?? "";
@@ -1458,7 +1546,10 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         ManagerCpuText = "Offline";
         ManagerRamText = "Worker desligado";
         ManagerUiLatencyText = "Sem ligação";
+        ManagerMetricsScopeText = "Gestor · Worker offline";
         ManagerMetricsText = reason;
+        NotifyManagerScopeLabels();
+        NotifyActiveServersMetrics();
         DashboardMaintAlertsSubtitle = reason;
         ApplySystemHealth(null, isDataFresh: false);
         DashboardWorkerSummaryText = "Desligado";
@@ -1658,6 +1749,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         Source = path;
         Notify(nameof(IsDemo));
         Notify(nameof(Source));
+        NotifySourceAndModeProperties();
         Present(instances, [], "Perfil vazio. Crie ou importe uma instância.");
         foreach (var item in all)
         {
@@ -1687,6 +1779,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
             if (Selected == item)
                 RebuildFilteredPlayers();
             NotifySummaryProperties();
+            NotifyActiveServersMetrics();
         }
     }
 
@@ -1701,6 +1794,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
             if (DashboardStatusFilter != DashboardStatusFilter.All || DashboardSortMode == DashboardSortMode.Players || !string.IsNullOrWhiteSpace(DashboardQuery))
                 ApplyDashboardFilterAndSort();
             NotifySummaryProperties();
+            NotifyActiveServersMetrics();
         }
     }
 
@@ -1798,6 +1892,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         Source = demo ? "Demonstração" : path;
         Notify(nameof(IsDemo));
         Notify(nameof(Source));
+        NotifySourceAndModeProperties();
         query = "";
         Notify(nameof(Query));
         Present([], [], "A carregar o catálogo…");

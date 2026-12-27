@@ -5,10 +5,10 @@
         xmlns:nav="clr-namespace:CS2Servers.Desktop.Navigation"
         xmlns:views="clr-namespace:CS2Servers.Desktop.Views"
         xmlns:vm="clr-namespace:CS2Servers.Desktop.ViewModels"
-        Title="CS2 Servers V2" Icon="Assets/CS2Servers.ico" Width="1280" Height="760" MinWidth="760" MinHeight="560"
+        Title="CS2 Servers V2" Icon="Assets/CS2Servers.ico" Width="1480" Height="900" MinWidth="760" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgPrimary}" Foreground="{StaticResource TextPrimary}"
-        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display" PreviewKeyDown="OnKeyDown">
     <Grid x:Name="Shell">
         <Grid.ColumnDefinitions>
@@ -63,7 +63,7 @@
                 </Border>
 
                 <!-- Grupo Sistema no rodapé da Sidebar -->
-                <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,10" Background="{StaticResource BgSidebar}" ClipToBounds="True">
                     <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="10,4,10,6"/>
                     <TextBlock Text="SISTEMA">
                         <TextBlock.Style>
@@ -78,6 +78,7 @@
                     </TextBlock>
                     <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding SettingsNavTag}"
                             Click="NavigateToSettings" ToolTip="Configurações"
+                            ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                             AutomationProperties.Name="Configurações" AutomationProperties.AutomationId="NavSettingsBtn">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Icon}" Text="&#xE713;" FontSize="15" Margin="2,0,10,0"/>
@@ -95,6 +96,7 @@
                         </StackPanel>
                     </Button>
                     <Button Style="{StaticResource SidebarNavButton}" Click="OpenAbout" ToolTip="Sobre o CS2 Servers V2"
+                            ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                             AutomationProperties.Name="Sobre" AutomationProperties.AutomationId="OpenAboutBtn">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Icon}" Text="&#xE946;" FontSize="15" Margin="2,0,10,0"/>
@@ -114,7 +116,7 @@
                 </StackPanel>
 
                 <!-- Grupos Principal e Gestão -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ClipToBounds="True">
                     <StackPanel Margin="0,6,0,8">
                         <TextBlock Text="PRINCIPAL">
                             <TextBlock.Style>
@@ -129,6 +131,7 @@
                         </TextBlock>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding DashboardNavTag}"
                                 Click="NavigateToDashboard" ToolTip="Dashboard"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Dashboard" AutomationProperties.AutomationId="NavDashboardBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE80F;" FontSize="15" Margin="2,0,10,0"/>
@@ -147,6 +150,7 @@
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding ServersNavTag}"
                                 Click="NavigateToServers" ToolTip="Servidores"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Servidores" AutomationProperties.AutomationId="NavServersBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE977;" FontSize="15" Margin="2,0,10,0"/>
@@ -176,6 +180,7 @@
                             </TextBlock.Style>
                         </TextBlock>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding Cs2BaseNavTag}" Click="OpenInstallation" ToolTip="Base CS2 e SteamCMD"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Base CS2" AutomationProperties.AutomationId="NavBaseCs2Btn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xEDA2;" FontSize="15" Margin="2,0,10,0"/>
@@ -193,6 +198,7 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding MapsWorkshopNavTag}" Click="OpenMapsWorkshop" ToolTip="Mapas e Steam Workshop"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Mapas e Workshop" AutomationProperties.AutomationId="OpenMapsBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE707;" FontSize="15" Margin="2,0,10,0"/>
@@ -210,6 +216,7 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding ExtensionsNavTag}" Click="OpenExtensions" ToolTip="Plugins e Extensões"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Plugins e Extensões" AutomationProperties.AutomationId="OpenExtensionsBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xEA86;" FontSize="15" Margin="2,0,10,0"/>
@@ -227,6 +234,7 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding AutomationsNavTag}" Click="OpenAutomations" ToolTip="Automatizações e Agendador"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Automatizações" AutomationProperties.AutomationId="OpenAutomationsBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE916;" FontSize="15" Margin="2,0,10,0"/>
@@ -244,6 +252,7 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding BackupsNavTag}" Click="OpenBackups" ToolTip="Backups e Recuperação"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Backups e Recuperação" AutomationProperties.AutomationId="OpenBackupsBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE74E;" FontSize="15" Margin="2,0,10,0"/>
@@ -261,6 +270,7 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding HistoryNavTag}" Click="OpenHistory" ToolTip="Histórico Unificado"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Histórico Unificado" AutomationProperties.AutomationId="OpenHistoryBtn">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE81C;" FontSize="15" Margin="2,0,10,0"/>
@@ -1161,7 +1171,7 @@
                                             <TextBlock Text="Copiar ligação"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button Click="OpenDetailMoreMenu" Padding="9,7" Margin="0,2,0,2"
+                                    <Button Click="OpenDetailMoreMenu" ContextMenuOpening="OnDetailMoreMenuOpening" Padding="9,7" Margin="0,2,0,2"
                                             ToolTip="Mais opções da instância" AutomationProperties.AutomationId="DetailMoreMenuBtn">
                                         <TextBlock Style="{StaticResource Icon}" Text="&#xE712;" FontSize="13"/>
                                         <Button.ContextMenu>
@@ -1245,7 +1255,7 @@
                                                 AccentBrush="{StaticResource StatusSuccess}"
                                                 ValueAutomationId="ObsCpu"
                                                 Margin="0,0,10,6"/>
-                        <controls:KpiMetricCard Title="Memória RAM"
+                        <controls:KpiMetricCard Title="RAM do servidor"
                                                 Value="{Binding MemoryCompactText}"
                                                 Subtitle="{Binding WorkingSetSubtitleText}"
                                                 IconGlyph="&#xE964;"
@@ -1867,10 +1877,10 @@
                     </Grid>
                 </ScrollViewer>
 
-                <!-- VISTA 3: Configurações e Sistema (6 grupos alinhados ao Design System) -->
-                <ScrollViewer x:Name="SettingsView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ScrollViewer.Style>
-                        <Style TargetType="ScrollViewer">
+                <!-- VISTA 3: Configurações (menu lateral direito recolhível + área central + pesquisa) -->
+                <Grid x:Name="SettingsView">
+                    <Grid.Style>
+                        <Style TargetType="Grid">
                             <Setter Property="Visibility" Value="Collapsed"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsSettingsActive}" Value="True">
@@ -1878,126 +1888,580 @@
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </ScrollViewer.Style>
-                    <StackPanel Margin="0,0,2,8">
-                        <!-- Navegador centralizado das 11 secções de Configurações -->
-                        <Border Style="{StaticResource CardBorder}" Padding="10,8" Margin="0,0,0,12">
-                            <WrapPanel>
-                                <Button Content="Tudo (11)" Tag="0" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSecAllBtn"/>
-                                <Button Content="1. Geral" Tag="1" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec1Btn"/>
-                                <Button Content="2. Base CS2" Tag="2" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec2Btn"/>
-                                <Button Content="3. Autonomia" Tag="3" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec3Btn"/>
-                                <Button Content="4. Atualizações" Tag="4" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec4Btn"/>
-                                <Button Content="5. Manutenção" Tag="5" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec5Btn"/>
-                                <Button Content="6. Recuperação" Tag="6" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec6Btn"/>
-                                <Button Content="7. Backups" Tag="7" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec7Btn"/>
-                                <Button Content="8. Alertas" Tag="8" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec8Btn"/>
-                                <Button Content="9. Segurança" Tag="9" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec9Btn"/>
-                                <Button Content="10. Interface" Tag="10" Click="SelectSettingsSectionClick" Margin="0,2,6,2" AutomationProperties.AutomationId="SettingsSec10Btn"/>
-                                <Button Content="11. Diagnósticos" Tag="11" Click="SelectSettingsSectionClick" Margin="0,2,0,2" AutomationProperties.AutomationId="SettingsSec11Btn"/>
-                            </WrapPanel>
-                        </Border>
+                    </Grid.Style>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition x:Name="SettingsRightNavColumn" Width="220"/>
+                    </Grid.ColumnDefinitions>
 
-                        <views:AutonomousModeView x:Name="AutonomousModeControl" Margin="0,0,0,12"/>
-                        <views:ManagerUpdateView x:Name="ManagerUpdateControl" Margin="0,0,0,12"/>
-                        <views:SettingsGovernanceView x:Name="SettingsGovernanceControl" Margin="0,0,0,4"/>
-                        <UniformGrid x:Name="SettingsCardsGrid" Columns="2" VerticalAlignment="Top" Margin="0,0,0,12">
-                        <!-- Grupo 1: Perfil e catálogo -->
-                        <Border x:Name="SettingsCardGeneral1" Style="{StaticResource CardBorder}" Margin="0,0,10,12">
+                    <!-- Área central: pesquisa, cabeçalho da secção, conteúdo e barra contextual de alterações -->
+                    <Grid Grid.Column="0" Margin="0,0,14,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Pesquisa + Cabeçalho da secção selecionada -->
+                        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderDefault}"
+                                        BorderThickness="1" CornerRadius="7" Padding="10,0" Height="36">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE721;"
+                                                   FontSize="13" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <Button x:Name="SettingsSearchClearBtn" DockPanel.Dock="Right" Content="&#xE711;"
+                                                FontFamily="Segoe MDL2 Assets" FontSize="11" Width="24" Height="24" Padding="0"
+                                                Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextSecondary}"
+                                                Visibility="Collapsed" Click="ClearSettingsSearchClick" ToolTip="Limpar pesquisa"
+                                                AutomationProperties.Name="Limpar pesquisa" AutomationProperties.AutomationId="SettingsSearchClearBtn"/>
+                                        <Border x:Name="SettingsSearchShortcutBadge" DockPanel.Dock="Right"
+                                                Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}"
+                                                BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="6,0,0,0"
+                                                VerticalAlignment="Center" IsHitTestVisible="False"
+                                                AutomationProperties.AutomationId="SettingsSearchShortcutBadge">
+                                            <TextBlock Text="Ctrl+F" FontFamily="Consolas" FontSize="10.5"
+                                                       Foreground="{StaticResource TextTertiary}"/>
+                                        </Border>
+                                        <Grid>
+                                            <TextBlock Text="Pesquisar configurações (ex.: webhook, janela, DPAPI, PID, perfil)…"
+                                                       FontSize="12.5" Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center"
+                                                       IsHitTestVisible="False">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=SettingsSearchBox}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBox x:Name="SettingsSearchBox" BorderThickness="0" Background="Transparent"
+                                                     Foreground="{StaticResource TextPrimary}" FontSize="12.5"
+                                                     VerticalContentAlignment="Center" Padding="0"
+                                                     TextChanged="OnSettingsSearchTextChanged"
+                                                     AutomationProperties.Name="Pesquisar configurações"
+                                                     AutomationProperties.AutomationId="SettingsSearchBox"/>
+                                        </Grid>
+                                    </DockPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Resultados da pesquisa -->
+                            <Border x:Name="SettingsSearchResultsPanel" Visibility="Collapsed"
+                                    Background="{StaticResource BgCard}" BorderBrush="{StaticResource AccentPrimary}"
+                                    BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,0,10"
+                                    AutomationProperties.AutomationId="SettingsSearchResultsPanel">
+                                <StackPanel>
+                                    <TextBlock x:Name="SettingsSearchEmptyText" Text="Nenhuma configuração encontrada."
+                                               FontSize="12" Foreground="{StaticResource TextSecondary}" Padding="6,4" Visibility="Collapsed"/>
+                                    <ItemsControl x:Name="SettingsSearchResultsList" MaxHeight="220">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Click="OnSettingsSearchResultClick" Tag="{Binding Section}"
+                                                        HorizontalContentAlignment="Stretch" Background="Transparent"
+                                                        BorderThickness="0" Padding="8,6" Margin="0,1,0,1" Cursor="Hand">
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Right" Background="{StaticResource AccentPrimarySubtle}"
+                                                                CornerRadius="4" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding SectionTitle}" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{StaticResource AccentPrimary}"/>
+                                                        </Border>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding OptionTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                                                       Foreground="{StaticResource TextPrimary}"/>
+                                                            <TextBlock Text="{Binding Description}" FontSize="11.5"
+                                                                       Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Título dinâmico da secção ativa -->
                             <StackPanel>
-                                <TextBlock Text="1. Geral — Perfil e catálogo" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="Trabalhe no perfil V2 persistente, abra catálogos JSON externos ou explore em modo de demonstração só de leitura."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                <TextBlock x:Name="SettingsSectionTitleText" Text="Geral" FontSize="20" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimary}" AutomationProperties.AutomationId="SettingsSectionTitleText"/>
+                                <TextBlock x:Name="SettingsSectionSubtitleText" Text="Perfil V2, catálogo, Base CS2, diretórios e identidade da aplicação."
+                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
 
-                                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
-                                        CornerRadius="6" Padding="12,9" Margin="0,0,0,12">
+                        <!-- Conteúdo rolável da secção selecionada -->
+                        <ScrollViewer x:Name="SettingsContentScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="0,0,2,8">
+                                <!-- Secção Geral -->
+                                <StackPanel x:Name="SettingsGeneralPanel">
+                                    <UniformGrid x:Name="SettingsCardsGrid" Columns="2" Margin="0,0,0,12">
+                                        <!-- Cartão 1: Perfil e catálogo -->
+                                        <Border x:Name="SettingsCardGeneral1" Style="{StaticResource CardBorder}" Margin="0,0,6,0" Padding="18">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="*"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+
+                                                <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                                                    <TextBlock Text="Perfil e catálogo" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                                    <TextBlock Text="Trabalhe no perfil V2 persistente, abra catálogos JSON externos ou explore em modo de demonstração só de leitura."
+                                                               Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+
+                                                <Border Grid.Row="1" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                        BorderThickness="1" CornerRadius="7" Padding="12,10" Margin="0,0,0,14" VerticalAlignment="Top">
+                                                    <StackPanel>
+                                                        <DockPanel Margin="0,0,0,6">
+                                                            <Border DockPanel.Dock="Right" CornerRadius="10" Padding="8,2" BorderThickness="1"
+                                                                    VerticalAlignment="Center" AutomationProperties.AutomationId="SettingsAccessModeBadge">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Background" Value="{StaticResource BgCard}"/>
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsProfileModeActive}" Value="True">
+                                                                                <Setter Property="Background" Value="{StaticResource AccentPrimarySubtle}"/>
+                                                                                <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding IsDemo}" Value="True">
+                                                                                <Setter Property="Background" Value="{StaticResource StatusWarningSubtle}"/>
+                                                                                <Setter Property="BorderBrush" Value="{StaticResource StatusWarning}"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding AccessModeBadgeText}" FontSize="11" FontWeight="SemiBold">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsProfileModeActive}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{StaticResource AccentPrimary}"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding IsDemo}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{StaticResource StatusWarning}"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </Border>
+                                                            <TextBlock Text="Origem atual" Style="{StaticResource FieldLabel}" VerticalAlignment="Center"/>
+                                                        </DockPanel>
+
+                                                        <DockPanel LastChildFill="True">
+                                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                                <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0" Margin="0,0,4,0"
+                                                                        Click="CopySourcePathClick" ToolTip="Copiar caminho da origem"
+                                                                        AutomationProperties.Name="Copiar caminho da origem"
+                                                                        AutomationProperties.AutomationId="SettingsCopySourceBtn">
+                                                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12"/>
+                                                                </Button>
+                                                                <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0"
+                                                                        Click="OpenSourceFolderClick" IsEnabled="{Binding CanOpenSourceFolder}"
+                                                                        ToolTip="Abrir pasta da origem"
+                                                                        AutomationProperties.Name="Abrir pasta da origem"
+                                                                        AutomationProperties.AutomationId="SettingsOpenSourceFolderBtn">
+                                                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8DA;" FontSize="12"/>
+                                                                </Button>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding Source}" ToolTip="{Binding Source}"
+                                                                       TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="12"
+                                                                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
+                                                                       AutomationProperties.AutomationId="Origin"/>
+                                                        </DockPanel>
+
+                                                        <TextBlock Text="{Binding AccessModeText}" FontSize="11.5"
+                                                                   Foreground="{StaticResource TextSecondary}" Margin="0,6,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <WrapPanel Grid.Row="2" VerticalAlignment="Bottom">
+                                                    <Button x:Name="SettingsOpenProfileBtn" Click="OpenProfile" Margin="0,0,8,6"
+                                                            Padding="12,7" AutomationProperties.AutomationId="SettingsOpenProfileBtn">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button">
+                                                                <Setter Property="Background" Value="{StaticResource BgInput}"/>
+                                                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                                                <Setter Property="BorderThickness" Value="1"/>
+                                                                <Setter Property="FontWeight" Value="Medium"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsProfileModeActive}" Value="True">
+                                                                        <Setter Property="Background" Value="{StaticResource AccentPrimarySubtle}"/>
+                                                                        <Setter Property="Foreground" Value="{StaticResource AccentPrimary}"/>
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="&#xE73E;" FontSize="12"
+                                                                       Margin="0,0,6,0" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource AccentPrimary}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsProfileModeActive}" Value="True">
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock Text="Perfil V2" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button Content="Abrir catálogo" Click="OpenCatalog" Margin="0,0,8,6"
+                                                            Padding="12,7" AutomationProperties.Name="Abrir catálogo"
+                                                            AutomationProperties.AutomationId="OpenCatalog"
+                                                            ToolTip="Abrir catálogo externo JSON (Ctrl+O)">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button">
+                                                                <Setter Property="Background" Value="{StaticResource BgInput}"/>
+                                                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                                                <Setter Property="BorderThickness" Value="1"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsCatalogModeActive}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                                                        <Setter Property="Background" Value="{StaticResource AccentPrimarySubtle}"/>
+                                                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+                                                    <Button Content="Usar demonstração" Click="UseDemo" Margin="0,0,0,6"
+                                                            Padding="12,7" AutomationProperties.Name="Usar demonstração"
+                                                            AutomationProperties.AutomationId="UseDemo">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button">
+                                                                <Setter Property="Background" Value="{StaticResource BgInput}"/>
+                                                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                                                <Setter Property="BorderThickness" Value="1"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsDemo}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource StatusWarning}"/>
+                                                                        <Setter Property="Background" Value="{StaticResource StatusWarningSubtle}"/>
+                                                                        <Setter Property="Foreground" Value="{StaticResource StatusWarning}"/>
+                                                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+                                                </WrapPanel>
+                                            </Grid>
+                                        </Border>
+
+                                        <!-- Cartão 2: Base CS2, SteamCMD e diretórios -->
+                                        <Border x:Name="SettingsCardGeneral2" Style="{StaticResource CardBorder}" Margin="6,0,0,0" Padding="18">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="*"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+
+                                                <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                                                    <TextBlock Text="Base CS2, SteamCMD e diretórios" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                                    <TextBlock Text="Localização dedicada dos dados V2 e da base partilhada do CS2 (independentes de C:\CS2Manager)."
+                                                               Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Row="1" Margin="0,0,0,14">
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,8">
+                                                        <StackPanel>
+                                                            <DockPanel Margin="0,0,0,4">
+                                                                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                                                    <Border CornerRadius="10" Padding="7,1.5" BorderThickness="1" Margin="0,0,4,0"
+                                                                            AutomationProperties.AutomationId="SettingsCs2BaseStatusBadge">
+                                                                        <Border.Style>
+                                                                            <Style TargetType="Border">
+                                                                                <Setter Property="Background" Value="{StaticResource BgCard}"/>
+                                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding IsCs2BaseVerifiedState}" Value="True">
+                                                                                        <Setter Property="Background" Value="{StaticResource StatusSuccessSubtle}"/>
+                                                                                        <Setter Property="BorderBrush" Value="{StaticResource StatusSuccess}"/>
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </Border.Style>
+                                                                        <TextBlock Text="{Binding Cs2BaseStatusBadgeText}" FontSize="10.5" FontWeight="SemiBold">
+                                                                            <TextBlock.Style>
+                                                                                <Style TargetType="TextBlock">
+                                                                                    <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                                                                    <Style.Triggers>
+                                                                                        <DataTrigger Binding="{Binding IsCs2BaseVerifiedState}" Value="True">
+                                                                                            <Setter Property="Foreground" Value="{StaticResource StatusSuccess}"/>
+                                                                                        </DataTrigger>
+                                                                                    </Style.Triggers>
+                                                                                </Style>
+                                                                            </TextBlock.Style>
+                                                                        </TextBlock>
+                                                                    </Border>
+                                                                    <Border Background="{StaticResource AccentPrimarySubtle}" BorderBrush="{StaticResource AccentPrimary}"
+                                                                            BorderThickness="1" CornerRadius="10" Padding="7,1.5"
+                                                                            Visibility="{Binding HasCs2BaseBuildBadge, Converter={StaticResource ShellVisibility}}"
+                                                                            AutomationProperties.AutomationId="SettingsCs2BaseBuildBadge">
+                                                                        <TextBlock Text="{Binding Cs2BaseBuildBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                                                                   Foreground="{StaticResource AccentPrimary}"/>
+                                                                    </Border>
+                                                                </WrapPanel>
+                                                                <TextBlock Text="Base CS2 configurada" Style="{StaticResource FieldLabel}" VerticalAlignment="Center"/>
+                                                            </DockPanel>
+                                                            <DockPanel LastChildFill="True">
+                                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                                    <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0" Margin="0,0,4,0"
+                                                                            Click="CopyCs2BasePathClick" ToolTip="Copiar caminho da Base CS2"
+                                                                            AutomationProperties.Name="Copiar caminho da Base CS2"
+                                                                            AutomationProperties.AutomationId="SettingsCopyBaseBtn">
+                                                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12"/>
+                                                                    </Button>
+                                                                    <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0"
+                                                                            Click="OpenCs2BaseFolderClick" IsEnabled="{Binding CanOpenCs2BaseFolder}"
+                                                                            ToolTip="Abrir pasta da Base CS2"
+                                                                            AutomationProperties.Name="Abrir pasta da Base CS2"
+                                                                            AutomationProperties.AutomationId="SettingsOpenBaseFolderBtn">
+                                                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8DA;" FontSize="12"/>
+                                                                    </Button>
+                                                                </StackPanel>
+                                                                <TextBlock Text="{Binding Cs2BaseRootText}" ToolTip="{Binding Cs2BaseRootText}"
+                                                                           TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="11.5"
+                                                                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                                            </DockPanel>
+                                                        </StackPanel>
+                                                    </Border>
+
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="7" Padding="12,9">
+                                                        <StackPanel>
+                                                            <TextBlock Text="Diretório de perfis e credenciais DPAPI" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                                                            <DockPanel LastChildFill="True">
+                                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                                    <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0" Margin="0,0,4,0"
+                                                                            Click="CopyProfileDirPathClick" ToolTip="Copiar diretório DPAPI"
+                                                                            AutomationProperties.Name="Copiar diretório DPAPI"
+                                                                            AutomationProperties.AutomationId="SettingsCopyProfileDirBtn">
+                                                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12"/>
+                                                                    </Button>
+                                                                    <Button Style="{StaticResource ShellIconButton}" Width="26" Height="26" Padding="0"
+                                                                            Click="OpenProfileDirFolderClick" ToolTip="Abrir diretório DPAPI"
+                                                                            AutomationProperties.Name="Abrir diretório DPAPI"
+                                                                            AutomationProperties.AutomationId="SettingsOpenProfileDirBtn">
+                                                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE8DA;" FontSize="12"/>
+                                                                    </Button>
+                                                                </StackPanel>
+                                                                <TextBlock Text="{Binding ProfileDirectoryText}" ToolTip="{Binding ProfileDirectoryText}"
+                                                                           TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="11.5"
+                                                                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"
+                                                                           AutomationProperties.AutomationId="SettingsProfileDirText"/>
+                                                            </DockPanel>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <WrapPanel Grid.Row="2" VerticalAlignment="Bottom">
+                                                    <Button Content="Gerir Base CS2 e SteamCMD" Click="OpenInstallation" Margin="0,0,8,6"
+                                                            Padding="12,7" AutomationProperties.AutomationId="SettingsOpenBaseBtn"/>
+                                                    <Button Content="Armazenamento de backups" Click="OpenBackups" Margin="0,0,0,6"
+                                                            Padding="12,7" AutomationProperties.AutomationId="SettingsOpenBackupsDirBtn"/>
+                                                </WrapPanel>
+                                            </Grid>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <!-- Cartão horizontal em largura total: Identidade da aplicação -->
+                                    <Border x:Name="SettingsCardAboutInfo" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="18">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="True">
+                                                <WrapPanel x:Name="SettingsAboutActionsPanel" DockPanel.Dock="Right"
+                                                           VerticalAlignment="Center" Margin="12,0,0,0">
+                                                    <Button Content="Sobre a aplicação" Click="OpenAbout" Margin="0,0,8,4"
+                                                            Padding="12,7" AutomationProperties.AutomationId="SettingsOpenAboutBtn"/>
+                                                    <Button Content="Assistente inicial" Click="OpenFirstRunWizard" Margin="0,0,0,4"
+                                                            Padding="12,7" AutomationProperties.AutomationId="SettingsFirstRunBtn"/>
+                                                </WrapPanel>
+                                                <StackPanel>
+                                                    <TextBlock Text="Identidade da aplicação" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,3"/>
+                                                    <TextBlock Text="{Binding AppVersionDisplayText}" FontWeight="SemiBold" FontSize="13"
+                                                               Foreground="{StaticResource AccentPrimary}" Margin="0,0,0,3"
+                                                               AutomationProperties.AutomationId="SettingsAppVersionText"/>
+                                                    <TextBlock Text="Credenciais RCON e Webhooks protegidos via Windows DPAPI (CurrentUser). Aplicação WPF nativa .NET 10."
+                                                               Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </DockPanel>
+
+                                            <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+                                                <WrapPanel>
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="10" Padding="9,3" Margin="0,0,8,4">
+                                                        <TextBlock Text="{Binding AppVersionShortBadgeText}" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextPrimary}"/>
+                                                    </Border>
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="10" Padding="9,3" Margin="0,0,8,4">
+                                                        <TextBlock Text="{Binding AppPlatformBadgeText}" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextSecondary}"/>
+                                                    </Border>
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="10" Padding="9,3" Margin="0,0,8,4">
+                                                        <TextBlock Text=".NET 10 LTS" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextSecondary}"/>
+                                                    </Border>
+                                                    <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                            BorderThickness="1" CornerRadius="10" Padding="9,3" Margin="0,0,8,4">
+                                                        <TextBlock Text="DPAPI CurrentUser" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextSecondary}"/>
+                                                    </Border>
+                                                    <Border CornerRadius="10" Padding="9,3" BorderThickness="1" Margin="0,0,0,4"
+                                                            AutomationProperties.AutomationId="SettingsWorkerIpcChip">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="{StaticResource BgInput}"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsWorkerIpcChipActive}" Value="True">
+                                                                        <Setter Property="Background" Value="{StaticResource StatusSuccessSubtle}"/>
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource StatusSuccess}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding WorkerIpcChipText}" FontSize="11" FontWeight="SemiBold">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsWorkerIpcChipActive}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{StaticResource StatusSuccess}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Border>
+                                                </WrapPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- Secção Arranque e Worker (sem telemetria pesada) -->
+                                <views:AutonomousModeView x:Name="AutonomousModeControl" DisplayMode="StartupOnly" UseDeferredSave="True" Margin="0,0,0,12" Visibility="Collapsed"/>
+
+                                <!-- Secção Atualizações: Atualizador seguro do gestor -->
+                                <views:ManagerUpdateView x:Name="ManagerUpdateControl" UseDeferredSave="True" Margin="0,0,0,12" Visibility="Collapsed"/>
+
+                                <!-- Secções Perfis de operação / Atualizações (matriz) / Manutenção / Backups / Alertas / Segurança -->
+                                <views:SettingsGovernanceView x:Name="SettingsGovernanceControl" UseUnifiedSaveBar="True" Margin="0,0,0,4" Visibility="Collapsed"/>
+
+                                <!-- Complemento da secção Backups -->
+                                <Border x:Name="SettingsCardBackupsTools" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Visibility="Collapsed">
                                     <StackPanel>
-                                        <TextBlock Text="Origem atual" Style="{StaticResource FieldLabel}"/>
-                                        <TextBlock Text="{Binding Source}" ToolTip="{Binding Source}" TextWrapping="Wrap"
-                                                   FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextPrimary}"
-                                                   AutomationProperties.AutomationId="Origin" Margin="0,3,0,0"/>
-                                        <TextBlock Text="{Binding AccessModeText}" FontSize="12" Foreground="{StaticResource AccentPrimary}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="Perfis e cópias de segurança" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                        <TextBlock Text="Importe cópias JSON ou recupere backups protegidos do perfil V2."
+                                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                        <WrapPanel>
+                                            <Button Content="Importar cópia" Click="ImportProfile" Margin="0,0,8,6"
+                                                    AutomationProperties.AutomationId="SettingsImportProfileBtn"/>
+                                            <Button Content="Recuperar backup" Click="RecoverProfile" Margin="0,0,0,6"
+                                                    AutomationProperties.AutomationId="SettingsRecoverProfileBtn"/>
+                                        </WrapPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <WrapPanel>
-                                    <Button Content="Perfil V2" Style="{StaticResource PrimaryButton}" Click="OpenProfile" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="SettingsOpenProfileBtn"/>
-                                    <Button Content="Abrir catálogo" Click="OpenCatalog" Margin="0,0,8,6"
-                                            AutomationProperties.Name="Abrir catálogo" AutomationProperties.AutomationId="OpenCatalog"
-                                            ToolTip="Abrir catálogo externo JSON (Ctrl+O)"/>
-                                    <Button Content="Usar demonstração" Click="UseDemo" Margin="0,0,0,6"
-                                            AutomationProperties.Name="Usar demonstração" AutomationProperties.AutomationId="UseDemo"/>
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Grupo 2: Base CS2 e armazenamento -->
-                        <Border x:Name="SettingsCardGeneral2" Style="{StaticResource CardBorder}" Margin="0,0,0,12">
-                            <StackPanel>
-                                <TextBlock Text="2. Base CS2, SteamCMD e diretórios" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="Localização dedicada dos dados V2 e da base partilhada do CS2 (independentes de C:\CS2Manager)."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
-                                        CornerRadius="6" Padding="12,9" Margin="0,0,0,12">
+                                <!-- Secção Interface -->
+                                <Border x:Name="SettingsCardInterface10" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Visibility="Collapsed">
                                     <StackPanel>
-                                        <TextBlock Text="Base CS2 configurada" Style="{StaticResource FieldLabel}"/>
-                                        <TextBlock Text="{Binding Cs2BaseSummaryText}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource TextPrimary}" Margin="0,2,0,0"/>
-                                        <TextBlock Text="{Binding Cs2BaseRootText}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                                   TextWrapping="Wrap" Margin="0,2,0,6"/>
-                                        <TextBlock Text="Diretório de perfis e credenciais DPAPI" Style="{StaticResource FieldLabel}"/>
-                                        <TextBlock Text="{Binding ProfileDirectoryText}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                                   TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.AutomationId="SettingsProfileDirText"/>
+                                        <TextBlock Text="Interface e preferências visuais" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
+                                        <TextBlock Text="As dimensões da janela, visibilidade dos painéis e ordenação do Dashboard são guardadas automaticamente no perfil."
+                                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                        <CheckBox x:Name="StartMaximizedCheckBox"
+                                                  Content="Abrir janela maximizada ao iniciar"
+                                                  Foreground="{StaticResource TextPrimary}"
+                                                  Margin="0,0,0,12"
+                                                  Checked="OnStartMaximizedChanged"
+                                                  Unchecked="OnStartMaximizedChanged"
+                                                  AutomationProperties.AutomationId="SettingsStartMaximizedChk"/>
+                                        <WrapPanel>
+                                            <Button Content="Alternar menu lateral" Click="ToggleSidebar" Margin="0,0,8,6"/>
+                                            <Button Content="Alternar painel direito" Click="ToggleRightPanel" Margin="0,0,8,6"/>
+                                            <Button Content="Repor layout predefinido" Click="ResetUiLayout" Margin="0,0,0,6"
+                                                    AutomationProperties.AutomationId="ResetLayoutBtn"/>
+                                        </WrapPanel>
                                     </StackPanel>
                                 </Border>
-                                <WrapPanel>
-                                    <Button Content="Gerir Base CS2 e SteamCMD" Click="OpenInstallation" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="SettingsOpenBaseBtn"/>
-                                    <Button Content="Armazenamento de backups" Click="OpenBackups" Margin="0,0,0,6"
-                                            AutomationProperties.AutomationId="SettingsOpenBackupsDirBtn"/>
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
 
-                        <!-- Grupo 10: Interface e preferências -->
-                        <Border x:Name="SettingsCardInterface10" Style="{StaticResource CardBorder}" Margin="0,0,10,0">
-                            <StackPanel>
-                                <TextBlock Text="10. Interface e preferências visuais" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="As dimensões da janela, visibilidade dos painéis e ordenação do Dashboard são guardadas automaticamente no perfil."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                <WrapPanel>
-                                    <Button Content="Alternar menu lateral" Click="ToggleSidebar" Margin="0,0,8,6"/>
-                                    <Button Content="Alternar painel direito" Click="ToggleRightPanel" Margin="0,0,8,6"/>
-                                    <Button Content="Repor layout predefinido" Click="ResetUiLayout" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="ResetLayoutBtn"/>
-                                    <Button Content="Importar cópia" Click="ImportProfile" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="SettingsImportProfileBtn"/>
-                                    <Button Content="Recuperar backup" Click="RecoverProfile" Margin="0,0,0,6"
-                                            AutomationProperties.AutomationId="SettingsRecoverProfileBtn"/>
-                                </WrapPanel>
+                                <!-- Secção Diagnóstico: detalhes técnicos do Worker (PID, IPC, métricas, serviços) + relatório sanitizado -->
+                                <StackPanel x:Name="SettingsDiagnosticsPanel" Visibility="Collapsed">
+                                    <views:AutonomousModeView x:Name="WorkerDiagnosticsControl" DisplayMode="TechnicalDiagnosticsOnly" Margin="0,0,0,12"/>
+                                    <views:DiagnosticsView x:Name="CentralDiagnosticsControl" Margin="0,0,0,12"/>
+                                </StackPanel>
                             </StackPanel>
-                        </Border>
+                        </ScrollViewer>
 
-                        <!-- Informações da aplicação (complemento Secção 1) -->
-                        <Border x:Name="SettingsCardAboutInfo" Style="{StaticResource CardBorder}">
-                            <StackPanel>
-                                <TextBlock Text="Identidade da aplicação" Style="{StaticResource SectionHeadingText}" Margin="0,0,0,4"/>
-                                <TextBlock Text="{Binding AppVersionDisplayText}" FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"
-                                           Margin="0,0,0,4" AutomationProperties.AutomationId="SettingsAppVersionText"/>
-                                <TextBlock Text="Credenciais RCON e Webhooks protegidos via Windows DPAPI (CurrentUser). Aplicação WPF nativa .NET 10."
-                                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                <WrapPanel>
-                                    <Button Content="Sobre a aplicação" Click="OpenAbout" Margin="0,0,8,6"
-                                            AutomationProperties.AutomationId="SettingsOpenAboutBtn"/>
-                                    <Button Content="Assistente inicial" Click="OpenFirstRunWizard" Margin="0,0,0,6"
-                                            AutomationProperties.AutomationId="SettingsFirstRunBtn"/>
+                        <!-- Barra contextual exibida apenas quando existem alterações por guardar -->
+                        <Border x:Name="SettingsUnsavedBar" Grid.Row="2" Visibility="Collapsed"
+                                Background="{StaticResource BgCard}" BorderBrush="{StaticResource AccentPrimary}"
+                                BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,10,0,0"
+                                AutomationProperties.AutomationId="SettingsUnsavedBar">
+                            <DockPanel LastChildFill="True">
+                                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <Button x:Name="SettingsDiscardChangesBtn" Content="Descartar" Click="OnDiscardSettingsChangesClick"
+                                            Margin="0,0,8,0" AutomationProperties.AutomationId="SettingsDiscardChangesBtn"/>
+                                    <Button x:Name="SettingsSaveChangesBtn" Content="Guardar alterações" Style="{StaticResource PrimaryButton}"
+                                            Click="OnSaveSettingsChangesClick" AutomationProperties.AutomationId="SettingsSaveChangesBtn"/>
                                 </WrapPanel>
-                            </StackPanel>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Existem alterações por guardar." FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource AccentPrimary}"/>
+                                    <TextBlock Text="O rascunho mantém-se ativo ao mudar de secção." FontSize="11.5"
+                                               Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </DockPanel>
                         </Border>
-                        </UniformGrid>
-                        <views:DiagnosticsView x:Name="CentralDiagnosticsControl" Margin="0,0,0,12"/>
-                    </StackPanel>
-                </ScrollViewer>
+                    </Grid>
+
+                    <!-- Barra lateral direita recolhível das secções de Configurações -->
+                    <Border x:Name="SettingsRightSidebar" Grid.Column="1"
+                            Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderDefault}"
+                            BorderThickness="1" CornerRadius="10" Padding="8">
+                        <DockPanel LastChildFill="True">
+                            <DockPanel DockPanel.Dock="Top" Margin="2,0,2,10">
+                                <Button x:Name="SettingsRightNavToggleBtn" DockPanel.Dock="Right"
+                                        Content="&#xE700;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                        Width="34" Height="32" Padding="0"
+                                        Background="Transparent" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                                        Foreground="{StaticResource TextPrimary}" Cursor="Hand"
+                                        Click="ToggleSettingsRightNavClick" ToolTip="Recolher ou expandir secções"
+                                        AutomationProperties.Name="Alternar menu de secções"
+                                        AutomationProperties.AutomationId="SettingsRightNavToggleBtn"/>
+                                <TextBlock x:Name="SettingsRightNavHeaderText" Text="Secções" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </DockPanel>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="SettingsRightNavList" AutomationProperties.AutomationId="SettingsRightNavList"/>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
 
                 <!-- VISTA 4: Base CS2 e SteamCMD (Etapa 15.4.1) -->
                 <ContentControl x:Name="Cs2BaseHost">
@@ -2107,7 +2571,7 @@
                 BorderBrush="{StaticResource BorderDefault}" BorderThickness="1,0,0,0"
                 AutomationProperties.AutomationId="RightContextPanel">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="14">
+                <StackPanel x:Name="RightContextStack" Margin="14">
 
                     <!-- Cards globais (Dashboard / Servidores / Configurações) -->
                     <StackPanel>
@@ -2124,7 +2588,7 @@
 
                         <Border Style="{StaticResource CompactCardBorder}" Margin="0,0,0,10">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,11">
+                                <DockPanel Margin="0,0,0,3">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" ToolTip="{Binding ShellHealthDetails}"
                                                 AutomationProperties.Name="{Binding ShellHealthLabel}">
                                         <ContentControl Style="{StaticResource ShellStatus}" Content="{Binding ShellHealthStatus}" Margin="0,0,5,0"/>
@@ -2132,10 +2596,12 @@
                                     </StackPanel>
                                     <TextBlock Text="SISTEMA" Style="{StaticResource NavGroupLabel}" Margin="0"/>
                                 </DockPanel>
+                                <TextBlock Text="{Binding ManagerMetricsScopeText}" Style="{StaticResource CaptionText}" FontSize="11"
+                                           Margin="0,0,0,9" AutomationProperties.AutomationId="RightSysScope"/>
                                 <DockPanel Margin="0,0,0,7" ToolTip="{Binding ManagerMetricsText}">
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
                                         <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphCpu}" Stroke="{StaticResource TextSecondary}" Margin="0,0,8,0"/>
-                                        <TextBlock Text="CPU" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding ManagerCpuLabel}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding ManagerCpuText}" HorizontalAlignment="Right"
                                                FontSize="12" FontWeight="SemiBold" AutomationProperties.AutomationId="RightSysCpu"/>
@@ -2155,7 +2621,7 @@
                                 <DockPanel Margin="0,0,0,7" ToolTip="{Binding ManagerMetricsText}">
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
                                         <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphRam}" Stroke="{StaticResource TextSecondary}" Margin="0,0,8,0"/>
-                                        <TextBlock Text="RAM" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding ManagerRamLabel}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding ManagerRamText}" HorizontalAlignment="Right"
                                                FontSize="12" FontWeight="SemiBold" AutomationProperties.AutomationId="RightSysRam"/>
@@ -2163,11 +2629,22 @@
                                 <DockPanel Margin="0,0,0,7" ToolTip="{Binding ManagerMetricsText}">
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
                                         <Path Style="{StaticResource ShellIcon}" Data="{StaticResource GlyphPulse}" Stroke="{StaticResource TextSecondary}" Margin="0,0,8,0"/>
-                                        <TextBlock Text="Latência" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding ManagerLatencyLabel}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding ManagerUiLatencyText}" HorizontalAlignment="Right"
                                                FontSize="12" FontWeight="SemiBold" AutomationProperties.AutomationId="RightSysLatency"/>
                                 </DockPanel>
+                                <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0"
+                                        Padding="0,7,0,0" Margin="0,2,0,0"
+                                        Visibility="{Binding HasActiveServersMetrics, Converter={StaticResource ShellVisibility}}"
+                                        ToolTip="Soma confirmada das instâncias CS2 ativas. Valores individuais estão na página de cada servidor.">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="Servidores CS2" Style="{StaticResource CaptionText}" FontSize="11"/>
+                                        <TextBlock Text="{Binding ActiveServersMetricsSummaryText}" HorizontalAlignment="Right"
+                                                   FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                                                   AutomationProperties.AutomationId="RightSysServers"/>
+                                    </DockPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 

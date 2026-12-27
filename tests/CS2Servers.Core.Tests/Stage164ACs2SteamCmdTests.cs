@@ -226,12 +226,13 @@ public sealed class Stage164ACs2SteamCmdTests : IDisposable
         Assert.True(available.UpdatePending);
         Assert.Equal("27500001", available.LatestAvailableVersion);
 
-        // Remote failure sets Unknown and exponential backoff
+        // Remote failure sets Failed, clears UpdatePending, and applies exponential backoff
         remoteToReturn = null;
-        var unknown = await svc.CheckCs2BaseAsync(inst);
-        Assert.Equal(ComponentUpdateState.Unknown, unknown.State);
-        Assert.Equal(1, unknown.FailureCount);
-        Assert.NotNull(unknown.BackoffUntilUtc);
+        var failed = await svc.CheckCs2BaseAsync(inst);
+        Assert.Equal(ComponentUpdateState.Failed, failed.State);
+        Assert.False(failed.UpdatePending);
+        Assert.Equal(1, failed.FailureCount);
+        Assert.NotNull(failed.BackoffUntilUtc);
     }
 
     [Fact]

@@ -93,7 +93,8 @@ public sealed class WorkshopAutoUpdateService
             var backoff = Cs2AndSteamCmdUpdateService.ComputeBackoff(fails);
             var errRec = existing with
             {
-                State = ComponentUpdateState.Unknown,
+                State = ComponentUpdateState.Failed,
+                UpdatePending = false,
                 LastCheckUtc = now,
                 FailureCount = fails,
                 BackoffUntilUtc = now + backoff,
@@ -109,7 +110,7 @@ public sealed class WorkshopAutoUpdateService
                     ManagedComponentKind.Workshop,
                     baseKey,
                     "Verificação",
-                    ComponentUpdateState.Unknown,
+                    ComponentUpdateState.Failed,
                     existing.InstalledVersion,
                     existing.LatestAvailableVersion,
                     now,

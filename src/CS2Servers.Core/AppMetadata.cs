@@ -25,7 +25,7 @@ public static class AppMetadata
         var attr = typeof(AppMetadata).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         string? raw = attr?.InformationalVersion;
         if (string.IsNullOrWhiteSpace(raw))
-            return "2.2.4";
+            return "2.2.8";
         int plus = raw.IndexOf('+');
         return plus > 0 ? raw[..plus] : raw.Trim();
     }

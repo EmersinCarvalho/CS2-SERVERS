@@ -17,7 +17,13 @@ public partial class ManagerUpdateView : UserControl
     private bool applyingState;
     private SelfUpdateStatusDto? currentStatus;
     private SelfUpdateSettingsDto currentSettings = SelfUpdateSettingsStore.CreateDefaults();
+    private SelfUpdateSettingsDto savedSettings = SelfUpdateSettingsStore.CreateDefaults();
     private bool workerConnected;
+    private bool hasUnsavedChanges;
+
+    public bool UseDeferredSave { get; set; }
+    public bool HasUnsavedChanges => hasUnsavedChanges;
+    public event Action? DirtyStateChanged;
 
     public ManagerUpdateView()
     {
@@ -62,8 +68,12 @@ public partial class ManagerUpdateView : UserControl
 
         if (status is null)
         {
-            currentSettings = fallbackSettings ?? SelfUpdateSettingsStore.CreateDefaults();
-            ApplySettingSelectors(currentSettings, isProductionChannelAuthenticated: false);
+            savedSettings = fallbackSettings ?? SelfUpdateSettingsStore.CreateDefaults();
+            if (!UseDeferredSave || !hasUnsavedChanges)
+            {
+                currentSettings = savedSettings;
+                ApplySettingSelectors(currentSettings, isProductionChannelAuthenticated: false);
+            }
 
             InstalledVersionText.Text = $"v{AppMetadata.Version}";
             AvailableVersionText.Text = "Desconhecido";
@@ -96,18 +106,22 @@ public partial class ManagerUpdateView : UserControl
             return;
         }
 
-        currentSettings = new SelfUpdateSettingsDto(
+        savedSettings = new SelfUpdateSettingsDto(
             status.Policy,
             status.Channel,
             status.CheckIntervalHours,
             status.LastCheckUtc,
             status.NextCheckUtc,
-            currentSettings.CachedETag,
+            savedSettings.CachedETag,
             status.QuarantinedVersions,
             status.History,
-            currentSettings.ConfiguredChannelUrl);
+            savedSettings.ConfiguredChannelUrl);
 
-        ApplySettingSelectors(currentSettings, status.IsProductionChannelAuthenticated);
+        if (!UseDeferredSave || !hasUnsavedChanges)
+        {
+            currentSettings = savedSettings;
+            ApplySettingSelectors(currentSettings, status.IsProductionChannelAuthenticated);
+        }
 
         InstalledVersionText.Text = $"v{status.InstalledVersion}";
         AvailableVersionText.Text = string.IsNullOrWhiteSpace(status.AvailableVersion)
@@ -323,6 +337,39 @@ public partial class ManagerUpdateView : UserControl
             border.Background = bg;
     }
 
+    private void RecomputeDirtyState()
+    {
+        bool dirty = currentSettings.Channel != savedSettings.Channel
+            || currentSettings.Policy != savedSettings.Policy
+            || currentSettings.CheckIntervalHours != savedSettings.CheckIntervalHours;
+        if (hasUnsavedChanges != dirty)
+        {
+            hasUnsavedChanges = dirty;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    public void DiscardChanges()
+    {
+        currentSettings = savedSettings;
+        ApplySettingSelectors(savedSettings, currentStatus?.IsProductionChannelAuthenticated ?? false);
+        if (hasUnsavedChanges)
+        {
+            hasUnsavedChanges = false;
+            DirtyStateChanged?.Invoke();
+        }
+    }
+
+    public async Task SavePendingChangesAsync()
+    {
+        if (!hasUnsavedChanges) return;
+        if (SettingsSaveRequested is not null)
+            await SettingsSaveRequested(currentSettings);
+        savedSettings = currentSettings;
+        hasUnsavedChanges = false;
+        DirtyStateChanged?.Invoke();
+    }
+
     private async void OnSettingSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (applyingState) return;
@@ -351,6 +398,12 @@ public partial class ManagerUpdateView : UserControl
             CheckIntervalHours = interval
         };
         currentSettings = updated;
+        if (UseDeferredSave)
+        {
+            RecomputeDirtyState();
+            return;
+        }
+        savedSettings = updated;
         if (SettingsSaveRequested is not null)
             await SettingsSaveRequested(updated);
     }

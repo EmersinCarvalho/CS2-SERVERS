@@ -3,25 +3,23 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Border Style="{StaticResource CardBorder}" Padding="16">
         <StackPanel>
-            <DockPanel LastChildFill="True" Margin="0,0,0,12">
-                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+            <StackPanel Margin="0,0,0,12">
+                <TextBlock Text="Central de Diagnósticos (Sanitizada)" Style="{StaticResource SectionHeadingText}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DiagTimestampText" Text="Relatório técnico unificado sem credenciais nem tokens."
+                           Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,10"/>
+                <WrapPanel>
                     <Button x:Name="RefreshDiagBtn" Content="Atualizar diagnósticos" Style="{StaticResource PrimaryButton}"
-                            Click="OnRefreshClick" Margin="0,0,8,4" AutomationProperties.AutomationId="CentralDiagRefreshBtn"/>
+                            Click="OnRefreshClick" Margin="0,0,8,6" AutomationProperties.AutomationId="CentralDiagRefreshBtn"/>
                     <Button x:Name="CopyDiagBtn" Content="Copiar relatório sanitizado" Click="OnCopyClick"
-                            Margin="0,0,8,4" AutomationProperties.AutomationId="CentralDiagCopyBtn"/>
+                            Margin="0,0,8,6" AutomationProperties.AutomationId="CentralDiagCopyBtn"/>
                     <Button x:Name="ExportDiagBtn" Content="Exportar (.txt)" Click="OnExportClick"
-                            Margin="0,0,8,4" AutomationProperties.AutomationId="CentralDiagExportBtn"/>
+                            Margin="0,0,8,6" AutomationProperties.AutomationId="CentralDiagExportBtn"/>
                     <Button x:Name="CatalogDiagBtn" Content="Diagnósticos do catálogo" Click="OnCatalogClick"
-                            Margin="0,0,0,4" AutomationProperties.AutomationId="Diagnostics"/>
+                            Margin="0,0,0,6" AutomationProperties.AutomationId="Diagnostics"/>
                 </WrapPanel>
-                <StackPanel Margin="0,0,12,0">
-                    <TextBlock Text="11. Central de Diagnósticos (Sanitizada)" Style="{StaticResource SectionHeadingText}"/>
-                    <TextBlock x:Name="DiagTimestampText" Text="Relatório técnico unificado sem credenciais nem tokens."
-                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                </StackPanel>
-            </DockPanel>
+            </StackPanel>
 
-            <UniformGrid Columns="3" Margin="0,0,0,10">
+            <UniformGrid x:Name="DiagKpiGrid" Columns="3" Margin="0,0,0,10">
                 <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,8,8">
                     <StackPanel>
                         <TextBlock Text="Componentes (Desktop / Worker / Updater)" Style="{StaticResource FieldLabel}"/>

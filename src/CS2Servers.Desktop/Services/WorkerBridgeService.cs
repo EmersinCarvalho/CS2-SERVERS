@@ -123,6 +123,9 @@ public sealed class WorkerBridgeService : IAsyncDisposable
     public Task<GenericActionResponse> CheckAllUpdatesAsync(CancellationToken token = default) =>
         client.SendAsync<GenericActionResponse>(IpcCommands.ComponentUpdateAction, new GenericActionRequest("CheckAll", null, null), IpcProtocol.LongOperationTimeoutMs, token);
 
+    public Task<GenericActionResponse> SyncUpdatesFromDiskAsync(CancellationToken token = default) =>
+        client.SendAsync<GenericActionResponse>(IpcCommands.ComponentUpdateAction, new GenericActionRequest("SyncFromDisk", null, null), IpcProtocol.DefaultRequestTimeoutMs, token);
+
     public Task<GenericActionResponse> CheckComponentUpdateAsync(ManagedComponentKind kind, CancellationToken token = default) =>
         client.SendAsync<GenericActionResponse>(IpcCommands.ComponentUpdateAction, new GenericActionRequest("CheckComponent", kind.ToString(), null), IpcProtocol.LongOperationTimeoutMs, token);
 

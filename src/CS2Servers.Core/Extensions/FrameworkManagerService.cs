@@ -21,7 +21,7 @@ public sealed partial class FrameworkManagerService
     private const string CssRepo = "roflmuffin/CounterStrikeSharp";
     private const string Cs2FixesRepo = "Source2ZE/CS2Fixes";
 
-    private const string VerificationStateFileName = "extensions-verification-state.json";
+    public const string VerificationStateFileName = "extensions-verification-state.json";
 
     private sealed record InstalledFrameworkRecord(string Version, int? PluginApiVersion, DateTimeOffset InstalledAtUtc);
     private sealed record CachedJsonResponse(string? ETag, string JsonBody);
@@ -32,7 +32,8 @@ public sealed partial class FrameworkManagerService
     private readonly TimeProvider timeProvider;
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly ConcurrentDictionary<string, CachedJsonResponse> jsonCache = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Dictionary<FrameworkKind, FrameworkVerificationRecord>> verificationCache = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record CachedVerificationMap(DateTime LastWriteUtc, Dictionary<FrameworkKind, FrameworkVerificationRecord> Records);
+    private readonly ConcurrentDictionary<string, CachedVerificationMap> verificationCache = new(StringComparer.OrdinalIgnoreCase);
     private long requestsSent;
     private long cacheHits304;
     private long rateLimitHits;
@@ -1186,21 +1187,30 @@ public sealed partial class FrameworkManagerService
         return (null, null, null, ExtensionCheckOutcome.NotChecked, null);
     }
 
+    public Task<Dictionary<FrameworkKind, FrameworkVerificationRecord>> GetVerificationRecordsAsync(
+        string installationRoot,
+        CancellationToken token = default) =>
+        LoadVerificationRecordsAsync(installationRoot, token);
+
     private async Task<Dictionary<FrameworkKind, FrameworkVerificationRecord>> LoadVerificationRecordsAsync(string root, CancellationToken token)
     {
         string normalizedRoot = NormalizeRoot(root);
-        if (verificationCache.TryGetValue(normalizedRoot, out var cached))
-            return new Dictionary<FrameworkKind, FrameworkVerificationRecord>(cached);
-
         string path = Path.Combine(normalizedRoot, VerificationStateFileName);
         if (!File.Exists(path))
+        {
+            verificationCache.TryRemove(normalizedRoot, out _);
             return new Dictionary<FrameworkKind, FrameworkVerificationRecord>();
+        }
+
+        DateTime lastWriteUtc = File.GetLastWriteTimeUtc(path);
+        if (verificationCache.TryGetValue(normalizedRoot, out var cached) && cached.LastWriteUtc == lastWriteUtc)
+            return new Dictionary<FrameworkKind, FrameworkVerificationRecord>(cached.Records);
 
         try
         {
             var loaded = JsonSerializer.Deserialize<Dictionary<FrameworkKind, FrameworkVerificationRecord>>(
                 await File.ReadAllTextAsync(path, token).ConfigureAwait(false)) ?? new();
-            verificationCache[normalizedRoot] = new Dictionary<FrameworkKind, FrameworkVerificationRecord>(loaded);
+            verificationCache[normalizedRoot] = new CachedVerificationMap(lastWriteUtc, new Dictionary<FrameworkKind, FrameworkVerificationRecord>(loaded));
             return loaded;
         }
         catch
@@ -1221,7 +1231,8 @@ public sealed partial class FrameworkManagerService
             new UTF8Encoding(false),
             token).ConfigureAwait(false);
         File.Move(tmp, path, true);
-        verificationCache[normalizedRoot] = new Dictionary<FrameworkKind, FrameworkVerificationRecord>(records);
+        DateTime lastWriteUtc = File.GetLastWriteTimeUtc(path);
+        verificationCache[normalizedRoot] = new CachedVerificationMap(lastWriteUtc, new Dictionary<FrameworkKind, FrameworkVerificationRecord>(records));
     }
 
     private static async Task<Dictionary<FrameworkKind, InstalledFrameworkRecord>> LoadStateAsync(string root, CancellationToken token)

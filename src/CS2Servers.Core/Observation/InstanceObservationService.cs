@@ -34,8 +34,9 @@ public sealed class InstanceObservationService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, string> rconStatuses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (TimeSpan Cpu, DateTimeOffset Wall, int Pid)> prevCpuSamples = new(StringComparer.Ordinal);
 
+    private readonly bool useMonotonicWallClock;
     private readonly object managerSync = new();
-    private (TimeSpan Cpu, DateTimeOffset Wall)? prevManagerSample;
+    private (TimeSpan Cpu, DateTimeOffset Wall, long Timestamp)? prevManagerSample;
     private ManagerHealthMetrics lastManagerMetrics = new(null, 0, DateTimeOffset.UtcNow);
     private bool disposed;
 
@@ -50,6 +51,7 @@ public sealed class InstanceObservationService : IAsyncDisposable
     {
         this.lifecycle = lifecycle;
         this.resolveLogsRoot = resolveLogsRoot;
+        this.useMonotonicWallClock = clock is null;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
 
         this.lifecycle.OutputReceived += OnOutputReceived;
@@ -225,18 +227,21 @@ public sealed class InstanceObservationService : IAsyncDisposable
             using var self = Process.GetCurrentProcess();
             self.Refresh();
             var cpuTime = self.TotalProcessorTime;
+            long nowTimestamp = Stopwatch.GetTimestamp();
             double memMb = self.PrivateMemorySize64 / (1024.0 * 1024.0);
             double? cpuPct = null;
 
             lock (managerSync)
             {
-                if (prevManagerSample is var (prevCpu, prevWall))
+                if (prevManagerSample is var (prevCpu, prevWall, prevTimestamp))
                 {
-                    double wallMs = (now - prevWall).TotalMilliseconds;
+                    double wallMs = useMonotonicWallClock
+                        ? Stopwatch.GetElapsedTime(prevTimestamp, nowTimestamp).TotalMilliseconds
+                        : (now - prevWall).TotalMilliseconds;
                     if (wallMs > 10)
                         cpuPct = Math.Clamp((cpuTime - prevCpu).TotalMilliseconds / (wallMs * Environment.ProcessorCount) * 100.0, 0.0, 100.0);
                 }
-                prevManagerSample = (cpuTime, now);
+                prevManagerSample = (cpuTime, now, nowTimestamp);
                 lastManagerMetrics = new ManagerHealthMetrics(cpuPct, memMb, now);
             }
             ManagerMetricsUpdated?.Invoke(lastManagerMetrics);

@@ -286,10 +286,14 @@ public sealed class Stage164BFrameworkUpdateTests : IDisposable
         Assert.Equal(ComponentCompatibilityState.Incompatible, cssRec.CompatibilityState);
         Assert.Contains("PLAPI 18", cssRec.CompatibilityDetail ?? "");
 
-        // Rate limit failure sets Unknown & backoff cleanly
+        // Rate limit failure sets Failed & backoff cleanly
         triggerRateLimit = true;
         var rlRes = await svc.CheckAllFrameworksAsync(inst);
-        Assert.All(rlRes, r => Assert.Equal(ComponentUpdateState.Unknown, r.State));
+        Assert.All(rlRes, r =>
+        {
+            Assert.Equal(ComponentUpdateState.Failed, r.State);
+            Assert.False(r.UpdatePending);
+        });
         Assert.True(fw.GetHttpStats().RateLimitHits > 0);
     }
 

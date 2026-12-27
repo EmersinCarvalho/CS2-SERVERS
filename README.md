@@ -18,13 +18,13 @@ Os dados ficam em `%LOCALAPPDATA%/CS2Servers/V2/instances.json`, protegidos por 
 - **Perfis de operação (`Manual`, `Semiautomático`, `Automático`):** em **Definições → 3. Perfis de operação**, escolhe o nível de autonomia partilhado entre a interface e o Worker (mesmo com a janela fechada), pré-visualiza exatamente o que será automático antes de guardar, configura arranque automático/janela/política de jogadores/notificações por instância e pausa ou retoma automações temporariamente. Ver [Perfis de Operação](docs/perfis-de-operacao.md).
 - **Backups e recuperação:** em **Backups e Recuperação**, cria backups completos, individuais ou personalizados (excluindo por padrão os ficheiros oficiais do CS2 recuperáveis pelo SteamCMD), verifica integridade SHA-256 por ficheiro, exporta cópias portáteis sem credenciais ou cifradas com AES-256-GCM, restaura com pré-visualização, deteção de conflitos e rollback transacional, e configura retenção e pontos de recuperação automáticos.
 
-## Instalar, reparar e reinstalar o CS2 Servers V2.2.4
+## Instalar, reparar e reinstalar o CS2 Servers V2.2.8
 
-- O instalador Windows x64 inclui Desktop, Worker e Updater com paridade de versão verificada (`2.2.4.0`) e manifesto `.cs2servers-v2-install.json`: [Instalador 2.2.4](artifacts/releases/v2.2.4/CS2Servers-v2.2.4-win-x64-setup.exe) · [SHA256SUMS.txt](artifacts/releases/v2.2.4/SHA256SUMS.txt).
-- **Atualizar ou reparar:** execute o instalador sobre a mesma pasta de uma instalação V2 existente (mesmo incompleta ou com versões incompatíveis) para atualizar ou repor todos os executáveis preservando `%LOCALAPPDATA%\CS2Servers\V2`.
+- O instalador Windows x64 inclui Desktop, Worker e Updater com paridade de versão verificada (`2.2.8.0`) e manifesto `.cs2servers-v2-install.json`: [Instalador 2.2.8](artifacts/releases/v2.2.8/CS2Servers-v2.2.8-win-x64-setup.exe) · [SHA256SUMS.txt](artifacts/releases/v2.2.8/SHA256SUMS.txt).
+- **Atualizar ou reparar (incluindo legadas `v2.0.0`/`v2.1.0`):** execute o instalador sobre a mesma pasta de uma instalação V2 existente (mesmo com resíduos multi-ficheiro de `v2.0.0`/`v2.1.0`, incompleta ou com versões incompatíveis) para atualizar e limpar ficheiros obsoletos preservando `%LOCALAPPDATA%\CS2Servers\V2`.
 - **Reinstalar após desinstalar:** pode escolher a mesma pasta anterior — resíduos reconhecidos da V2 são tratados com segurança; pastas com ficheiros desconhecidos ou pertencentes à V1 (`C:\CS2Manager`) são recusadas sem apagar nenhum ficheiro.
 - **Arranque automático:** após reparação ou mudança de pasta, a entrada `HKCU\...\Run\CS2ServersV2_Worker_Autostart` é atualizada para o executável atual sem criar entradas duplicadas.
-- [Entrega `v2.2.3`](docs/entrega-reinstalacao-app.md) · [Reinstalação e reparação](docs/reinstalacao-e-reparacao.md) · [Instalação](docs/guia-instalacao.md) · [Utilizador](docs/guia-utilizador.md) · [Atualização](docs/guia-atualizacao.md) · [Desinstalação](docs/guia-desinstalacao.md) · [Notas da versão 2.2.1](docs/release/v2.2.1.md)
+- [Entrega `v2.2.8`](docs/entrega-v2.2.8.md) · [Notas da versão 2.2.8](docs/release/v2.2.8.md) · [Abertura e DPI](docs/janela-startup-dpi-multimonitor.md) · [Configurações → Geral](docs/configuracoes-geral-refinamento.md) · [Correção da CPU](docs/correcao-monitorizacao-cpu.md) · [Reinstalação e reparação](docs/reinstalacao-e-reparacao.md) · [Instalação](docs/guia-instalacao.md) · [Utilizador](docs/guia-utilizador.md) · [Atualização](docs/guia-atualizacao.md) · [Desinstalação](docs/guia-desinstalacao.md)
 
 ### Funções rápidas do painel
 

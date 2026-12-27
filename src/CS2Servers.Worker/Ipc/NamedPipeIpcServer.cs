@@ -130,6 +130,7 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             return;
 
         runCts = new CancellationTokenSource();
+        engine.SetIpcServerAttached(true);
         engine.EventEmitted += OnEngineEvent;
         commandAcceptTask = Task.Run(() => RunCommandAcceptLoopAsync(runCts.Token));
         eventAcceptTask = Task.Run(() => RunEventAcceptLoopAsync(runCts.Token));
@@ -633,11 +634,16 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             }
 
             case IpcCommands.GetUpdates:
-                return Serialize(new GenericActionResponse(true, "Estado de atualizações obtido.", Serialize(engine.CentralUpdates!.GetDashboardSummary())));
+                return Serialize(new GenericActionResponse(true, "Estado de atualizações obtido.", Serialize(await engine.GetUpdatesWithFreshSyncAsync(token).ConfigureAwait(false))));
 
             case IpcCommands.ComponentUpdateAction:
             {
                 var req = Deserialize<GenericActionRequest>(payloadJson);
+                if (req.Action.Equals("SyncFromDisk", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sum = await engine.SyncUpdatesFromDiskAsync(token).ConfigureAwait(false);
+                    return Serialize(new GenericActionResponse(true, "Estados de atualizações sincronizados.", Serialize(sum)));
+                }
                 if (req.Action.Equals("CheckAll", StringComparison.OrdinalIgnoreCase))
                 {
                     var sum = await engine.CheckAllUpdatesNowAsync(token).ConfigureAwait(false);
@@ -924,6 +930,7 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             return;
 
         engine.EventEmitted -= OnEngineEvent;
+        engine.SetIpcServerAttached(false);
         if (heartbeatTimer is not null)
         {
             await heartbeatTimer.DisposeAsync().ConfigureAwait(false);

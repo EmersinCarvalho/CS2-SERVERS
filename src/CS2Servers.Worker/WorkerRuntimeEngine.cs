@@ -98,6 +98,10 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private long totalRequestsHandled;
     private long rejectedRequests;
     private int activeEventSubscribers;
+    private int ipcServerAttached;
+    private AutonomousSettingsDto? cachedAutonomousSettings;
+    private string cachedUserSid = "";
+    private string cachedWindowsAccount = "";
 
     public WorkerRuntimeEngine(
         string? profileDirectoryOverride = null,
@@ -164,6 +168,11 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             activeInstallationRoot,
             AppMetadata.Version,
             out _);
+
+        var (sid, account) = WorkerSingleInstanceGuard.ResolveCurrentWindowsIdentity();
+        cachedUserSid = sid;
+        cachedWindowsAccount = account;
+        cachedAutonomousSettings = await autonomousSettingsStore.LoadAsync(token).ConfigureAwait(false);
 
         logger.LogWorker("INFO", "Startup", $"Worker v{AppMetadata.Version} (Session={SessionRunId}) iniciado para perfil '{profileDirectory}' e base '{activeInstallationRoot}'.");
 
@@ -472,7 +481,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         }
 
         observation.SampleActiveInstancesAndManager(profiles.Select(p => p.Instance.Id).ToArray());
-        observationTimer = new Timer(_ => _ = OnObservationTimerAsync(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        // First tick after 1s delivers a real Worker CPU% quickly; steady-state stays at 5s for minimal overhead.
+        observationTimer = new Timer(_ => _ = OnObservationTimerAsync(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5));
         await notificationCenter.RecordOrUpdateAsync(
             "Worker autónomo 24/7 operacional",
             $"Worker v{AppMetadata.Version} (sessão {SessionRunId}) iniciado com {profiles.Count} instância(s).",
@@ -806,6 +816,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     public async Task<AutonomousSettingsDto> SaveAutonomousSettingsAsync(AutonomousSettingsDto settings, CancellationToken token = default)
     {
         var saved = await autonomousSettingsStore.SaveAsync(settings, token).ConfigureAwait(false);
+        Volatile.Write(ref cachedAutonomousSettings, saved);
         RecordActivity("Definições do modo autónomo atualizadas.");
         EmitEvent(IpcEventKind.WorkerStatusChanged, null, JsonSerializer.Serialize(GetWorkerStatus(), JsonOptions));
         return saved;
@@ -815,6 +826,20 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     {
         EnsureStarted();
         await centralUpdateCoordinator!.CheckAllNowAsync(token).ConfigureAwait(false);
+        return centralUpdateCoordinator.GetDashboardSummary();
+    }
+
+    public async Task<DashboardUpdateSummary> SyncUpdatesFromDiskAsync(CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await centralUpdateCoordinator!.SyncFromPersistedVerificationAsync(token).ConfigureAwait(false);
+    }
+
+    public async Task<DashboardUpdateSummary> GetUpdatesWithFreshSyncAsync(CancellationToken token = default)
+    {
+        EnsureStarted();
+        if (centralUpdateCoordinator!.HasNewerPersistedVerificationFiles())
+            return await centralUpdateCoordinator.SyncFromPersistedVerificationAsync(token).ConfigureAwait(false);
         return centralUpdateCoordinator.GetDashboardSummary();
     }
 
@@ -899,8 +924,15 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         var metrics = observation?.GetLastManagerMetrics();
         var maintDoc = maintenanceOrchestrator?.GetSnapshot();
         var activeMaint = maintDoc?.Queue.FirstOrDefault(q => q.State.IsInProgress());
-        var settings = autonomousSettingsStore.LoadAsync().GetAwaiter().GetResult();
-        var (sid, account) = WorkerSingleInstanceGuard.ResolveCurrentWindowsIdentity();
+        var settings = Volatile.Read(ref cachedAutonomousSettings) ?? AutonomousSettingsStore.CreateDefaults();
+        string sid = cachedUserSid;
+        string account = cachedWindowsAccount;
+        if (string.IsNullOrEmpty(sid) || string.IsNullOrEmpty(account))
+        {
+            (sid, account) = WorkerSingleInstanceGuard.ResolveCurrentWindowsIdentity();
+            cachedUserSid = sid;
+            cachedWindowsAccount = account;
+        }
 
         int activeCount = lifecycle is null
             ? 0
@@ -1056,6 +1088,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     }
 
     internal void UpdateSubscriberCount(int count) => Volatile.Write(ref activeEventSubscribers, count);
+    internal void SetIpcServerAttached(bool attached) => Volatile.Write(ref ipcServerAttached, attached ? 1 : 0);
 
     internal IReadOnlyList<InstanceLaunchProfile> GetActiveLaunchProfiles() => ResolveProfiles();
     internal Installation? GetActiveInstallation() => ResolveInstallation();
@@ -1143,6 +1176,14 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         {
             var ls = lifecycle.GetSnapshot(obs.InstanceId);
             EmitEvent(IpcEventKind.ObservationUpdated, obs.InstanceId, JsonSerializer.Serialize(MapObservationDto(obs, ls, timeProvider.GetUtcNow()), JsonOptions));
+        };
+
+        observation.ManagerMetricsUpdated += _ =>
+        {
+            if (disposed != 0) return;
+            if (Volatile.Read(ref ipcServerAttached) != 0 && Volatile.Read(ref activeEventSubscribers) <= 0)
+                return;
+            EmitEvent(IpcEventKind.WorkerStatusChanged, null, JsonSerializer.Serialize(GetWorkerStatus(), JsonOptions));
         };
 
         autoRecovery!.RecoveryEventRecorded += entry => _ = NotifyFromRecoveryAsync(entry);
