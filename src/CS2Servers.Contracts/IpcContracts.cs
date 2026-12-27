@@ -31,7 +31,8 @@ public enum IpcEventKind
     SelfUpdateChanged,
     NotificationsChanged,
     SystemHealthChanged,
-    GovernanceSettingsChanged
+    GovernanceSettingsChanged,
+    SiteIntegrationsChanged
 }
 
 public sealed record IpcEventEnvelope(
@@ -102,6 +103,13 @@ public static class IpcCommands
     public const string SetAutomationPause = "SetAutomationPause";
     public const string ConfirmPendingMaintenance = "ConfirmPendingMaintenance";
 
+    public const string GetSiteIntegrations = "GetSiteIntegrations";
+    public const string SaveSiteIntegration = "SaveSiteIntegration";
+    public const string DeleteSiteIntegration = "DeleteSiteIntegration";
+    public const string SetSiteIntegrationPaused = "SetSiteIntegrationPaused";
+    public const string TestSiteIntegration = "TestSiteIntegration";
+    public const string SyncSiteIntegrationNow = "SyncSiteIntegrationNow";
+
     public static bool IsAllowed(string? command) => command is Ping
         or GetOperationalSnapshot
         or GetWorkerStatus
@@ -148,7 +156,13 @@ public static class IpcCommands
         or ApplyAutonomousProfile
         or TestExternalAlertChannel
         or SetAutomationPause
-        or ConfirmPendingMaintenance;
+        or ConfirmPendingMaintenance
+        or GetSiteIntegrations
+        or SaveSiteIntegration
+        or DeleteSiteIntegration
+        or SetSiteIntegrationPaused
+        or TestSiteIntegration
+        or SyncSiteIntegrationNow;
 }
 
 public sealed record WorkerLockMetadata(

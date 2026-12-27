@@ -836,6 +836,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
                 Notify(nameof(IsAutomationsActive));
                 Notify(nameof(IsBackupsActive));
                 Notify(nameof(IsHistoryActive));
+                Notify(nameof(IsIntegrationsActive));
                 Notify(nameof(IsGlobalRightPanelActive));
                 Notify(nameof(ActiveSectionTitle));
                 Notify(nameof(ActiveSectionSubtitle));
@@ -847,6 +848,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
                 Notify(nameof(AutomationsNavTag));
                 Notify(nameof(BackupsNavTag));
                 Notify(nameof(HistoryNavTag));
+                Notify(nameof(IntegrationsNavTag));
                 Notify(nameof(SettingsNavTag));
                 Notify(nameof(BackButtonLabel));
             }
@@ -860,11 +862,12 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     public bool IsCs2BaseActive => ActiveSection == NavSection.Cs2Base;
     public bool IsMapsWorkshopActive => ActiveSection == NavSection.MapsWorkshop;
     public bool IsExtensionsActive => ActiveSection == NavSection.Extensions;
-    public bool HideGlobalRightPanel => IsExtensionsActive || IsCs2BaseActive || IsSettingsActive;
+    public bool IsIntegrationsActive => ActiveSection == NavSection.Integrations;
+    public bool HideGlobalRightPanel => IsExtensionsActive || IsCs2BaseActive || IsSettingsActive || IsIntegrationsActive;
     public bool IsAutomationsActive => ActiveSection == NavSection.Automations;
     public bool IsBackupsActive => ActiveSection == NavSection.Backups;
     public bool IsHistoryActive => ActiveSection == NavSection.History;
-    public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail && ActiveSection != NavSection.Extensions;
+    public bool IsGlobalRightPanelActive => ActiveSection != NavSection.ServerDetail && ActiveSection != NavSection.Extensions && ActiveSection != NavSection.Integrations;
 
     public string AppVersionDisplayText => $"{AppMetadata.ProductName} · v{AppMetadata.Version} ({AppMetadata.Platform})";
     public string AppVersionShortBadgeText => $"v{AppMetadata.Version}";
@@ -883,6 +886,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
     public string? AutomationsNavTag => IsAutomationsActive ? "Active" : null;
     public string? BackupsNavTag => IsBackupsActive ? "Active" : null;
     public string? HistoryNavTag => IsHistoryActive ? "Active" : null;
+    public string? IntegrationsNavTag => IsIntegrationsActive ? "Active" : null;
     public string? SettingsNavTag => IsSettingsActive ? "Active" : null;
 
     public string ActiveSectionTitle => ActiveSection switch
@@ -897,6 +901,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         NavSection.Automations => "Automatizações e Agendador",
         NavSection.Backups => "Backups e Recuperação",
         NavSection.History => "Histórico Unificado",
+        NavSection.Integrations => "Integrações",
         _ => "CS2 Servers V2"
     };
 
@@ -912,6 +917,7 @@ public sealed partial class PanelViewModel : ObservableObject, IDisposable
         NavSection.Automations => "Agenda central de tarefas, monitorização e recuperação automática",
         NavSection.Backups => "Backups locais DPAPI, exportação encriptada AES-256-GCM e restauro",
         NavSection.History => "Auditoria cronológica de arranques, atualizações, manutenção, plugins e backups",
+        NavSection.Integrations => "Sincronização automática de IP:porta e estado com o Dotrak e outros sites",
         _ => ""
     };
 

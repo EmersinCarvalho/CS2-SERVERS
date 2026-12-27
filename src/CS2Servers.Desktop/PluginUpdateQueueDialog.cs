@@ -254,6 +254,7 @@ public sealed class PluginUpdateQueueDialog : Window
         queueList.Items.Clear();
         foreach (var q in doc.Queue.AsEnumerable().Reverse())
         {
+            string scopeTag = !string.IsNullOrWhiteSpace(q.ScopeLabel) ? $" [{q.ScopeLabel}]" : "";
             string reason = !string.IsNullOrWhiteSpace(q.DeferReason) ? $" · Adiamento: {q.DeferReason}"
                 : (!string.IsNullOrWhiteSpace(q.LastError) ? $" · Nota: {q.LastError}" : "");
             string retry = q.NextAttemptUtc.HasValue ? $" · Próx. tentativa: {q.NextAttemptUtc.Value.LocalDateTime:g}" : "";
@@ -262,7 +263,7 @@ public sealed class PluginUpdateQueueDialog : Window
                 Tag = q,
                 Content = new TextBlock
                 {
-                    Text = $"[{q.State.ToDisplayLabel()}] {q.PluginName}: v{q.CurrentVersion} → v{q.TargetVersion} ({q.Policy}, {q.Origin}) · Tentativas: {q.AttemptCount}{reason}{retry}",
+                    Text = $"[{q.State.ToDisplayLabel()}]{scopeTag} {q.PluginName}: v{q.CurrentVersion} → v{q.TargetVersion} ({q.Policy}, {q.Origin}) · Tentativas: {q.AttemptCount}{reason}{retry}",
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = FallbackText,
                     Margin = new Thickness(4)
@@ -275,6 +276,7 @@ public sealed class PluginUpdateQueueDialog : Window
         quarantineList.Items.Clear();
         foreach (var q in doc.Quarantine.AsEnumerable().Reverse())
         {
+            string scopeTag = !string.IsNullOrWhiteSpace(q.ScopeLabel) ? $" [{q.ScopeLabel}]" : "";
             string hash = !string.IsNullOrWhiteSpace(q.PackageSha256) && q.PackageSha256.Length >= 12 ? q.PackageSha256[..12] + "…" : "—";
             string reauth = q.ManuallyReauthorized ? " [Reautorizada]" : " [Bloqueada]";
             quarantineList.Items.Add(new ListBoxItem
@@ -282,7 +284,7 @@ public sealed class PluginUpdateQueueDialog : Window
                 Tag = q,
                 Content = new TextBlock
                 {
-                    Text = $"{q.PluginName} v{q.Version}{reauth} · {q.QuarantinedAtUtc.LocalDateTime:g} · SHA {hash}\nMotivo: {q.Reason} · Rollback: {q.RollbackResult}",
+                    Text = $"{q.PluginName}{scopeTag} v{q.Version}{reauth} · {q.QuarantinedAtUtc.LocalDateTime:g} · SHA {hash}\nMotivo: {q.Reason} · Rollback: {q.RollbackResult}",
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = FallbackText,
                     Margin = new Thickness(4)
@@ -295,6 +297,7 @@ public sealed class PluginUpdateQueueDialog : Window
         historyList.Items.Clear();
         foreach (var h in doc.History.AsEnumerable().Reverse())
         {
+            string scopeTag = !string.IsNullOrWhiteSpace(h.ScopeLabel) ? $" [{h.ScopeLabel}]" : "";
             string hash = !string.IsNullOrWhiteSpace(h.PackageSha256) && h.PackageSha256.Length >= 12 ? h.PackageSha256[..12] + "…" : "—";
             string inst = h.AffectedInstanceIds.Count == 0 ? "nenhuma (parados)" : string.Join(", ", h.AffectedInstanceIds);
             string rb = h.RollbackTriggered ? $" · Rollback: {h.RollbackResult}" : "";
@@ -304,7 +307,7 @@ public sealed class PluginUpdateQueueDialog : Window
                 Tag = h,
                 Content = new TextBlock
                 {
-                    Text = $"[{h.TimestampUtc.LocalDateTime:g}] {h.PluginName} v{h.PreviousVersion} → v{h.TargetVersion} ({h.Origin}, {h.Duration.TotalSeconds:0.0}s) · {h.Result} · Instâncias: {inst} · SHA {hash}{rb}{fail}",
+                    Text = $"[{h.TimestampUtc.LocalDateTime:g}]{scopeTag} {h.PluginName} v{h.PreviousVersion} → v{h.TargetVersion} ({h.Origin}, {h.Duration.TotalSeconds:0.0}s) · {h.Result} · Instâncias: {inst} · SHA {hash}{rb}{fail}",
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = FallbackText,
                     Margin = new Thickness(4)

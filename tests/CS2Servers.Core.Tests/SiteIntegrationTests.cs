@@ -1,0 +1,485 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using CS2Servers.Contracts;
+using CS2Servers.Core.Integrations;
+using CS2Servers.Core.Notifications;
+using CS2Servers.Core.Operations;
+
+namespace CS2Servers.Core.Tests;
+
+public sealed class SiteIntegrationTests : IDisposable
+{
+    private readonly string tempDir = Path.Combine(Path.GetTempPath(), "cs2-site-int-" + Guid.NewGuid().ToString("N"));
+
+    public SiteIntegrationTests() => Directory.CreateDirectory(tempDir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(tempDir, true); }
+        catch { }
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
+    {
+        private DateTimeOffset now = initialUtc;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan delta) => now = now.Add(delta);
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private static HttpResponseMessage OkSyncJson(int applied = 1, int stale = 0, int rejected = 0, params int[] serverIds)
+    {
+        var results = serverIds.Select(id => new
+        {
+            site_server_id = id,
+            accepted = true,
+            status = "APPLIED",
+            message = "Atualizado"
+        }).ToArray();
+
+        string json = JsonSerializer.Serialize(new
+        {
+            success = true,
+            contract_version = 1,
+            applied_count = applied,
+            stale_count = stale,
+            rejected_count = rejected,
+            results
+        });
+
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+    }
+
+    [Theory]
+    [InlineData("http://api.dotrak.test/api/integrations/cs2-servers/sync")]
+    [InlineData("https://user:pass@api.dotrak.test/api/integrations/cs2-servers/sync")]
+    [InlineData("ftp://api.dotrak.test/sync")]
+    [InlineData("")]
+    public void TryValidateApiUrl_RejectsInsecureOrInvalidUrls(string rawUrl)
+    {
+        bool ok = SiteIntegrationSyncService.TryValidateApiUrl(rawUrl, out _, out _, out string? error);
+        Assert.False(ok);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Theory]
+    [InlineData("https://api.dotrak.test/api/integrations/cs2-servers", "https://api.dotrak.test/api/integrations/cs2-servers/sync", "https://api.dotrak.test/api/integrations/cs2-servers/health")]
+    [InlineData("https://api.dotrak.test/api/integrations/cs2-servers/sync", "https://api.dotrak.test/api/integrations/cs2-servers/sync", "https://api.dotrak.test/api/integrations/cs2-servers/health")]
+    [InlineData("https://api.dotrak.test/api/integrations/cs2-servers/health/", "https://api.dotrak.test/api/integrations/cs2-servers/sync", "https://api.dotrak.test/api/integrations/cs2-servers/health")]
+    public void TryValidateApiUrl_NormalizesHttpsEndpoints(string rawUrl, string expectedSync, string expectedHealth)
+    {
+        bool ok = SiteIntegrationSyncService.TryValidateApiUrl(rawUrl, out var syncUri, out var healthUri, out string? error);
+        Assert.True(ok, error);
+        Assert.Equal(expectedSync, syncUri!.ToString());
+        Assert.Equal(expectedHealth, healthUri!.ToString());
+    }
+
+    [Theory]
+    [InlineData("198.51.100.10", true)]
+    [InlineData("203.0.113.42", true)]
+    [InlineData("10.0.0.1", false)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("192.168.1.10", false)]
+    [InlineData("172.16.5.4", false)]
+    [InlineData("not-an-ip", false)]
+    public void PublicIpDiscoveryService_ValidatesPublicIPv4(string candidate, bool expected)
+    {
+        Assert.Equal(expected, PublicIpDiscoveryService.IsPublicIPv4(candidate));
+    }
+
+    [Fact]
+    public async Task PublicIpDiscoveryService_PreservesLastValidIpOnTransientFailureAndNeverInventsConfirmed()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 15, 0, 0, TimeSpan.Zero));
+        string? nextIp = "198.51.100.10";
+        var svc = new PublicIpDiscoveryService(
+            publicIpLoader: _ => Task.FromResult<string?>(nextIp),
+            timeProvider: clock);
+
+        var first = await svc.ResolveAsync(forceRefresh: true);
+        Assert.Equal("198.51.100.10", first.CurrentIp);
+        Assert.Equal("198.51.100.10", first.LastValidIp);
+        Assert.Equal(ExternalReachabilityState.Unverified, first.Reachability);
+        Assert.False(first.IsUsingCachedFallback);
+
+        nextIp = null;
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var afterFailure = await svc.ResolveAsync(forceRefresh: true);
+        Assert.Null(afterFailure.CurrentIp);
+        Assert.Equal("198.51.100.10", afterFailure.LastValidIp);
+        Assert.Equal(ExternalReachabilityState.Unavailable, afterFailure.Reachability);
+        Assert.True(afterFailure.IsUsingCachedFallback);
+    }
+
+    [Fact]
+    public void EvaluateInstanceHealth_DistinguishesProcessReadyIpAndReachability()
+    {
+        var stopped = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Stopped, "198.51.100.10", 27115, ExternalReachabilityState.Confirmed, SitePublishHealthRule.RequireCs2ReadyAndPublicIp);
+        Assert.Equal(SitePublishedInstanceStatus.Offline, stopped.PublishedStatus);
+        Assert.False(stopped.ProcessStarted);
+
+        var starting = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.ProcessCreated, "198.51.100.10", 27115, ExternalReachabilityState.Unverified, SitePublishHealthRule.RequireCs2ReadyAndPublicIp);
+        Assert.Equal(SitePublishedInstanceStatus.Starting, starting.PublishedStatus);
+        Assert.True(starting.ProcessStarted);
+        Assert.False(starting.Cs2Ready);
+
+        var readyStandard = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Ready, "198.51.100.10", 27115, ExternalReachabilityState.Unverified, SitePublishHealthRule.RequireCs2ReadyAndPublicIp);
+        Assert.Equal(SitePublishedInstanceStatus.Online, readyStandard.PublishedStatus);
+
+        var readyNoIp = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Ready, null, 27115, ExternalReachabilityState.Unavailable, SitePublishHealthRule.RequireCs2ReadyAndPublicIp);
+        Assert.Equal(SitePublishedInstanceStatus.Unconfirmed, readyNoIp.PublishedStatus);
+
+        var readyCgnat = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Ready, "198.51.100.10", 27115, ExternalReachabilityState.CgnatLikely, SitePublishHealthRule.RequireCs2ReadyAndPublicIp);
+        Assert.Equal(SitePublishedInstanceStatus.Unconfirmed, readyCgnat.PublishedStatus);
+
+        var readyStrictUnverified = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Ready, "198.51.100.10", 27115, ExternalReachabilityState.Unverified, SitePublishHealthRule.RequireExternalReachabilityConfirmed);
+        Assert.Equal(SitePublishedInstanceStatus.Unconfirmed, readyStrictUnverified.PublishedStatus);
+
+        var readyStrictConfirmed = SiteIntegrationSyncService.EvaluateInstanceHealth(
+            InstanceLifecycleState.Ready, "198.51.100.10", 27115, ExternalReachabilityState.Confirmed, SitePublishHealthRule.RequireExternalReachabilityConfirmed);
+        Assert.Equal(SitePublishedInstanceStatus.Online, readyStrictConfirmed.PublishedStatus);
+    }
+
+    [Fact]
+    public async Task StoreAndSanitizer_NeverExposeCredentialInPlaintext()
+    {
+        const string secret = "dotrak-super-secret-token-987654";
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent($"rejected token={secret} Bearer {secret}", Encoding.UTF8, "text/plain")
+            });
+        });
+
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 15, 0, 0, TimeSpan.Zero));
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("lab-01", "Lab 01", 27115, InstanceLifecycleState.Ready, 0, 12, "de_mirage")],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>("198.51.100.10"), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var save = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            Id: null,
+            Name: "Dotrak",
+            ApiUrl: "https://api.dotrak.test/api/integrations/cs2-servers",
+            InstallationId: "lab-node",
+            NewCredential: secret,
+            Enabled: true,
+            IsPaused: false,
+            HealthRule: SitePublishHealthRule.RequireCs2ReadyAndPublicIp,
+            HeartbeatIntervalSeconds: 60,
+            Mappings: [new SiteInstanceMappingInput("lab-01", 4976, true)]));
+
+        Assert.True(save.Succeeded);
+        Assert.NotNull(save.Site);
+        Assert.True(save.Site!.HasCredential);
+
+        string secretsRaw = await File.ReadAllTextAsync(Path.Combine(tempDir, SiteIntegrationStore.SecretsFileName));
+        string configRaw = await File.ReadAllTextAsync(Path.Combine(tempDir, SiteIntegrationStore.ConfigFileName));
+        Assert.DoesNotContain(secret, secretsRaw, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, configRaw, StringComparison.Ordinal);
+
+        string? raisedAlert = null;
+        svc.AlertRaised += (_, msg, _) => raisedAlert = msg;
+
+        var testRes = await svc.TestConnectionAsync(save.Site.Id);
+        Assert.False(testRes.Succeeded);
+        Assert.DoesNotContain(secret, testRes.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, JsonSerializer.Serialize(testRes.Site), StringComparison.Ordinal);
+
+        var syncRes = await svc.SyncNowAsync(save.Site.Id);
+        Assert.False(syncRes.Succeeded);
+        Assert.Equal(SiteConnectionState.AuthError, syncRes.Site!.ConnectionState);
+        Assert.NotNull(raisedAlert);
+        Assert.DoesNotContain(secret, raisedAlert!, StringComparison.Ordinal);
+
+        string sanitized = SensitiveDataSanitizer.SanitizeText($"site_token={secret} x-cs2-installation-id=abc123");
+        Assert.DoesNotContain(secret, sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc123", sanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SyncService_DeduplicatesIncreasesSequenceTestsDryRunAndUsesBoundedBackoff()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 15, 0, 0, TimeSpan.Zero));
+        var state = InstanceLifecycleState.Ready;
+        string ip = "198.51.100.10";
+        var sentRequests = new List<(string Method, string Path, string Body)>();
+        bool failNetwork = false;
+
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            if (failNetwork)
+                throw new HttpRequestException("Simulated network outage");
+
+            string body = req.Content is null ? "" : await req.Content.ReadAsStringAsync(ct);
+            sentRequests.Add((req.Method.Method, req.RequestUri!.AbsolutePath, body));
+
+            if (req.Method == HttpMethod.Get && req.RequestUri.AbsolutePath.EndsWith("/health", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"success\":true,\"contract_version\":1}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return OkSyncJson(applied: 1, stale: 0, rejected: 0, 4827);
+        });
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("lab-01", "Lab 01", 27115, state, 1, 12, "de_mirage")],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>(ip), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var save = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "node-1", "tok-123456", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("lab-01", 4827, true)]));
+        string siteId = save.Site!.Id;
+
+        var testOk = await svc.TestConnectionAsync(siteId);
+        Assert.True(testOk.Succeeded);
+        Assert.Equal(2, sentRequests.Count);
+        Assert.Contains("\"dry_run\":true", sentRequests[1].Body, StringComparison.Ordinal);
+
+        // First real push (seq 1)
+        var first = await svc.SyncNowAsync(siteId, forceIpRefresh: false);
+        Assert.True(first.Succeeded);
+        Assert.Equal(1, first.Site!.LastSequence);
+        Assert.Contains("\"sequence\":1", sentRequests[^1].Body, StringComparison.Ordinal);
+
+        // Event check with identical payload is deduplicated
+        int beforeDedup = sentRequests.Count;
+        await svc.RunDueSyncsAsync(forceChangeCheck: true);
+        Assert.Equal(beforeDedup, sentRequests.Count);
+
+        // IP change triggers push (seq 2)
+        ip = "203.0.113.42";
+        clock.Advance(TimeSpan.FromMinutes(6));
+        await svc.RunDueSyncsAsync(forceChangeCheck: true, forceIpRefresh: true);
+        Assert.Equal(beforeDedup + 1, sentRequests.Count);
+        Assert.Contains("203.0.113.42", sentRequests[^1].Body, StringComparison.Ordinal);
+        Assert.Contains("\"sequence\":2", sentRequests[^1].Body, StringComparison.Ordinal);
+
+        // Paused integration suppresses automatic pushes
+        await svc.SetPausedAsync(siteId, true);
+        state = InstanceLifecycleState.Stopped;
+        int beforePaused = sentRequests.Count;
+        await svc.RunDueSyncsAsync(forceChangeCheck: true);
+        Assert.Equal(beforePaused, sentRequests.Count);
+
+        // Resume and verify bounded exponential backoff on network outage
+        await svc.SetPausedAsync(siteId, false);
+        failNetwork = true;
+        int[] expectedDelays = [10, 20, 40, 80, 300];
+        foreach (int delay in expectedDelays)
+        {
+            var res = await svc.SyncNowAsync(siteId, forceIpRefresh: false);
+            Assert.False(res.Succeeded);
+            Assert.Equal(clock.GetUtcNow().AddSeconds(delay), res.Site!.NextSyncAtUtc);
+        }
+    }
+
+    [Fact]
+    public async Task SyncService_KeepsMultipleSitesIsolated()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 15, 0, 0, TimeSpan.Zero));
+        var callsByHost = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            string host = req.RequestUri!.Host;
+            callsByHost[host] = callsByHost.GetValueOrDefault(host) + 1;
+            if (host == "site-b.test")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(OkSyncJson(applied: 1, stale: 0, rejected: 0, 4976));
+        });
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("lab-01", "Lab 01", 27115, InstanceLifecycleState.Ready, 0, 12, "de_mirage")],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>("198.51.100.10"), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var a = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://site-a.test/api/integrations/cs2-servers",
+            "node-a", "tok-a", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("lab-01", 4976, true)]));
+        var b = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Secundario", "https://site-b.test/api/integrations/cs2-servers",
+            "node-b", "tok-b", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("lab-01", 4976, true)]));
+
+        await svc.RunDueSyncsAsync(forceChangeCheck: true);
+        var snap = await svc.GetSnapshotAsync();
+        var siteA = snap.Sites.Single(s => s.Id == a.Site!.Id);
+        var siteB = snap.Sites.Single(s => s.Id == b.Site!.Id);
+        Assert.Equal(SiteConnectionState.Active, siteA.ConnectionState);
+        Assert.Equal(SiteConnectionState.Offline, siteB.ConnectionState);
+        Assert.Equal(1, callsByHost["site-a.test"]);
+        Assert.Equal(1, callsByHost["site-b.test"]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(999)]
+    [InlineData(10000)]
+    public async Task SaveSiteAsync_RejectsInvalidOrLegacySiteServerIds(int invalidId)
+    {
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("lab-01", "Lab 01", 27115, InstanceLifecycleState.Ready, 0, 10, "de_mirage")],
+            debounceDelay: TimeSpan.Zero);
+
+        var res = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "node-1", "tok-1", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("lab-01", invalidId, true)]));
+
+        Assert.False(res.Succeeded);
+        Assert.Empty((await svc.GetSnapshotAsync()).Sites);
+    }
+
+    [Fact]
+    public async Task SaveSiteAsync_RejectsDuplicateSiteServerIdsWithinSameIntegration()
+    {
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () =>
+            [
+                new SiteIntegrationInstanceInput("lab-01", "Meu Servidor CS2", 27019, InstanceLifecycleState.Ready, 0, 10, "de_mirage"),
+                new SiteIntegrationInstanceInput("lab-02", "Meu Servidor CS2", 27015, InstanceLifecycleState.Ready, 0, 10, "de_mirage")
+            ],
+            debounceDelay: TimeSpan.Zero);
+
+        var res = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "node-1", "tok-1", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [
+                new SiteInstanceMappingInput("lab-01", 7633, true),
+                new SiteInstanceMappingInput("lab-02", 7633, true)
+            ]));
+
+        Assert.False(res.Succeeded);
+        Assert.Contains("duplicado", res.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty((await svc.GetSnapshotAsync()).Sites);
+    }
+
+    [Fact]
+    public async Task LegacyMappings_1And2_AreBlockedUntilExplicitlyTransitionedWithoutGuessingByName()
+    {
+        // Isolated simulation of real V2 profile shape (NEVER touches real %LOCALAPPDATA% profile).
+        var store = new SiteIntegrationStore(tempDir);
+        await store.SetCredentialAsync("site-dotrak-legacy", "legacy-secret-123");
+        await store.SaveAsync(new SiteIntegrationStoreDocument
+        {
+            SchemaVersion = 1,
+            Sites =
+            [
+                new PersistedSiteIntegrationRecord
+                {
+                    Id = "site-dotrak-legacy",
+                    Name = "Dotrak",
+                    ApiUrl = "https://api.dotrak.test/api/integrations/cs2-servers/sync",
+                    InstallationId = "node-legacy",
+                    Enabled = true,
+                    IsPaused = false,
+                    ConnectionState = SiteConnectionState.Active,
+                    Mappings =
+                    [
+                        new PersistedSiteInstanceState { ManagerInstanceId = "server-2b67eb61538f", SiteServerId = 1, Enabled = true },
+                        new PersistedSiteInstanceState { ManagerInstanceId = "server-71070503d9d8", SiteServerId = 2, Enabled = true }
+                    ]
+                }
+            ]
+        });
+
+        int syncRequestsSent = 0;
+        string? lastSentBody = null;
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 16, 0, 0, TimeSpan.Zero));
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/sync", StringComparison.Ordinal))
+            {
+                syncRequestsSent++;
+                lastSentBody = await req.Content!.ReadAsStringAsync(ct);
+            }
+            return OkSyncJson(applied: 1, stale: 0, rejected: 0, 7633);
+        });
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () =>
+            [
+                new SiteIntegrationInstanceInput("server-2b67eb61538f", "Meu Servidor CS2", 27019, InstanceLifecycleState.Ready, 0, 10, "de_mirage"),
+                new SiteIntegrationInstanceInput("server-71070503d9d8", "Meu Servidor CS2", 27015, InstanceLifecycleState.Ready, 0, 10, "de_mirage")
+            ],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>("198.51.100.10"), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var snap = await svc.GetSnapshotAsync();
+        var site = Assert.Single(snap.Sites);
+        Assert.Equal(SiteConnectionState.Degraded, site.ConnectionState);
+        Assert.Equal("Requer migração de ID", site.ConnectionStatusLabel);
+        Assert.All(site.Mappings, m => Assert.True(m.RequiresIdMigration));
+        Assert.Equal(27019, site.Mappings.Single(m => m.ManagerInstanceId == "server-2b67eb61538f").ManagerInstancePort);
+        Assert.Equal(27015, site.Mappings.Single(m => m.ManagerInstanceId == "server-71070503d9d8").ManagerInstancePort);
+
+        // Sync MUST be completely blocked when only legacy #1/#2 mappings exist.
+        var blocked = await svc.SyncNowAsync("site-dotrak-legacy");
+        Assert.False(blocked.Succeeded);
+        Assert.Equal(0, syncRequestsSent);
+
+        // Duplicate target IDs during explicit transition MUST be rejected.
+        var dupTransition = await svc.ApplyExplicitLegacyTransitionAsync("site-dotrak-legacy",
+        [
+            new SiteLegacyMappingTransitionItem("server-2b67eb61538f", 1, 7633),
+            new SiteLegacyMappingTransitionItem("server-71070503d9d8", 2, 7633)
+        ]);
+        Assert.False(dupTransition.Succeeded);
+
+        // Confirming ONLY one instance migrates that one while keeping the other legacy mapping blocked!
+        var partialTransition = await svc.ApplyExplicitLegacyTransitionAsync("site-dotrak-legacy",
+        [
+            new SiteLegacyMappingTransitionItem("server-71070503d9d8", 2, 7633)
+        ]);
+        Assert.True(partialTransition.Succeeded);
+
+        var partialSync = await svc.SyncNowAsync("site-dotrak-legacy");
+        Assert.False(partialSync.Succeeded);
+        Assert.Equal(1, syncRequestsSent);
+        Assert.NotNull(lastSentBody);
+        Assert.Contains("\"site_server_id\":7633", lastSentBody!, StringComparison.Ordinal);
+        Assert.DoesNotContain("server-2b67eb61538f", lastSentBody!, StringComparison.Ordinal);
+        Assert.Equal(SiteConnectionState.Degraded, partialSync.Site!.ConnectionState);
+    }
+}

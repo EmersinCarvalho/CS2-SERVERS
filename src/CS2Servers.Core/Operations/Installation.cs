@@ -107,6 +107,30 @@ public sealed class Installation
         return new(MaintenanceLockPath, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
+    public string GetInstanceMaintenanceLockPath(string instanceId)
+    {
+        string safe = string.Concat(instanceId.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
+        return Path.Combine(Root, "instances", safe, "instance-maintenance.lock");
+    }
+
+    public FileStream AcquireInstanceMaintenance(string instanceId)
+    {
+        string lockPath = GetInstanceMaintenanceLockPath(instanceId);
+        Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+        return new(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    public FileStream AcquireInstanceRuntime(string instanceId)
+    {
+        string lockPath = GetInstanceMaintenanceLockPath(instanceId);
+        Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+        if (!File.Exists(lockPath))
+        {
+            using var _ = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+        }
+        return new(lockPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
     public async Task<IReadOnlyList<InstallResult>> HistoryAsync()
     {
         if (!File.Exists(HistoryPath)) return [];

@@ -494,6 +494,7 @@ public partial class MainWindow
     private WorkerBridgeService? workerBridge;
     private bool workerModeActive;
     private bool workerSyncStarted;
+    private CS2Servers.Core.Integrations.SiteIntegrationSyncService? localSiteIntegrationSync;
 
     private IReadOnlyList<InstanceLaunchProfile> GetAllLaunchProfiles()
     {
@@ -1259,6 +1260,11 @@ public partial class MainWindow
                 break;
             }
 
+            case IpcEventKind.SiteIntegrationsChanged:
+                if (IntegrationsHost.Content is Views.IntegrationsView integView)
+                    _ = integView.RefreshAsync();
+                break;
+
             case IpcEventKind.GovernanceSettingsChanged:
                 _ = RefreshGovernanceAndNotificationsAsync();
                 break;
@@ -1407,6 +1413,11 @@ public partial class MainWindow
         if (centralUpdateCoordinator is not null)
         {
             try { centralUpdateCoordinator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+        if (localSiteIntegrationSync is not null)
+        {
+            try { localSiteIntegrationSync.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); } catch { }
+            localSiteIntegrationSync = null;
         }
         if (pluginAutoUpdate is not null)
         {
@@ -2503,6 +2514,55 @@ public partial class MainWindow
         NavigateToSection(NavSection.History);
     }
 
+    private void OpenIntegrations(object sender, RoutedEventArgs e)
+    {
+        NavigateToSection(NavSection.Integrations);
+    }
+
+    private async Task<CS2Servers.Core.Integrations.SiteIntegrationSyncService> EnsureLocalSiteIntegrationSyncAsync(CancellationToken token)
+    {
+        if (localSiteIntegrationSync is null)
+        {
+            localSiteIntegrationSync = new CS2Servers.Core.Integrations.SiteIntegrationSyncService(
+                AppMetadata.GetProfileDirectory(),
+                () => panel.AllInstances
+                    .Where(v => v.IsProfileMode)
+                    .Select(v => new CS2Servers.Core.Integrations.SiteIntegrationInstanceInput(
+                        v.Data.Id,
+                        v.Data.Name,
+                        v.Data.Port,
+                        v.LifecycleState,
+                        v.ConfirmedPlayersCount,
+                        v.Data.MaxPlayers,
+                        v.ConfirmedMapId))
+                    .ToArray(),
+                isWorkerOnlineProvider: () => false);
+            await localSiteIntegrationSync.InitializeAsync(startBackgroundLoop: false, token);
+        }
+        return localSiteIntegrationSync;
+    }
+
+    private Views.IntegrationsView CreateIntegrationsView() => new(
+        panel,
+        async token => workerModeActive && workerBridge is not null
+            ? await workerBridge.GetSiteIntegrationsAsync(token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).GetSnapshotAsync(token),
+        async (req, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.SaveSiteIntegrationAsync(req, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SaveSiteAsync(req, token),
+        async (id, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.DeleteSiteIntegrationAsync(id, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).DeleteSiteAsync(id, token),
+        async (id, paused, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.SetSiteIntegrationPausedAsync(id, paused, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SetPausedAsync(id, paused, token),
+        async (id, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.TestSiteIntegrationAsync(id, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).TestConnectionAsync(id, token),
+        async (id, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.SyncSiteIntegrationNowAsync(id, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SyncNowAsync(id, token: token));
+
     private void ToggleNotificationCenterClick(object sender, RoutedEventArgs e)
     {
         panel.IsNotificationCenterOpen = !panel.IsNotificationCenterOpen;
@@ -2795,6 +2855,7 @@ public partial class MainWindow
             case "MapsWorkshop": NavigateToSection(NavSection.MapsWorkshop); break;
             case "Backups": NavigateToSection(NavSection.Backups); break;
             case "History": NavigateToSection(NavSection.History); break;
+            case "Integrations": NavigateToSection(NavSection.Integrations); break;
             case "Servers": NavigateToSection(NavSection.Servers); break;
             default:
                 NavigateToSection(NavSection.Settings);

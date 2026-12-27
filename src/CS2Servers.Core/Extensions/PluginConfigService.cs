@@ -6,33 +6,82 @@ namespace CS2Servers.Core.Extensions;
 
 public sealed class PluginConfigService
 {
-    public IReadOnlyList<PluginConfigFileInfo> DiscoverConfigs(Installation? installation, string? pluginNameFilter = null)
+    public IReadOnlyList<PluginConfigFileInfo> DiscoverConfigs(
+        Installation? installation,
+        string? pluginNameFilter = null,
+        PluginScopeKind? scopeFilter = null,
+        string? instanceIdFilter = null)
     {
         if (installation is null) return [];
-        string addonsRoot = Path.Combine(installation.BaseDirectory, "game", "csgo", "addons");
-        if (!Directory.Exists(addonsRoot)) return [];
-
-        var roots = new List<string>
-        {
-            Path.Combine(addonsRoot, "metamod"),
-            Path.Combine(addonsRoot, "counterstrikesharp", "configs"),
-            Path.Combine(addonsRoot, "cs2fixes", "cfg"),
-            Path.Combine(addonsRoot, "cs2fixes", "configs")
-        };
-
         var files = new List<PluginConfigFileInfo>();
-        foreach (string dir in roots.Where(Directory.Exists))
+
+        bool includeShared = scopeFilter is null or PluginScopeKind.Global or PluginScopeKind.LegacyShared;
+        bool includePerInstance = scopeFilter is null or PluginScopeKind.PerInstance;
+
+        if (includeShared)
         {
-            foreach (string path in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+            string addonsRoot = Path.Combine(installation.BaseDirectory, "game", "csgo", "addons");
+            if (Directory.Exists(addonsRoot))
             {
-                if (TryGetFormat(path, out var format))
+                var roots = new List<string>
                 {
-                    string rel = Path.GetRelativePath(addonsRoot, path);
-                    if (!string.IsNullOrWhiteSpace(pluginNameFilter) &&
-                        !rel.Contains(pluginNameFilter, StringComparison.OrdinalIgnoreCase))
+                    Path.Combine(addonsRoot, "metamod"),
+                    Path.Combine(addonsRoot, "counterstrikesharp", "configs"),
+                    Path.Combine(addonsRoot, "cs2fixes", "cfg"),
+                    Path.Combine(addonsRoot, "cs2fixes", "configs")
+                };
+
+                foreach (string dir in roots.Where(Directory.Exists))
+                {
+                    foreach (string path in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+                    {
+                        if (DirectoryJunctionHelper.IsReparsePoint(path)) continue;
+                        if (TryGetFormat(path, out var format))
+                        {
+                            string rel = Path.GetRelativePath(addonsRoot, path);
+                            if (!string.IsNullOrWhiteSpace(pluginNameFilter) &&
+                                !rel.Contains(pluginNameFilter, StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            var fileScope = scopeFilter == PluginScopeKind.LegacyShared
+                                ? PluginScopeKind.LegacyShared
+                                : PluginScopeKind.Global;
+                            string labelPrefix = scopeFilter == PluginScopeKind.LegacyShared ? "[Legado] " : "[Global] ";
+                            files.Add(new PluginConfigFileInfo(path, labelPrefix + rel, format, File.Exists(path + ".bak"), fileScope, null));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (includePerInstance)
+        {
+            string instancesDir = Path.Combine(installation.Root, "instances");
+            if (Directory.Exists(instancesDir))
+            {
+                foreach (string instDir in Directory.EnumerateDirectories(instancesDir))
+                {
+                    string instId = Path.GetFileName(instDir);
+                    if (!string.IsNullOrWhiteSpace(instanceIdFilter) &&
+                        !string.Equals(instId, instanceIdFilter, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    files.Add(new PluginConfigFileInfo(path, rel, format, File.Exists(path + ".bak")));
+                    string cfgRoot = Path.Combine(instDir, "plugins-store", "configs");
+                    if (!Directory.Exists(cfgRoot)) continue;
+
+                    foreach (string path in Directory.EnumerateFiles(cfgRoot, "*.*", SearchOption.AllDirectories))
+                    {
+                        if (DirectoryJunctionHelper.IsReparsePoint(path)) continue;
+                        if (TryGetFormat(path, out var format))
+                        {
+                            string rel = Path.GetRelativePath(cfgRoot, path);
+                            if (!string.IsNullOrWhiteSpace(pluginNameFilter) &&
+                                !rel.Contains(pluginNameFilter, StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            files.Add(new PluginConfigFileInfo(path, $"[{instId}] {rel}", format, File.Exists(path + ".bak"), PluginScopeKind.PerInstance, instId));
+                        }
+                    }
                 }
             }
         }
@@ -159,10 +208,23 @@ public sealed class PluginConfigService
 
     private static void EnsureInsideAddonsConfigs(Installation installation, string filePath)
     {
-        string addonsRoot = Path.GetFullPath(Path.Combine(installation.BaseDirectory, "game", "csgo", "addons")) + Path.DirectorySeparatorChar;
         string target = Path.GetFullPath(filePath);
-        if (!target.StartsWith(addonsRoot, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("Caminho de configuração fora da pasta addons da base V2.");
+        string addonsRoot = Path.GetFullPath(Path.Combine(installation.BaseDirectory, "game", "csgo", "addons")) + Path.DirectorySeparatorChar;
+        if (target.StartsWith(addonsRoot, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        string instancesRoot = Path.GetFullPath(Path.Combine(installation.Root, "instances")) + Path.DirectorySeparatorChar;
+        if (target.StartsWith(instancesRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            string rel = target[instancesRoot.Length..];
+            string[] parts = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (parts.Length >= 4 &&
+                string.Equals(parts[1], "plugins-store", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parts[2], "configs", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        throw new UnauthorizedAccessException("Caminho de configuração fora das áreas permitidas de plugins da base V2.");
     }
 
     private static string? ValidateQuotesPerLine(string content, string commentPrefix)

@@ -40,7 +40,8 @@ public sealed class PluginConfigEditorWindow : Window
         Installation installation,
         PluginConfigService service,
         IReadOnlyList<PluginConfigFileInfo> files,
-        bool hasActiveInstances)
+        bool hasActiveInstances,
+        string? initialFilePath = null)
     {
         this.installation = installation;
         this.service = service;
@@ -265,7 +266,19 @@ public sealed class PluginConfigEditorWindow : Window
         {
             if (files.Count > 0)
             {
-                fileCombo.SelectedIndex = 0;
+                int initialIndex = 0;
+                if (!string.IsNullOrWhiteSpace(initialFilePath))
+                {
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        if (string.Equals(files[i].FilePath, initialFilePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            initialIndex = i;
+                            break;
+                        }
+                    }
+                }
+                fileCombo.SelectedIndex = initialIndex;
                 await LoadSelectedAsync();
             }
             else

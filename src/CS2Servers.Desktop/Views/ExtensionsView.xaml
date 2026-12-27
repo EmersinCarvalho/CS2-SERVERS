@@ -44,7 +44,7 @@
             <Setter Property="BorderBrush" Value="{StaticResource BorderDefault}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
-            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Padding" Value="10,5"/>
             <Setter Property="Margin" Value="0,2,8,2"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -85,7 +85,7 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- Row 0: Progresso ativo (APENAS durante operação em curso) + Banner de erro/alerta dispensável -->
+        <!-- Row 0: Progresso ativo (apenas durante operação em curso) + Banner de erro/alerta dispensável -->
         <StackPanel Grid.Row="0">
             <Border x:Name="ActiveOperationBanner" Style="{StaticResource InfoBannerBorder}"
                     Margin="0,0,0,8" Visibility="Collapsed"
@@ -122,20 +122,16 @@
             </Border>
         </StackPanel>
 
-        <!-- Row 1: Faixa compacta de estado Metamod:Source & CounterStrikeSharp + utilitários RCON/Configurações -->
+        <!-- Row 1: Faixa mínima de saúde das dependências (sem repetir versões dos cartões) + utilitários -->
         <DockPanel x:Name="FrameworkStripDock" Grid.Row="1" Margin="0,0,0,8" LastChildFill="True">
             <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,6,2">
-                    <TextBlock Text="RCON:" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                    <ComboBox x:Name="ExtInstanceSwitcher" MinWidth="130" MaxWidth="185" Padding="7,4" FontSize="12"
-                              AutomationProperties.Name="Instância para consulta RCON"
-                              AutomationProperties.AutomationId="ExtInstanceSwitcher">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate DataType="{x:Type vm:InstanceViewModel}">
-                                <TextBlock Text="{Binding Data.Name}" TextTrimming="CharacterEllipsis"/>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
+                    <TextBlock Text="Servidor:" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                    <ComboBox x:Name="ExtInstanceSwitcher" MinWidth="150" MaxWidth="220" Padding="7,4" FontSize="12"
+                              SelectionChanged="OnInstanceViewChanged"
+                              ToolTip="Selecione um servidor para ver apenas os plugins que ele carregará e consultar RCON"
+                              AutomationProperties.Name="Vista efetiva por servidor e consulta RCON"
+                              AutomationProperties.AutomationId="ExtInstanceSwitcher"/>
                 </StackPanel>
                 <Button x:Name="CheckServerPluginsBtn" Content="Verificar RCON" Click="CheckServerPluginsClick"
                         Padding="9,5" Margin="0,2,6,2" FontSize="12"
@@ -148,39 +144,31 @@
             </WrapPanel>
 
             <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="Dependências:" FontSize="11.5" Foreground="{StaticResource TextTertiary}"
+                           VerticalAlignment="Center" Margin="0,2,8,2"/>
                 <Button x:Name="FrameworkStripMetamodBtn" Style="{StaticResource FrameworkChipButton}"
                         Click="OnFrameworkStripMetamodClick"
-                        AutomationProperties.Name="Selecionar Metamod:Source"
+                        AutomationProperties.Name="Abrir detalhes de Metamod:Source"
                         AutomationProperties.AutomationId="FrameworkStripMetamodBtn">
                     <StackPanel Orientation="Horizontal">
-                        <Border Width="22" Height="22" CornerRadius="5" Background="{StaticResource AccentPrimarySubtle}" Margin="0,0,8,0">
-                            <TextBlock Text="MM" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource AccentPrimary}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <TextBlock Text="Metamod:Source" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="StripMetamodVersion" Text="—" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <Border x:Name="StripMetamodPill" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
-                            <TextBlock x:Name="StripMetamodState" Text="Não instalado" FontSize="10.5" FontWeight="SemiBold"/>
-                        </Border>
+                        <Ellipse x:Name="StripMetamodDot" Width="8" Height="8" Fill="{StaticResource TextTertiary}"
+                                 VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock Text="Metamod:Source" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="StripMetamodState" Text="Não instalado" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                                   VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
 
                 <Button x:Name="FrameworkStripCssBtn" Style="{StaticResource FrameworkChipButton}"
                         Click="OnFrameworkStripCssClick"
-                        AutomationProperties.Name="Selecionar CounterStrikeSharp"
+                        AutomationProperties.Name="Abrir detalhes de CounterStrikeSharp"
                         AutomationProperties.AutomationId="FrameworkStripCssBtn">
                     <StackPanel Orientation="Horizontal">
-                        <Border Width="22" Height="22" CornerRadius="5" Background="{StaticResource StatusInfoSubtle}" Margin="0,0,8,0">
-                            <TextBlock Text="C#" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource StatusInfo}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <TextBlock Text="CounterStrikeSharp" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="StripCssVersion" Text="—" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <Border x:Name="StripCssPill" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
-                            <TextBlock x:Name="StripCssState" Text="Não instalado" FontSize="10.5" FontWeight="SemiBold"/>
-                        </Border>
+                        <Ellipse x:Name="StripCssDot" Width="8" Height="8" Fill="{StaticResource TextTertiary}"
+                                 VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock Text="CounterStrikeSharp" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="StripCssState" Text="Não instalado" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                                   VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
             </WrapPanel>
@@ -219,13 +207,13 @@
 
         <!-- Row 3: Barra única de pesquisa e filtros -->
         <WrapPanel Grid.Row="3" Margin="0,0,0,8" VerticalAlignment="Center">
-            <TextBox x:Name="ComponentSearchBox" Width="255" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
+            <TextBox x:Name="ComponentSearchBox" Width="232" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
                      controls:TextBoxAssist.Placeholder="Pesquisar nome, autor, repo ou versão…"
                      TextChanged="OnFilterChanged"
                      KeyDown="OnSearchKeyDown"
                      AutomationProperties.Name="Pesquisar componentes ou histórico"
                      AutomationProperties.AutomationId="ComponentSearchBox"/>
-            <ComboBox x:Name="CategoryFilterBox" Width="158" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
+            <ComboBox x:Name="CategoryFilterBox" Width="178" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
                       SelectionChanged="OnFilterChanged" SelectedIndex="0"
                       AutomationProperties.Name="Filtrar por categoria"
                       AutomationProperties.AutomationId="CategoryFilterBox">
@@ -233,6 +221,15 @@
                 <ComboBoxItem Content="Frameworks"/>
                 <ComboBoxItem Content="Extensões"/>
                 <ComboBoxItem Content="Plugins"/>
+            </ComboBox>
+            <ComboBox x:Name="ScopeFilterBox" Width="178" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
+                      SelectionChanged="OnFilterChanged" SelectedIndex="0"
+                      AutomationProperties.Name="Filtrar por âmbito"
+                      AutomationProperties.AutomationId="ScopeFilterBox">
+                <ComboBoxItem Content="Todos os âmbitos"/>
+                <ComboBoxItem Content="Global"/>
+                <ComboBoxItem Content="Por instância"/>
+                <ComboBoxItem Content="Legado (por migrar)"/>
             </ComboBox>
             <ComboBox x:Name="StateFilterBox" Width="182" Padding="8,5" Margin="0,2,8,2" FontSize="12.5"
                       SelectionChanged="OnFilterChanged" SelectedIndex="0"
@@ -263,241 +260,243 @@
                        AutomationProperties.AutomationId="ComponentCountText"/>
         </WrapPanel>
 
-        <!-- Row 4: Área Master-Detail (Lista compacta + Painel de detalhes à direita) -->
-        <Grid x:Name="MasterDetailGrid" Grid.Row="4">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition x:Name="DetailPanelColumn" Width="0"/>
-            </Grid.ColumnDefinitions>
-
-            <!-- Coluna 0: Lista compacta / Histórico / Estado vazio -->
-            <Grid Grid.Column="0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-
-                <!-- Cabeçalho de colunas da lista compacta -->
-                <Border x:Name="ListHeaderStrip" Grid.Row="0"
-                        Background="{StaticResource BgSidebar}"
-                        BorderBrush="{StaticResource BorderDefault}" BorderThickness="1,1,1,0"
-                        CornerRadius="7,7,0,0" Padding="12,7">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="2.4*" MinWidth="170"/>
-                            <ColumnDefinition Width="0.9*" MinWidth="78"/>
-                            <ColumnDefinition Width="1.25*" MinWidth="108"/>
-                            <ColumnDefinition Width="1.15*" MinWidth="98"/>
-                            <ColumnDefinition Width="104"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="COMPONENTE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}"/>
-                        <TextBlock Grid.Column="1" Text="VERSÃO" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}"/>
-                        <TextBlock Grid.Column="2" Text="ESTADO" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}"/>
-                        <TextBlock Grid.Column="3" Text="ATUALIZAÇÃO" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}"/>
-                        <TextBlock Grid.Column="4" Text="AÇÃO" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}" HorizontalAlignment="Right"/>
-                    </Grid>
-                </Border>
-
-                <!-- Lista compacta virtualizada de componentes -->
-                <ListBox x:Name="ComponentsList" Grid.Row="1"
-                         Background="{StaticResource BgCard}"
-                         BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
-                         VirtualizingPanel.IsVirtualizing="True"
-                         VirtualizingPanel.VirtualizationMode="Recycling"
-                         ScrollViewer.CanContentScroll="True"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         SelectionChanged="OnComponentSelectionChanged"
-                         PreviewMouseLeftButtonUp="OnComponentListMouseUp"
-                         KeyDown="OnComponentListKeyDown"
-                         AutomationProperties.Name="Lista de plugins, frameworks e extensões"
-                         AutomationProperties.AutomationId="ComponentsList">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                            <Setter Property="Padding" Value="0"/>
-                            <Setter Property="Margin" Value="0"/>
-                            <Setter Property="Cursor" Value="Hand"/>
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ListBoxItem">
-                                        <Border x:Name="RowBorder" Background="Transparent"
-                                                BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1"
-                                                Padding="12,9">
-                                            <ContentPresenter/>
+        <!-- Row 4: Grelha responsiva de cartões quadrados/uniformes (3 / 2 / 1 colunas) + Histórico + Estado vazio -->
+        <Grid Grid.Row="4">
+            <ListBox x:Name="ComponentsList"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     Padding="0"
+                     Margin="-6,0,-6,0"
+                     ScrollViewer.CanContentScroll="False"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     SelectionChanged="OnComponentSelectionChanged"
+                     PreviewMouseLeftButtonUp="OnComponentListMouseUp"
+                     KeyDown="OnComponentListKeyDown"
+                     AutomationProperties.Name="Grelha de plugins, frameworks e extensões"
+                     AutomationProperties.AutomationId="ComponentsList">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Columns="{Binding CardGridColumns, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                     VerticalAlignment="Top"/>
+                    </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="Margin" Value="6"/>
+                        <Setter Property="MinHeight" Value="214"/>
+                        <Setter Property="Cursor" Value="Hand"/>
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Grid>
+                                        <Border x:Name="CardBorder"
+                                                Background="{StaticResource BgCard}"
+                                                BorderBrush="{StaticResource BorderDefault}"
+                                                BorderThickness="1"
+                                                CornerRadius="10"
+                                                Padding="16,15">
+                                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
                                         </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="RowBorder" Property="Background" Value="{StaticResource BgCardHover}"/>
-                                            </Trigger>
-                                            <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="RowBorder" Property="Background" Value="{StaticResource AccentPrimarySubtle}"/>
-                                                <Setter TargetName="RowBorder" Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
-                                                <Setter TargetName="RowBorder" Property="BorderThickness" Value="2,0,0,1"/>
-                                            </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                                <Setter TargetName="RowBorder" Property="Background" Value="{StaticResource BgCardHover}"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate DataType="{x:Type vm:ExtensionComponentItem}">
-                            <Grid MinHeight="38">
+                                        <Border x:Name="FocusRing"
+                                                CornerRadius="11"
+                                                Margin="-2"
+                                                BorderBrush="{StaticResource FocusRingBrush}"
+                                                BorderThickness="1.5"
+                                                Visibility="Collapsed"
+                                                IsHitTestVisible="False"/>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="CardBorder" Property="Background" Value="{StaticResource BgCardHover}"/>
+                                            <Setter TargetName="CardBorder" Property="BorderBrush" Value="#38506B"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="CardBorder" Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate DataType="{x:Type vm:ExtensionComponentItem}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Topo: ícone, nome, tipo e versão instalada -->
+                            <Grid Grid.Row="0" Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="2.4*" MinWidth="170"/>
-                                    <ColumnDefinition Width="0.9*" MinWidth="78"/>
-                                    <ColumnDefinition Width="1.25*" MinWidth="108"/>
-                                    <ColumnDefinition Width="1.15*" MinWidth="98"/>
-                                    <ColumnDefinition Width="104"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
 
-                                <!-- Nome + ícone + tipo -->
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                    <Border Width="28" Height="28" CornerRadius="6"
-                                            Background="{Binding IconBackground}"
-                                            BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
-                                            Margin="0,0,9,0">
-                                        <TextBlock Text="{Binding IconGlyph}" FontSize="10.5" FontWeight="Bold"
-                                                   Foreground="{Binding IconForeground}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimary}"
-                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-                                        <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                                            <TextBlock Text="{Binding CategoryLabel}" FontSize="11" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text=" · " FontSize="11" Foreground="{StaticResource TextTertiary}">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasRconIndicator}" Value="False">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                            <TextBlock Text="{Binding ShortRconTag}" FontSize="10.5" FontWeight="SemiBold"
-                                                       Foreground="{Binding ServerLoadBrush}">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasRconIndicator}" Value="False">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </StackPanel>
-
-                                <!-- Versão instalada -->
-                                <TextBlock Grid.Column="1" Text="{Binding InstalledVersion}" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
-
-                                <!-- Estado preciso -->
-                                <Border Grid.Column="2" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        CornerRadius="5" Padding="7,2" Background="{Binding InstallStateBg}" Margin="0,0,6,0">
-                                    <TextBlock Text="{Binding InstallStateLabel}" FontSize="10.5" FontWeight="SemiBold"
-                                               Foreground="{Binding InstallStateBrush}" TextTrimming="CharacterEllipsis"/>
+                                <Border Grid.Column="0" Width="36" Height="36" CornerRadius="8"
+                                        Background="{Binding IconBackground}"
+                                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                                        Margin="0,0,11,0" VerticalAlignment="Top">
+                                    <TextBlock Text="{Binding IconGlyph}" FontSize="11.5" FontWeight="Bold"
+                                               Foreground="{Binding IconForeground}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
 
-                                <!-- Atualização disponível -->
-                                <TextBlock Grid.Column="3" Text="{Binding UpdateColumnText}" FontSize="11.5"
-                                           Foreground="{Binding UpdateColumnBrush}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimary}"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Name}"/>
+                                    <TextBlock Text="{Binding CategoryLabel}" FontSize="11.5"
+                                               Foreground="{StaticResource TextTertiary}" Margin="0,2,0,0"/>
+                                </StackPanel>
 
-                                <!-- Ação principal -->
-                                <Button Grid.Column="4" Content="{Binding PrimaryActionLabel}"
-                                        Tag="{Binding}" Click="OnRowPrimaryActionClick"
-                                        Padding="10,5" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                        MinWidth="82">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <TextBlock Grid.Column="2" Text="{Binding InstalledVersion}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Top" Margin="0,2,0,0"
+                                           ToolTip="{Binding InstalledVersionTooltip}"/>
+                            </Grid>
+
+                            <!-- Meio: estado de verificação, âmbito, atualização (quando existir) e última verificação (quando conhecida) -->
+                            <StackPanel Grid.Row="1" VerticalAlignment="Top">
+                                <WrapPanel Margin="0,0,0,6">
+                                    <Border CornerRadius="5" Padding="8,2.5" Margin="0,0,6,5"
+                                            Background="{Binding InstallStateBg}">
+                                        <TextBlock Text="{Binding InstallStateLabel}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{Binding InstallStateBrush}"/>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="8,2.5" Margin="0,0,0,5"
+                                            Background="{Binding ScopeBadgeBackground}">
+                                        <TextBlock Text="{Binding ScopeBadgeText}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{Binding ScopeBadgeForeground}"
+                                                   ToolTip="{Binding ScopeDetail}"/>
+                                    </Border>
+                                </WrapPanel>
+
+                                <!-- Atualização disponível (apenas quando existir) -->
+                                <Border CornerRadius="5" Padding="8,3" Margin="0,0,0,6" HorizontalAlignment="Left"
+                                        Background="{StaticResource StatusWarningSubtle}"
+                                        BorderBrush="{StaticResource StatusWarning}" BorderThickness="1">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsPrimaryActionHighlighted}" Value="True">
-                                                    <Setter Property="Background" Value="{StaticResource AccentPrimary}"/>
-                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
-                                                    <Setter Property="Foreground" Value="{StaticResource AccentOnPrimary}"/>
+                                                <DataTrigger Binding="{Binding ShowCardUpdateBadge}" Value="False">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </Button.Style>
-                                </Button>
-                            </Grid>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding CardUpdateText}" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{StaticResource StatusWarning}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </Border>
 
-                <!-- Lista do separador Histórico -->
-                <ListBox x:Name="HistoryList" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed"
-                         Background="{StaticResource BgCard}"
-                         BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
-                         VirtualizingPanel.IsVirtualizing="True"
-                         VirtualizingPanel.VirtualizationMode="Recycling"
-                         ScrollViewer.CanContentScroll="True"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         AutomationProperties.Name="Histórico de operações e atualizações de extensões"
-                         AutomationProperties.AutomationId="ExtHistoryList">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                            <Setter Property="Padding" Value="0"/>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="12,8">
-                                <DockPanel LastChildFill="True">
-                                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,2" Margin="0,0,10,0"
-                                            VerticalAlignment="Center" Background="{Binding BadgeBackground}">
-                                        <TextBlock Text="{Binding Category}" FontSize="10.5" FontWeight="SemiBold"
-                                                   Foreground="{Binding BadgeForeground}"/>
-                                    </Border>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="11"
-                                               Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                                   TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </DockPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                                <!-- Última verificação (apenas quando conhecida) -->
+                                <TextBlock Text="{Binding CardLastCheckedText}" FontSize="11"
+                                           Foreground="{StaticResource TextTertiary}"
+                                           TextTrimming="CharacterEllipsis" Margin="0,1,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasLastCheckedTime}" Value="False">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
 
-                <!-- Estado vazio com ação útil -->
-                <Border x:Name="EmptyStatePanel" Grid.Row="1" Visibility="Collapsed"
-                        Style="{StaticResource EmptyStateBorder}"
-                        VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24" MaxWidth="420"
-                        AutomationProperties.AutomationId="ExtEmptyStatePanel">
-                    <StackPanel HorizontalAlignment="Center">
-                        <TextBlock x:Name="EmptyStateTitle" Text="Nenhum componente encontrado"
-                                   FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
-                                   TextAlignment="Center" Margin="0,0,0,4"/>
-                        <TextBlock x:Name="EmptyStateDetail" Text=""
-                                   Style="{StaticResource CaptionText}" TextWrapping="Wrap"
-                                   TextAlignment="Center" Margin="0,0,0,12"/>
-                        <Button x:Name="EmptyStateActionBtn" Content="Verificar atualizações"
-                                Style="{StaticResource PrimaryButton}" Padding="12,6" FontSize="12"
-                                HorizontalAlignment="Center" Click="OnEmptyStateActionClick"
-                                AutomationProperties.AutomationId="ExtEmptyStateActionBtn"/>
-                    </StackPanel>
-                </Border>
-            </Grid>
+                            <!-- Rodapé: ação principal clara (Detalhes / Configurar / Instalar) -->
+                            <Button Grid.Row="2" Content="{Binding CardPrimaryActionLabel}"
+                                    Tag="{Binding}" Click="OnCardPrimaryActionClick"
+                                    Padding="12,7" FontSize="12.5" FontWeight="SemiBold"
+                                    HorizontalAlignment="Stretch" Margin="0,12,0,0"
+                                    AutomationProperties.Name="{Binding CardPrimaryActionAutomationName}">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCardPrimaryHighlighted}" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource AccentPrimary}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource AccentPrimary}"/>
+                                                <Setter Property="Foreground" Value="{StaticResource AccentOnPrimary}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
 
-            <!-- Coluna 1: Painel inline de detalhes (visível >= 820px quando há item selecionado) -->
-            <controls:ExtensionDetailPanel x:Name="InlineDetailPanel" Grid.Column="1" Margin="12,0,0,0"
-                                           ShowCloseButton="True" Visibility="Collapsed"/>
+            <!-- Lista do separador Histórico -->
+            <ListBox x:Name="HistoryList" Visibility="Collapsed"
+                     Background="{StaticResource BgCard}"
+                     BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling"
+                     ScrollViewer.CanContentScroll="True"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     AutomationProperties.Name="Histórico de operações e atualizações de extensões"
+                     AutomationProperties.AutomationId="ExtHistoryList">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="0"/>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="12,8">
+                            <DockPanel LastChildFill="True">
+                                <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,2" Margin="0,0,10,0"
+                                        VerticalAlignment="Center" Background="{Binding BadgeBackground}">
+                                    <TextBlock Text="{Binding Category}" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{Binding BadgeForeground}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="11"
+                                           Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
+                                               TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <!-- Estado vazio com ação útil -->
+            <Border x:Name="EmptyStatePanel" Visibility="Collapsed"
+                    Style="{StaticResource EmptyStateBorder}"
+                    VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24" MaxWidth="440"
+                    AutomationProperties.AutomationId="ExtEmptyStatePanel">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock x:Name="EmptyStateTitle" Text="Nenhum componente encontrado"
+                               FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                               TextAlignment="Center" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="EmptyStateDetail" Text=""
+                               Style="{StaticResource CaptionText}" TextWrapping="Wrap"
+                               TextAlignment="Center" Margin="0,0,0,12"/>
+                    <Button x:Name="EmptyStateActionBtn" Content="Verificar atualizações"
+                            Style="{StaticResource PrimaryButton}" Padding="12,6" FontSize="12"
+                            HorizontalAlignment="Center" Click="OnEmptyStateActionClick"
+                            AutomationProperties.AutomationId="ExtEmptyStateActionBtn"/>
+                </StackPanel>
+            </Border>
         </Grid>
     </Grid>
 </UserControl>

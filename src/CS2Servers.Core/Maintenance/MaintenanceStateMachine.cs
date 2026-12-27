@@ -55,6 +55,7 @@ public static class MaintenanceStateMachine
         MaintenanceOperationKind.PluginInstall => "Instalação de plugin",
         MaintenanceOperationKind.PluginUpdate => "Atualização de plugin",
         MaintenanceOperationKind.PluginRemove => "Remoção de plugin",
+        MaintenanceOperationKind.PluginScopeChange => "Alteração de âmbito de plugin",
         MaintenanceOperationKind.WorkshopUpdate => "Atualização Workshop",
         MaintenanceOperationKind.Backup => "Backup",
         MaintenanceOperationKind.Restore => "Restauro",

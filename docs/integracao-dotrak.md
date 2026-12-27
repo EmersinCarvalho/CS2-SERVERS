@@ -1,0 +1,139 @@
+# Integração automática com o Dotrak (e outros sites)
+
+[Voltar ao índice](README.md) · [Voltar ao projeto](../README.md) · [ID único de 4 dígitos (`1000–9999`)](integracao-dotrak-id-4-digitos.md)
+
+Este documento descreve a sincronização automática 24/7 entre o **CS2 Servers V2** (`CS2Servers.Worker` + página **Integrações** no Desktop) e o site **Dotrak** (`C:\Users\EmersonPc\Documents\GitHub\dotrak`).
+
+## Arquitetura e fluxo 24/7
+
+```text
+CS2Servers.Worker (motor autónomo, sem depender da janela WPF)
+  ├─ PublicIpDiscoveryService (consulta controlada IPv4 público, cache 5 min)
+  ├─ SiteIntegrationStore (site-integrations.json + site-integrations.secrets.protected via DPAPI CurrentUser)
+  └─ SiteIntegrationSyncService (debounce 1,5 s, heartbeat 60 s, dedup, backoff exponencial limitado)
+        │  HTTPS + Bearer + X-CS2-Installation-Id
+        ▼
+dotrak/backend (/api/integrations/cs2-servers/health e /sync)
+        │  UPDATE servidores (anti-replay por sequence/observed_at_utc, preserva manutencao)
+        ▼
+dotrak/frontend (Servers.tsx — GET /api/servers a cada 30 s, expiração após 180 s → Desatualizado)
+```
+
+- Quando o **Worker** está ativo, as alterações de IP público e de estado das instâncias (`Ready` / `ProcessCreated` / `Stopped` / `Failed`) são enviadas mesmo com a janela do **CS2 Servers V2** completamente fechada.
+- Quando o **Worker** não está ativo (modo local no Desktop), a página **Integrações** continua acessível para consultar/editar configurações e testar ligações manuais, mas indica explicitamente que o **Worker 24/7** está offline e não executa envios contínuos em segundo plano.
+
+## Contrato de API v1
+
+- **Endpoints:**
+  - `GET /api/integrations/cs2-servers/health` — valida ligação HTTPS, autenticação e devolve `contract_version`, `server_time_utc`, `heartbeat_timeout_seconds` (`180`) e `known_server_ids`.
+  - `POST /api/integrations/cs2-servers/sync` — recebe o lote com `contract_version: 1`, `installation_id`, `sent_at_utc`, `sequence` (monotónico por site), `dry_run` e lista de `instances`.
+- **Cabeçalhos obrigatórios:**
+  - `Authorization: Bearer <token>`
+  - `X-CS2-Installation-Id: <installation_id>`
+- **Rejeições e anti-replay:**
+  - HTTP simples sem TLS: `426 Upgrade Required` (também bloqueado no cliente V2).
+  - Credencial ausente/inválida: `401` / `403`.
+  - Payload inválido: `422 Validation Error`.
+  - Estado antigo (`sequence` menor ou `observed_at_utc` anterior): classificado como `STALE_STATE` sem regredir dados atuais.
+- **Heartbeat e expiração:**
+  - Envio periódico padrão: **`60 s`** (configurável entre `15` e `300 s`).
+  - Expiração no Dotrak: **`180 s`** sem confirmação (`CS2_SERVERS_HEARTBEAT_TIMEOUT_SECONDS=180`). Após expirar, o Dotrak apresenta **`Desatualizado`** e desativa o botão **Conectar** (`connectEnabled: false`).
+
+## Página Integrações no CS2 Servers V2
+
+Acesso direto na barra lateral em **GESTÃO → Integrações** (largura total, painel global direito oculto):
+
+- **Barra global:** estado real do **Worker 24/7**, IPv4 público atual (ou último IP válido preservado em falha transitória) e nota de acessibilidade externa.
+- **Cartão Dotrak (inicial e configurado):** permite configurar, editar, pausar/retomar, remover, **Testar ligação** (`/health` + `dry_run` em `/sync`) e **Sincronizar agora**.
+- **Modal `SiteIntegrationDialog`:** URL HTTPS, ID de instalação, credencial Bearer em `PasswordBox` (nunca repovoada ao editar), regra de saúde, intervalo de heartbeat (`15–300 s`) e tabela de associação `instância V2 ↔ ID no Dotrak`.
+- **Detalhes por site:** estado enviado por instância (`IP:porta`, `Processo`, `CS2 pronto`, `Externo`, última confirmação e erro) e histórico resumido (máximo `100` registos por site).
+
+## Regras de saúde (sem falsos positivos)
+
+O `SiteIntegrationSyncService.EvaluateInstanceHealth` separa quatro sinais distintos:
+
+1. **Worker online:** indica apenas que o gestor está a comunicar.
+2. **Processo iniciado (`ProcessCreated`):** publica `starting` (**A iniciar**).
+3. **CS2 pronto (`Ready`) + IPv4 público válido:**
+   - Modo padrão (`RequireCs2ReadyAndPublicIp`): publica `online` (**Online**), indicando `external_reachability: unverified` quando não há sonda externa.
+   - Modo estrito (`RequireExternalReachabilityConfirmed`): publica `unconfirmed` (**Indisponível**) enquanto não houver confirmação externa pela Internet.
+4. **IP indisponível ou CGNAT provável:** publica `unconfirmed`, nunca inventando `confirmed`.
+
+- Falhas transitórias na consulta do IP público **não** apagam o último IP válido conhecido.
+- Paragem, falha/crash ou conflito externo publicam `offline` mantendo o último IP válido no Dotrak.
+
+## Segurança das credenciais e resiliência
+
+- Credenciais guardadas exclusivamente em `site-integrations.secrets.protected` com **Windows DPAPI (`CurrentUser`)**.
+- O ficheiro `site-integrations.secrets.protected` **não** é incluído nos backups portáteis (`BackupService.cs`).
+- `SensitiveDataSanitizer` e o serviço de sincronização ocultam tokens Bearer, `site_token`, `sync_token` e `x-cs2-installation-id` em logs, histórico, erros, alertas e DTOs.
+- Em falha de rede (`503`/timeout), o serviço aplica **backoff exponencial limitado** (`10 → 20 → 40 → 80 → 160 → 300 s`, alerta após `5` falhas consecutivas rápidas) e deduplica envios idênticos entre heartbeats.
+- Múltiplos sites são isolados: uma falha num site não impede a sincronização de outro.
+
+## Ficheiros principais
+
+- Contratos: [SiteIntegrationContracts.cs](../src/CS2Servers.Contracts/SiteIntegrationContracts.cs) · [IpcContracts.cs](../src/CS2Servers.Contracts/IpcContracts.cs)
+- Core: [SiteIntegrationStore.cs](../src/CS2Servers.Core/Integrations/SiteIntegrationStore.cs) · [PublicIpDiscoveryService.cs](../src/CS2Servers.Core/Integrations/PublicIpDiscoveryService.cs) · [SiteIntegrationSyncService.cs](../src/CS2Servers.Core/Integrations/SiteIntegrationSyncService.cs) · [SensitiveDataSanitizer.cs](../src/CS2Servers.Core/Notifications/SensitiveDataSanitizer.cs)
+- Worker / IPC: [WorkerRuntimeEngine.cs](../src/CS2Servers.Worker/WorkerRuntimeEngine.cs) · [NamedPipeIpcServer.cs](../src/CS2Servers.Worker/Ipc/NamedPipeIpcServer.cs) · [WorkerBridgeService.cs](../src/CS2Servers.Desktop/Services/WorkerBridgeService.cs)
+- Desktop UI: [IntegrationsView.xaml](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml) · [IntegrationsView.xaml.cs](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml.cs) · [SiteIntegrationDialog.cs](../src/CS2Servers.Desktop/SiteIntegrationDialog.cs)
+- Testes: [SiteIntegrationTests.cs](../tests/CS2Servers.Core.Tests/SiteIntegrationTests.cs) · [WorkerSiteIntegrationTests.cs](../tests/CS2Servers.Worker.Tests/WorkerSiteIntegrationTests.cs) · [IntegrationsViewUiTests.cs](../tests/CS2Servers.Desktop.Tests/IntegrationsViewUiTests.cs)
+
+## Versão instalável preparada (`v2.2.10`)
+
+- **Versão:** `2.2.10` (`2.2.10.0`) com paridade confirmada em Desktop, Worker, Updater, instalador Inno Setup e **Sobre**.
+- **Instalador:** [CS2Servers-v2.2.10-win-x64-setup.exe](../artifacts/releases/v2.2.10/CS2Servers-v2.2.10-win-x64-setup.exe) (`94 067 689` bytes).
+- **SHA-256:** `2750ca0f83c61fe428befebf67ce9c92bc56f99178ef75cfc333336254416005` ([SHA256SUMS.txt](../artifacts/releases/v2.2.10/SHA256SUMS.txt)).
+- **Ensaios do instalador em pastas descartáveis (`CS2SERVERS_V2_DATA_DIR` isolado):**
+  - Instalação `v2.2.9` → atualização `v2.2.9 → v2.2.10` na mesma pasta: código `0`, os 3 executáveis em `2.2.10.0` e dados preservados.
+  - Desinstalação (`0`) → reinstalação `v2.2.10` na mesma pasta: código `0`, os 3 executáveis em `2.2.10.0` e dados preservados.
+  - Abertura isolada de `CS2Servers.Desktop.exe` (`CS2SERVERS_DISABLE_WORKER=1`): ativo e estável.
+  - Nota: a instalação real do utilizador em `%LOCALAPPDATA%\Programs\CS2 Servers V2` permanece em **`2.2.9.0`** (intocada) até o utilizador executar o instalador `v2.2.10`. A limpeza do desinstalador final da pasta temporária devolveu código `1` por mutex/handle ainda em libertação logo após fechar a app de teste; a pasta temporária foi removida (`TEMP_REMAINING=0`).
+
+## Correspondência real encontrada (aguarda confirmação do utilizador)
+
+Sem alterar nem o perfil real `%LOCALAPPDATA%\CS2Servers\V2` nem os servidores públicos do Dotrak, foram inventariados apenas metadados não sensíveis:
+
+- **Instâncias no perfil real V2:**
+  - `server-2b67eb61538f` — `Meu Servidor CS2` (`:27019`, `de_mirage`)
+  - `server-71070503d9d8` — `Meu Servidor CS2` (`:27015`, `de_mirage`)
+- **Registos reais na tabela `mixcspt_dotrak.servidores` (não existem linhas de laboratório dedicadas):**
+  - `id=1`: `FR` (`brics.ggwp.cc:25020`, `offline`, `ativo=0`)
+  - `id=2`: `SERVER#3` (`2.80.83.29:27016`, `online`, `ativo=1`)
+  - `id=3`: `SERVER#3` (`82.155.73.190:27016`, `manutencao`, `ativo=0`)
+
+## Validação realizada (separação estrita)
+
+### Validado em produção real (`mixcs2.pt` / `api.mixcs2.pt`)
+- Backup pré-migration guardado em `%LOCALAPPDATA%\CS2Servers\dotrak-backups\servidores-pre-migration-20261227.json` (`3` registos, DDL e índices).
+- Migration `20261227_01_servidores_sync.up.sql` aplicada em `mixcspt_dotrak` (`10.6.28-MariaDB-cll-lve`): `13` colunas `sync_*` + índice `idx_servidores_sync_heartbeat`; os `3` registos reais permaneceram intactos e `DevRepository.listServers()` / `formatPublicServer()` leram todos sem erros.
+- Implantação efetuada via GitHub Actions (`.github/workflows/deploy.yml`, commit `6de304608821249fa90628cc55ebf3e94fcbb878`):
+  - `GET https://mixcs2.pt/` → `200`, bundle `/assets/index-BsQAbL9L-6de304608821.js`.
+  - `GET https://api.mixcs2.pt/api/integrations/cs2-servers/health` (sem credencial) → **`401 UNAUTHORIZED`**.
+  - `POST https://api.mixcs2.pt/api/integrations/cs2-servers/sync` (sem credencial) → **`401 UNAUTHORIZED`**.
+  - `GET http://api.mixcs2.pt/api/integrations/cs2-servers/health` (HTTP simples) → **`426 HTTPS_REQUIRED`**.
+
+### Validado apenas em ambiente isolado
+- Compilação `CS2Servers.sln -c Release -warnaserror`: **`0` avisos, `0` erros**.
+- Suíte completa `CS2-SERVERS`: **`409/409` aprovados** (`233/233` Core, `136/136` Desktop, `27/27` Worker, `13/13` Updater).
+- `dotrak`: `npm run typecheck` OK, `npm run build` OK, `npm --workspace backend test` → **`221/222` aprovados** (`0` falhas, `1` teste MySQL opcional ignorado), incluindo `cs2ServersSync.test.ts` (**`3/3`**).
+- Ensaio E2E real entre `CS2Servers.Worker` (.NET 10) e `dotrak/backend` (Express HTTPS em memória com certificado TLS efémero): **7/7 cenários aprovados** (2 instâncias online `27115`/`27125` + `buildCs2ConnectUrl`, troca de IP `198.51.100.10 → 203.0.113.42`, paragem individual preservando IP, fecho do Worker + `> 180 s` → `Desatualizado` e `connectEnabled: false`, outage `503` + recuperação, `401` sem fuga do token, `426` HTTP simples e `422` payload inválido).
+- Atualização `v2.2.9 → v2.2.10` e desinstalação/reinstalação `v2.2.10` na mesma pasta descartável.
+
+## Reversão (Rollback)
+
+- **No CS2 Servers V2:**
+  1. Para suspender envios imediatamente sem remover a configuração, abrir **Integrações → Dotrak → Pausar** (ou remover a integração para apagar também a credencial DPAPI em `site-integrations.secrets.protected`).
+  2. Se for necessário voltar à versão anterior do gestor, fechar a app/Worker e executar o instalador preservado [CS2Servers-v2.2.9-win-x64-setup.exe](../artifacts/releases/v2.2.9/CS2Servers-v2.2.9-win-x64-setup.exe). Os dados em `%LOCALAPPDATA%\CS2Servers\V2` são preservados.
+- **No Dotrak:** consultar o runbook completo em `dotrak/docs/integracao-cs2-servers.md` (`git revert 6de3046 && git push origin main`, limpeza de `CS2_SERVERS_SYNC_TOKENS` no `.env` do cPanel + `tmp/restart.txt` e `20261227_01_servidores_sync.down.sql`).
+
+## Pendente para ativação real (NÃO sincronizado em produção ainda)
+
+> **Estado atual:** a infraestrutura está publicada e protegida (`401`/`426`), mas o Dotrak **ainda não está sincronizado** automaticamente em produção porque faltam passos externos/de confirmação:
+
+1. **Segredo no cPanel (`api.mixcs2.pt`):** o `deploy.yml` exclui `.env` e esta máquina não tem acesso SSH/cPanel/FTPS ao servidor de produção. Criar um token longo aleatório e adicionar ao `.env` do backend no cPanel:
+   - `CS2_SERVERS_SYNC_TOKENS={"<installation_id>":"<token-aleatorio>"}`
+   - `CS2_SERVERS_HEARTBEAT_TIMEOUT_SECONDS=180`
+   - Reiniciar a aplicação Passenger (`tmp/restart.txt`).
+2. **Instalar a `v2.2.10`:** executar `CS2Servers-v2.2.10-win-x64-setup.exe` sobre `%LOCALAPPDATA%\Programs\CS2 Servers V2` (com a app/Worker fechados) para atualizar da `2.2.9.0`.
+3. **Configurar em Integrações → Dotrak:** inserir `https://api.mixcs2.pt/api/integrations/cs2-servers`, o mesmo `<installation_id>` e token Bearer (armazenado via DPAPI `CurrentUser`), e associar explicitamente as instâncias aos IDs reais confirmados da tabela `servidores`.
+4. **Validação real em produção (por ordem):** **Testar ligação** → **Sincronizar agora** → mudança de IP controlada → servidor online → paragem de instância de laboratório → expiração após `> 180 s` sem heartbeat. Como não há registo de laboratório dedicado na tabela `servidores` de produção, validar apenas sem desligar servidores com jogadores ativos.

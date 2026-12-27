@@ -13,7 +13,8 @@ public enum NavSection
     Extensions = 6,
     Automations = 7,
     Backups = 8,
-    History = 9
+    History = 9,
+    Integrations = 10
 }
 
 public enum DashboardViewMode

@@ -239,6 +239,47 @@ public sealed record PluginInspectionResult(
     bool FromHttpCache,
     string? CacheETag);
 
+public enum PluginScopeKind
+{
+    LegacyShared,
+    Global,
+    PerInstance
+}
+
+public sealed record PluginScopeSelection(
+    PluginScopeKind Scope,
+    IReadOnlyList<string> TargetInstanceIds)
+{
+    public static PluginScopeSelection Global { get; } = new(PluginScopeKind.Global, []);
+
+    public static PluginScopeSelection ForInstances(IEnumerable<string> instanceIds) =>
+        new(
+            PluginScopeKind.PerInstance,
+            instanceIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .ToArray());
+
+    public string ToDisplayLabel() => Scope switch
+    {
+        PluginScopeKind.Global => "Global",
+        PluginScopeKind.PerInstance when TargetInstanceIds.Count == 1 => $"Instância: {TargetInstanceIds[0]}",
+        PluginScopeKind.PerInstance => $"{TargetInstanceIds.Count} instância(s)",
+        _ => "Legado (por migrar)"
+    };
+}
+
+public sealed record PluginScopeImpactReport(
+    PluginDependencyReport Dependencies,
+    PluginScopeKind TargetScope,
+    IReadOnlyList<string> AffectedInstanceIds,
+    IReadOnlyList<string> ActiveInstancesRequiringRestart,
+    IReadOnlyList<string> UnaffectedActiveInstanceIds,
+    bool RequiresSharedBaseMaintenance,
+    string Summary);
+
 public sealed record InstalledPluginInfo(
     string Id,
     string Name,
@@ -276,8 +317,30 @@ public sealed record InstalledPluginInfo(
     bool IsQuarantined = false,
     string? QuarantineReason = null,
     ExtensionCheckOutcome CheckOutcome = ExtensionCheckOutcome.NotChecked,
-    string? CheckErrorMessage = null)
+    string? CheckErrorMessage = null,
+    PluginScopeKind Scope = PluginScopeKind.LegacyShared,
+    string? TargetInstanceId = null,
+    string? ConfigDirectoryPath = null)
 {
+    public bool IsLegacyUnmigrated => Scope == PluginScopeKind.LegacyShared;
+
+    public string ScopeDisplayLabel => Scope switch
+    {
+        PluginScopeKind.Global => "Global",
+        PluginScopeKind.PerInstance when !string.IsNullOrWhiteSpace(TargetInstanceId) => $"Instância: {TargetInstanceId}",
+        PluginScopeKind.PerInstance => "Por instância",
+        _ => "Legado (por migrar)"
+    };
+
+    public bool AppliesToInstance(string instanceId) => Scope switch
+    {
+        PluginScopeKind.Global => true,
+        PluginScopeKind.LegacyShared => true,
+        PluginScopeKind.PerInstance => !string.IsNullOrWhiteSpace(TargetInstanceId)
+            && string.Equals(TargetInstanceId, instanceId, StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+
     public string DisplayVersion
     {
         get
@@ -359,7 +422,9 @@ public sealed record ExtensionHistoryEntry(
     string Operation,
     string Target,
     string Status,
-    string Message);
+    string Message,
+    string? ScopeLabel = null,
+    IReadOnlyList<string>? AffectedInstanceIds = null);
 
 public enum PluginConfigFormat
 {
@@ -373,4 +438,6 @@ public sealed record PluginConfigFileInfo(
     string FilePath,
     string RelativePath,
     PluginConfigFormat Format,
-    bool HasBackup);
+    bool HasBackup,
+    PluginScopeKind Scope = PluginScopeKind.LegacyShared,
+    string? TargetInstanceId = null);

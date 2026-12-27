@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using CS2Servers.Core.Backups;
 using CS2Servers.Core.Extensions;
+using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.Operations;
 using CS2Servers.Desktop.Controls;
 using CS2Servers.Desktop.Navigation;
@@ -73,7 +74,11 @@ public partial class ExtensionsView : UserControl, IModuleView
     private readonly FrameworkManagerService frameworkService;
     private readonly PluginManagerService pluginService;
     private readonly PluginAutoUpdateService? autoUpdateService;
+    private readonly MaintenanceOrchestratorService? maintenanceOrchestrator;
     private readonly PluginConfigService configService = new();
+    private string? activeViewInstanceId;
+    private string? lastRconQueriedInstanceId;
+    private bool suppressInstanceSwitcherEvent;
 
     private Dictionary<FrameworkKind, FrameworkReleaseInfo> latestReleases = new();
     private IReadOnlyList<FrameworkStatus> frameworkStatuses = [];
@@ -90,10 +95,24 @@ public partial class ExtensionsView : UserControl, IModuleView
     private bool hasCheckedRemoteThisSession;
     private double lastAvailableWidth = 1080;
     private bool suppressSelectionEvents;
-    private bool detailManuallyClosed;
     private Action? pendingFeedbackAction;
     private Action? pendingEmptyStateAction;
-    private ExtensionDetailsDialog? activeNarrowDialog;
+    private ExtensionDetailsDialog? activeDetailsDialog;
+
+    public static readonly DependencyProperty CardGridColumnsProperty = DependencyProperty.Register(
+        nameof(CardGridColumns),
+        typeof(int),
+        typeof(ExtensionsView),
+        new PropertyMetadata(3));
+
+    public int CardGridColumns
+    {
+        get => (int)GetValue(CardGridColumnsProperty);
+        set => SetValue(CardGridColumnsProperty, value);
+    }
+
+    public static int CalculateCardGridColumns(double availableWidth) =>
+        availableWidth >= 980 ? 3 : availableWidth >= 620 ? 2 : 1;
 
     private readonly CancellationTokenSource lifetimeCts = new();
     private CancellationTokenSource? activeCts;
@@ -109,7 +128,8 @@ public partial class ExtensionsView : UserControl, IModuleView
         Action onExtensionsChanged,
         PluginManagerService? sharedPluginService = null,
         FrameworkManagerService? sharedFrameworkService = null,
-        PluginAutoUpdateService? autoUpdateService = null)
+        PluginAutoUpdateService? autoUpdateService = null,
+        MaintenanceOrchestratorService? maintenanceOrchestrator = null)
     {
         InitializeComponent();
         this.panel = panel;
@@ -123,8 +143,7 @@ public partial class ExtensionsView : UserControl, IModuleView
         frameworkService = sharedFrameworkService ?? new FrameworkManagerService(http, historyStore);
         pluginService = sharedPluginService ?? new PluginManagerService(http, historyStore);
         this.autoUpdateService = autoUpdateService;
-
-        WireDetailPanel(InlineDetailPanel, closeOnAction: false);
+        this.maintenanceOrchestrator = maintenanceOrchestrator;
     }
 
     public bool HasActiveOperation => activeCts is not null;
@@ -132,15 +151,7 @@ public partial class ExtensionsView : UserControl, IModuleView
     public event Action? ActiveOperationCompleted;
     public event Action<bool>? BusyStateChanged;
 
-    public bool IsNarrowDetailMode => lastAvailableWidth < 820;
     public ExtensionsTabKind ActiveTab => activeTab;
-
-    public static int CalculateDetailPanelWidth(double availableWidth)
-    {
-        if (availableWidth < 820) return 0;
-        if (availableWidth < 1020) return 305;
-        return 345;
-    }
 
     public static string FormatConditionalTabLabel(string baseLabel, int count) =>
         count > 0 ? $"{baseLabel} ({count})" : baseLabel;
@@ -150,13 +161,31 @@ public partial class ExtensionsView : UserControl, IModuleView
         IReadOnlyList<InstalledPluginInfo> plugins,
         string? associatedInstancesText = null,
         Func<FrameworkStatus, string?>? frameworkConfigSummary = null,
-        Func<InstalledPluginInfo, string?>? pluginConfigSummary = null)
+        Func<InstalledPluginInfo, string?>? pluginConfigSummary = null,
+        bool groupPerInstanceByName = true)
     {
         var items = new List<ExtensionComponentItem>(frameworks.Count + plugins.Count);
         foreach (var fw in frameworks)
             items.Add(new ExtensionComponentItem(fw, associatedInstancesText, frameworkConfigSummary?.Invoke(fw)));
-        foreach (var plugin in plugins)
-            items.Add(new ExtensionComponentItem(plugin, associatedInstancesText, pluginConfigSummary?.Invoke(plugin)));
+
+        if (groupPerInstanceByName)
+        {
+            var groupedPerInst = plugins
+                .Where(p => p.Scope == PluginScopeKind.PerInstance)
+                .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase);
+            foreach (var group in groupedPerInst)
+            {
+                var entries = group.OrderBy(p => p.TargetInstanceId ?? string.Empty, StringComparer.OrdinalIgnoreCase).ToArray();
+                items.Add(new ExtensionComponentItem(entries[0], associatedInstancesText, pluginConfigSummary?.Invoke(entries[0]), entries));
+            }
+            foreach (var plugin in plugins.Where(p => p.Scope != PluginScopeKind.PerInstance))
+                items.Add(new ExtensionComponentItem(plugin, associatedInstancesText, pluginConfigSummary?.Invoke(plugin)));
+        }
+        else
+        {
+            foreach (var plugin in plugins)
+                items.Add(new ExtensionComponentItem(plugin, associatedInstancesText, pluginConfigSummary?.Invoke(plugin)));
+        }
 
         return items
             .OrderBy(i => i.SortGroup)
@@ -200,12 +229,8 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         if (!string.IsNullOrEmpty(st.SelectedInstanceId))
         {
-            var match = panel.AllInstances.FirstOrDefault(i => i.Data.Id == st.SelectedInstanceId);
-            if (match is not null)
-            {
-                SyncInstanceSwitcher();
-                ExtInstanceSwitcher.SelectedItem = match;
-            }
+            activeViewInstanceId = st.SelectedInstanceId;
+            SyncInstanceSwitcher();
         }
     }
 
@@ -224,10 +249,7 @@ public partial class ExtensionsView : UserControl, IModuleView
     public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
     {
         lastAvailableWidth = centralWidth;
-        UpdateDetailPanelLayout();
-        ListHeaderStrip.Visibility = activeTab != ExtensionsTabKind.History && centralWidth >= 560
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        CardGridColumns = CalculateCardGridColumns(centralWidth);
     }
 
     private void OnViewSizeChanged(object sender, SizeChangedEventArgs e)
@@ -235,40 +257,91 @@ public partial class ExtensionsView : UserControl, IModuleView
         if (e.NewSize.Width > 0)
         {
             lastAvailableWidth = e.NewSize.Width;
-            UpdateDetailPanelLayout();
-            ListHeaderStrip.Visibility = activeTab != ExtensionsTabKind.History && e.NewSize.Width >= 560
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            CardGridColumns = CalculateCardGridColumns(e.NewSize.Width);
         }
-    }
-
-    private void UpdateDetailPanelLayout()
-    {
-        bool showInline = !IsNarrowDetailMode
-            && activeTab != ExtensionsTabKind.History
-            && !detailManuallyClosed
-            && InlineDetailPanel.CurrentItem is not null;
-
-        int panelWidth = showInline ? CalculateDetailPanelWidth(lastAvailableWidth) : 0;
-        DetailPanelColumn.Width = new GridLength(panelWidth);
-        InlineDetailPanel.Visibility = showInline ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void CancelActiveOperation() => activeCts?.Cancel();
 
+    private sealed record ServerViewItem(string? InstanceId, string Label, InstanceViewModel? Instance)
+    {
+        public override string ToString() => Label;
+    }
+
     private void SyncInstanceSwitcher()
     {
-        ExtInstanceSwitcher.ItemsSource = panel.AllInstances;
-        var current = ExtInstanceSwitcher.SelectedItem as InstanceViewModel
-            ?? panel.Selected
-            ?? panel.AllInstances.FirstOrDefault();
-        ExtInstanceSwitcher.SelectedItem = current;
+        suppressInstanceSwitcherEvent = true;
+        try
+        {
+            var items = new List<ServerViewItem> { new(null, "Todas as instâncias", null) };
+            foreach (var inst in panel.AllInstances)
+                items.Add(new ServerViewItem(inst.Data.Id, inst.Data.Name, inst));
+
+            ExtInstanceSwitcher.ItemsSource = items;
+            var match = !string.IsNullOrEmpty(activeViewInstanceId)
+                ? items.FirstOrDefault(x => string.Equals(x.InstanceId, activeViewInstanceId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            ExtInstanceSwitcher.SelectedItem = match ?? items[0];
+        }
+        finally
+        {
+            suppressInstanceSwitcherEvent = false;
+        }
+    }
+
+    private void OnInstanceViewChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressInstanceSwitcherEvent) return;
+        activeViewInstanceId = (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.InstanceId;
+        if (IsLoaded)
+            ApplyActiveTabAndFilters();
+    }
+
+    public void SelectServerViewForTesting(string? instanceId)
+    {
+        activeViewInstanceId = instanceId;
+        ApplyActiveTabAndFilters();
     }
 
     private InstanceViewModel? TargetRconInstance =>
-        (ExtInstanceSwitcher.SelectedItem as InstanceViewModel)
+        (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.Instance
         ?? panel.Selected
         ?? panel.AllInstances.FirstOrDefault();
+
+    private IReadOnlyList<ScopeInstanceOption> BuildScopeInstanceOptions(InstalledPluginInfo? existingPlugin = null)
+    {
+        var assignedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existingPlugin is { Scope: PluginScopeKind.PerInstance })
+        {
+            foreach (var p in allPlugins.Where(x => x.Scope == PluginScopeKind.PerInstance &&
+                                                    string.Equals(x.Name, existingPlugin.Name, StringComparison.OrdinalIgnoreCase) &&
+                                                    !string.IsNullOrWhiteSpace(x.TargetInstanceId)))
+            {
+                assignedSet.Add(p.TargetInstanceId!);
+            }
+        }
+
+        return panel.VisibleInstances
+            .Where(v => v.IsProfileMode)
+            .Select(v => new ScopeInstanceOption(
+                v.Data.Id,
+                v.Data.Name,
+                IsInstanceActive(v),
+                assignedSet.Contains(v.Data.Id)))
+            .ToArray();
+    }
+
+    private static bool IsInstanceActive(InstanceViewModel v) =>
+        v.LifecycleState is InstanceLifecycleState.StartRequested
+            or InstanceLifecycleState.ProcessCreated
+            or InstanceLifecycleState.Ready
+            or InstanceLifecycleState.Stopping;
+
+    private IReadOnlyList<string> GetAllProfileInstanceIds() =>
+        panel.VisibleInstances.Where(v => v.IsProfileMode).Select(v => v.Data.Id).ToArray();
+
+    private IReadOnlyList<string> GetActiveProfileInstanceIds() =>
+        panel.VisibleInstances.Where(v => v.IsProfileMode && IsInstanceActive(v)).Select(v => v.Data.Id).ToArray();
 
     private Window? OwnerWindow => Window.GetWindow(this);
 
@@ -329,7 +402,13 @@ public partial class ExtensionsView : UserControl, IModuleView
         frameworkStatuses = await frameworkService.InspectAsync(installation, available: null, serverStates, lifetimeCts.Token);
         if (disposed || lifetimeCts.IsCancellationRequested) return;
 
-        var scanned = await pluginService.ScanPluginsAsync(installation, frameworkStatuses, lastMetaListLines, lastCssPluginsLines, lifetimeCts.Token);
+        var scanned = await pluginService.ScanPluginsAsync(
+            installation,
+            frameworkStatuses,
+            lastMetaListLines,
+            lastCssPluginsLines,
+            lifetimeCts.Token,
+            rconInstanceId: lastRconQueriedInstanceId);
         allPlugins = autoUpdateService is not null ? autoUpdateService.AnnotatePlugins(scanned) : scanned;
         if (disposed || lifetimeCts.IsCancellationRequested) return;
 
@@ -339,7 +418,8 @@ public partial class ExtensionsView : UserControl, IModuleView
             allPlugins,
             instancesText,
             fw => BuildFrameworkConfigSummary(installation, fw),
-            p => BuildPluginConfigSummary(installation, p));
+            p => BuildPluginConfigSummary(installation, p),
+            groupPerInstanceByName: true);
 
         hasCheckedRemoteThisSession = frameworkStatuses.Any(f => f.CheckOutcome != ExtensionCheckOutcome.NotChecked)
             || allPlugins.Any(p => p.CheckOutcome != ExtensionCheckOutcome.NotChecked || p.LastCheckedUtc.HasValue);
@@ -355,6 +435,7 @@ public partial class ExtensionsView : UserControl, IModuleView
         UpdateFrameworkStrip();
         UpdateTabHeaders();
         ApplyActiveTabAndFilters();
+        RefreshOpenDetailsDialog();
     }
 
     public void LoadSnapshotForPresentation(
@@ -365,12 +446,13 @@ public partial class ExtensionsView : UserControl, IModuleView
     {
         frameworkStatuses = frameworks;
         allPlugins = plugins;
-        allComponents = BuildUnifiedList(frameworks, plugins, associatedInstancesText);
+        allComponents = BuildUnifiedList(frameworks, plugins, associatedInstancesText, groupPerInstanceByName: true);
         allHistory = history ?? [];
         allUnifiedHistory = BuildUnifiedHistoryRows(allHistory, autoUpdateService?.GetSnapshot());
         UpdateFrameworkStrip();
         UpdateTabHeaders();
         ApplyActiveTabAndFilters();
+        RefreshOpenDetailsDialog();
     }
 
     private static IReadOnlyList<ExtensionUnifiedHistoryRow> BuildUnifiedHistoryRows(
@@ -382,11 +464,12 @@ public partial class ExtensionsView : UserControl, IModuleView
         foreach (var h in opHistory)
         {
             bool isErr = h.Status.Contains("Falh", StringComparison.OrdinalIgnoreCase) || h.Status.Contains("Err", StringComparison.OrdinalIgnoreCase);
+            string scopeTag = !string.IsNullOrWhiteSpace(h.ScopeLabel) ? $" [{h.ScopeLabel}]" : "";
             rows.Add(new ExtensionUnifiedHistoryRow(
                 h.TimestampUtc,
                 "Operação",
                 h.Operation,
-                $"{h.Target} — {h.Status}",
+                $"{h.Target}{scopeTag} — {h.Status}",
                 h.Message,
                 isErr ? BrushError : BrushInfo,
                 isErr ? BrushErrorBg : BrushInfoBg));
@@ -397,6 +480,7 @@ public partial class ExtensionsView : UserControl, IModuleView
             foreach (var h in autoDoc.History)
             {
                 bool failed = h.RollbackTriggered || !string.IsNullOrWhiteSpace(h.FailureReason);
+                string scopeTag = !string.IsNullOrWhiteSpace(h.ScopeLabel) ? $" [{h.ScopeLabel}]" : "";
                 string detail = $"v{h.PreviousVersion} → v{h.TargetVersion} ({h.Origin}, {h.Duration.TotalSeconds:0.0}s) · {h.Result}"
                     + (h.RollbackTriggered ? $" · Rollback: {h.RollbackResult}" : "")
                     + (!string.IsNullOrWhiteSpace(h.FailureReason) ? $" · {h.FailureReason}" : "");
@@ -404,7 +488,7 @@ public partial class ExtensionsView : UserControl, IModuleView
                     h.TimestampUtc,
                     "Atualização",
                     "Atualização",
-                    h.PluginName,
+                    $"{h.PluginName}{scopeTag}",
                     detail,
                     failed ? BrushWarning : BrushSuccess,
                     failed ? BrushWarningBg : BrushSuccessBg));
@@ -413,11 +497,12 @@ public partial class ExtensionsView : UserControl, IModuleView
             foreach (var q in autoDoc.Quarantine)
             {
                 string tag = q.ManuallyReauthorized ? "Reautorizada" : "Em quarentena";
+                string scopeTag = !string.IsNullOrWhiteSpace(q.ScopeLabel) ? $" [{q.ScopeLabel}]" : "";
                 rows.Add(new ExtensionUnifiedHistoryRow(
                     q.QuarantinedAtUtc,
                     "Quarentena",
                     "Quarentena",
-                    $"{q.PluginName} v{q.Version} ({tag})",
+                    $"{q.PluginName}{scopeTag} v{q.Version} ({tag})",
                     $"{q.Reason} · Rollback: {q.RollbackResult}",
                     q.ManuallyReauthorized ? BrushMuted : BrushError,
                     q.ManuallyReauthorized ? BrushMutedBg : BrushErrorBg));
@@ -432,32 +517,29 @@ public partial class ExtensionsView : UserControl, IModuleView
         var mm = allComponents.FirstOrDefault(c => c.Framework?.Kind == FrameworkKind.MetamodSource);
         var css = allComponents.FirstOrDefault(c => c.Framework?.Kind == FrameworkKind.CounterStrikeSharp);
 
-        ApplyStripItem(mm, StripMetamodVersion, StripMetamodPill, StripMetamodState, FrameworkStripMetamodBtn);
-        ApplyStripItem(css, StripCssVersion, StripCssPill, StripCssState, FrameworkStripCssBtn);
+        ApplyStripItem(mm, StripMetamodDot, StripMetamodState, FrameworkStripMetamodBtn);
+        ApplyStripItem(css, StripCssDot, StripCssState, FrameworkStripCssBtn);
     }
 
     private static void ApplyStripItem(
         ExtensionComponentItem? item,
-        TextBlock verText,
-        Border pillBorder,
+        System.Windows.Shapes.Ellipse dot,
         TextBlock stateText,
         Button chipButton)
     {
         if (item is null)
         {
-            verText.Text = "—";
+            dot.Fill = BrushMuted;
             stateText.Text = "Não instalado";
             stateText.Foreground = BrushMuted;
-            pillBorder.Background = BrushMutedBg;
             chipButton.ToolTip = null;
             return;
         }
 
-        verText.Text = item.IsInstalled ? item.InstalledVersion : "—";
+        dot.Fill = item.InstallStateBrush;
         stateText.Text = item.InstallStateLabel;
         stateText.Foreground = item.InstallStateBrush;
-        pillBorder.Background = item.InstallStateBg;
-        chipButton.ToolTip = $"{item.Name} · {item.InstallStateLabel}\nÚltima verificação: {item.LastCheckedText}\nRCON: {item.ServerLoadLabel}\n{item.ConfigSummaryText}\nClique para selecionar e ver detalhes.";
+        chipButton.ToolTip = $"{item.Name} · {item.InstallStateLabel}\nRCON: {item.ServerLoadLabel}\n{item.ConfigSummaryText}\nClique para abrir o cartão e detalhes.";
     }
 
     private void UpdateTabHeaders()
@@ -501,10 +583,10 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         bool isHistory = activeTab == ExtensionsTabKind.History;
         CategoryFilterBox.Visibility = isHistory ? Visibility.Collapsed : Visibility.Visible;
+        ScopeFilterBox.Visibility = isHistory ? Visibility.Collapsed : Visibility.Visible;
         StateFilterBox.Visibility = isHistory ? Visibility.Collapsed : Visibility.Visible;
         HistoryFilterBox.Visibility = isHistory ? Visibility.Visible : Visibility.Collapsed;
         OpenQueueBtn.Visibility = isHistory ? Visibility.Visible : Visibility.Collapsed;
-        ListHeaderStrip.Visibility = !isHistory && lastAvailableWidth >= 560 ? Visibility.Visible : Visibility.Collapsed;
 
         int eligibleBatchCount = autoUpdateService?.GetSnapshot().Queue
             .Count(q => !q.State.IsTerminal() && q.State != PluginUpdateQueueState.Quarantined && q.Policy != PluginUpdatePolicy.Pinned) ?? 0;
@@ -515,7 +597,7 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         string query = ComponentSearchBox.Text.Trim();
         bool hasAnyFilter = query.Length > 0
-            || (!isHistory && (CategoryFilterBox.SelectedIndex > 0 || StateFilterBox.SelectedIndex > 0))
+            || (!isHistory && (CategoryFilterBox.SelectedIndex > 0 || ScopeFilterBox.SelectedIndex > 0 || StateFilterBox.SelectedIndex > 0 || !string.IsNullOrEmpty(activeViewInstanceId)))
             || (isHistory && HistoryFilterBox.SelectedIndex > 0);
         ClearFiltersBtn.Visibility = hasAnyFilter ? Visibility.Visible : Visibility.Collapsed;
 
@@ -523,8 +605,6 @@ public partial class ExtensionsView : UserControl, IModuleView
         {
             ComponentsList.Visibility = Visibility.Collapsed;
             HistoryList.Visibility = Visibility.Visible;
-            InlineDetailPanel.Visibility = Visibility.Collapsed;
-            DetailPanelColumn.Width = new GridLength(0);
 
             int hf = HistoryFilterBox.SelectedIndex;
             var filteredHistory = allUnifiedHistory.Where(h =>
@@ -566,14 +646,24 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         HistoryList.Visibility = Visibility.Collapsed;
 
+        string? effectiveInstance = activeViewInstanceId;
+        var sourceComponents = string.IsNullOrEmpty(effectiveInstance)
+            ? allComponents
+            : BuildUnifiedList(
+                frameworkStatuses,
+                allPlugins.Where(p => p.AppliesToInstance(effectiveInstance)).ToArray(),
+                BuildAssociatedInstancesText(),
+                groupPerInstanceByName: false);
+
         IEnumerable<ExtensionComponentItem> baseSet = activeTab switch
         {
-            ExtensionsTabKind.Available => allComponents.Where(c => c.BelongsToAvailableTab),
-            ExtensionsTabKind.Updates => allComponents.Where(c => c.BelongsToUpdatesTab),
-            _ => allComponents.Where(c => c.BelongsToInstalledTab)
+            ExtensionsTabKind.Available => sourceComponents.Where(c => c.BelongsToAvailableTab),
+            ExtensionsTabKind.Updates => sourceComponents.Where(c => c.BelongsToUpdatesTab),
+            _ => sourceComponents.Where(c => c.BelongsToInstalledTab)
         };
 
         int catIdx = CategoryFilterBox.SelectedIndex;
+        int scopeIdx = ScopeFilterBox.SelectedIndex;
         int stateIdx = StateFilterBox.SelectedIndex;
         var filtered = baseSet.Where(item =>
         {
@@ -582,6 +672,13 @@ public partial class ExtensionsView : UserControl, IModuleView
                 1 => item.Category == ExtensionComponentCategory.Framework,
                 2 => item.Category == ExtensionComponentCategory.Extension,
                 3 => item.Category == ExtensionComponentCategory.Plugin,
+                _ => true
+            };
+            bool matchScope = scopeIdx switch
+            {
+                1 => item.IsPlugin && item.PluginScope == PluginScopeKind.Global,
+                2 => item.IsPlugin && item.PluginScope == PluginScopeKind.PerInstance,
+                3 => item.IsPlugin && item.PluginScope == PluginScopeKind.LegacyShared,
                 _ => true
             };
             bool matchState = stateIdx switch
@@ -594,7 +691,7 @@ public partial class ExtensionsView : UserControl, IModuleView
                 6 => item.HasFailure || item.IsQuarantined,
                 _ => true
             };
-            return matchCat && matchState && item.MatchesQuery(query);
+            return matchCat && matchScope && matchState && item.MatchesQuery(query);
         }).ToArray();
 
         suppressSelectionEvents = true;
@@ -605,28 +702,8 @@ public partial class ExtensionsView : UserControl, IModuleView
                 ? filtered.FirstOrDefault(i => i.Id == selectedComponentId)
                 : null;
             ComponentsList.SelectedItem = kept;
-            if (kept is not null)
-            {
-                InlineDetailPanel.Bind(kept);
-                if (activeNarrowDialog is not null && activeNarrowDialog.DetailPanel.CurrentItem?.Id == kept.Id)
-                    activeNarrowDialog.DetailPanel.Bind(kept);
-            }
-            else if (!string.IsNullOrEmpty(selectedComponentId))
-            {
-                // Mantém o painel ligado se o item selecionado existir noutro separador, caso contrário limpa.
-                var fallback = allComponents.FirstOrDefault(i => i.Id == selectedComponentId);
-                if (fallback is not null)
-                    InlineDetailPanel.Bind(fallback);
-                else
-                {
-                    selectedComponentId = null;
-                    InlineDetailPanel.Bind(null);
-                }
-            }
-            else
-            {
-                InlineDetailPanel.Bind(null);
-            }
+            if (kept is null && !string.IsNullOrEmpty(selectedComponentId) && !allComponents.Any(i => i.Id == selectedComponentId))
+                selectedComponentId = null;
         }
         finally
         {
@@ -638,7 +715,6 @@ public partial class ExtensionsView : UserControl, IModuleView
         if (filtered.Length == 0)
         {
             ComponentsList.Visibility = Visibility.Collapsed;
-            ListHeaderStrip.Visibility = Visibility.Collapsed;
             ConfigureEmptyStateForCurrentTab(hasAnyFilter);
         }
         else
@@ -646,8 +722,6 @@ public partial class ExtensionsView : UserControl, IModuleView
             ComponentsList.Visibility = Visibility.Visible;
             EmptyStatePanel.Visibility = Visibility.Collapsed;
         }
-
-        UpdateDetailPanelLayout();
     }
 
     private void ConfigureEmptyStateForCurrentTab(bool hasAnyFilter)
@@ -737,8 +811,11 @@ public partial class ExtensionsView : UserControl, IModuleView
     {
         ComponentSearchBox.Clear();
         CategoryFilterBox.SelectedIndex = 0;
+        ScopeFilterBox.SelectedIndex = 0;
         StateFilterBox.SelectedIndex = 0;
         HistoryFilterBox.SelectedIndex = 0;
+        activeViewInstanceId = null;
+        SyncInstanceSwitcher();
         ApplyActiveTabAndFilters();
     }
 
@@ -748,7 +825,7 @@ public partial class ExtensionsView : UserControl, IModuleView
     private void OnFrameworkStripCssClick(object sender, RoutedEventArgs e) =>
         SelectFrameworkByKind(FrameworkKind.CounterStrikeSharp);
 
-    public void SelectFrameworkByKind(FrameworkKind kind)
+    public void SelectFrameworkByKind(FrameworkKind kind, bool openDialog = true)
     {
         var item = allComponents.FirstOrDefault(c => c.Framework?.Kind == kind);
         if (item is null) return;
@@ -768,44 +845,40 @@ public partial class ExtensionsView : UserControl, IModuleView
             ComponentSearchBox.Clear();
 
         selectedComponentId = item.Id;
-        detailManuallyClosed = false;
         ApplyActiveTabAndFilters();
         ComponentsList.SelectedItem = item;
         ComponentsList.ScrollIntoView(item);
-        OpenDetailsForItem(item, openModalIfNarrow: true);
+        if (openDialog)
+            OpenDetailsForItem(item);
     }
 
     private void OnComponentSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (suppressSelectionEvents) return;
         if (ComponentsList.SelectedItem is ExtensionComponentItem item)
-        {
             selectedComponentId = item.Id;
-            detailManuallyClosed = false;
-            InlineDetailPanel.Bind(item);
-            UpdateDetailPanelLayout();
-        }
     }
 
     private void OnComponentListMouseUp(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject dep && FindAncestor<Button>(dep) is not null)
-            return;
-        if (IsNarrowDetailMode && ComponentsList.SelectedItem is ExtensionComponentItem item)
-            OpenDetailsForItem(item, openModalIfNarrow: true);
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            if (FindAncestor<Button>(dep) is not null)
+                return;
+            if (FindAncestor<ListBoxItem>(dep) is not { DataContext: ExtensionComponentItem clickedItem })
+                return;
+
+            selectedComponentId = clickedItem.Id;
+            ComponentsList.SelectedItem = clickedItem;
+            OpenDetailsForItem(clickedItem);
+        }
     }
 
     private void OnComponentListKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && ComponentsList.SelectedItem is ExtensionComponentItem item)
+        if ((e.Key == Key.Enter || e.Key == Key.Space) && ComponentsList.SelectedItem is ExtensionComponentItem item)
         {
-            OpenDetailsForItem(item, openModalIfNarrow: true);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Escape && !IsNarrowDetailMode && !detailManuallyClosed)
-        {
-            detailManuallyClosed = true;
-            UpdateDetailPanelLayout();
+            OpenDetailsForItem(item);
             e.Handled = true;
         }
     }
@@ -821,37 +894,79 @@ public partial class ExtensionsView : UserControl, IModuleView
         return null;
     }
 
-    private void OpenDetailsForItem(ExtensionComponentItem item, bool openModalIfNarrow)
+    private IReadOnlyList<PluginConfigFileInfo> DiscoverConfigsForItem(ExtensionComponentItem item, InstalledPluginInfo? focusedPlugin = null)
     {
-        selectedComponentId = item.Id;
-        detailManuallyClosed = false;
-        InlineDetailPanel.Bind(item);
-        UpdateDetailPanelLayout();
-
-        if (openModalIfNarrow && IsNarrowDetailMode)
+        var installation = resolveInstallation();
+        if (installation is null) return [];
+        try
         {
-            var dlg = new ExtensionDetailsDialog(OwnerWindow, item);
-            WireDetailPanel(dlg.DetailPanel, closeOnAction: false);
-            activeNarrowDialog = dlg;
-            try
+            var plugin = focusedPlugin ?? item.Plugin;
+            if (plugin is not null)
             {
-                dlg.ShowDialog();
+                return configService.DiscoverConfigs(
+                    installation,
+                    plugin.Name,
+                    plugin.Scope,
+                    plugin.Scope == PluginScopeKind.PerInstance ? plugin.TargetInstanceId : null);
             }
-            finally
-            {
-                activeNarrowDialog = null;
-            }
+            if (item.Framework?.Kind == FrameworkKind.Cs2Fixes && item.IsInstalled)
+                return configService.DiscoverConfigs(installation, "cs2fixes");
+            if (item.Framework?.Kind == FrameworkKind.MetamodSource && item.IsInstalled)
+                return configService.DiscoverConfigs(installation, "metamod");
+            return [];
+        }
+        catch
+        {
+            return [];
         }
     }
 
-    private void WireDetailPanel(ExtensionDetailPanel panelCtrl, bool closeOnAction)
+    private void OpenDetailsForItem(ExtensionComponentItem item)
     {
-        panelCtrl.CloseRequested += () =>
+        selectedComponentId = item.Id;
+        var scopeOpts = item.IsPlugin ? BuildScopeInstanceOptions(item.Plugin) : [];
+        var configs = DiscoverConfigsForItem(item, item.Plugin);
+        var dlg = new ExtensionDetailsDialog(OwnerWindow, item, focusDependencies: false, scopeOpts, frameworkStatuses, configs);
+        WireDetailPanel(dlg.DetailPanel);
+        activeDetailsDialog = dlg;
+        try
         {
-            detailManuallyClosed = true;
-            UpdateDetailPanelLayout();
-        };
-        panelCtrl.PrimaryActionRequested += item => HandlePrimaryAction(item);
+            dlg.ShowDialog();
+        }
+        finally
+        {
+            activeDetailsDialog = null;
+        }
+    }
+
+    private void RefreshOpenDetailsDialog()
+    {
+        if (activeDetailsDialog is null) return;
+        var current = activeDetailsDialog.DetailPanel.CurrentItem;
+        if (current is null) return;
+
+        // Match by Id first, then by plugin name (in case scope migration changed ID from css:x to css:x@inst or css-group:x)
+        var updated = allComponents.FirstOrDefault(i => string.Equals(i.Id, current.Id, StringComparison.OrdinalIgnoreCase))
+            ?? (current.IsPlugin
+                ? allComponents.FirstOrDefault(i => i.IsPlugin && string.Equals(i.Name, current.Name, StringComparison.OrdinalIgnoreCase))
+                : null);
+
+        if (updated is null)
+        {
+            activeDetailsDialog.Close();
+            return;
+        }
+
+        selectedComponentId = updated.Id;
+        activeDetailsDialog.Title = updated.IsPlugin ? $"Configurar · {updated.Name}" : $"Detalhes · {updated.Name}";
+        var scopeOpts = updated.IsPlugin ? BuildScopeInstanceOptions(updated.Plugin) : [];
+        var configs = DiscoverConfigsForItem(updated, updated.Plugin);
+        activeDetailsDialog.DetailPanel.Bind(updated, scopeOpts, frameworkStatuses, configs);
+    }
+
+    private void WireDetailPanel(ExtensionDetailPanel panelCtrl)
+    {
+        panelCtrl.PrimaryActionRequested += item => HandleDetailPrimaryAction(item);
         panelCtrl.InstallOrReinstallFrameworkRequested += item =>
         {
             if (item.Framework is { } fw) _ = InstallOrUpdateFrameworkAsync(fw);
@@ -866,7 +981,20 @@ public partial class ExtensionsView : UserControl, IModuleView
             else if (item.Plugin is { } p) _ = CheckSinglePluginInternalAsync(p);
         };
         panelCtrl.CheckRconRequested += _item => { _ = ExecuteCheckRconAsync(); };
-        panelCtrl.ConfigureRequested += item => OpenConfigEditorFor(item.IsPlugin ? item.Name : (item.Framework?.Kind == FrameworkKind.Cs2Fixes ? "cs2fixes" : null));
+        panelCtrl.ConfigureRequested += (item, cfg) => OpenConfigEditorFor(
+            item.IsPlugin ? item.Name : (item.Framework?.Kind == FrameworkKind.Cs2Fixes ? "cs2fixes" : (item.Framework?.Kind == FrameworkKind.MetamodSource ? "metamod" : null)),
+            item.IsPlugin ? item.PluginScope : null,
+            item.IsPlugin ? item.TargetInstanceId : null,
+            cfg?.FilePath);
+        panelCtrl.FocusedPluginInstanceChanged += focusedPlugin =>
+        {
+            if (activeDetailsDialog?.DetailPanel.CurrentItem is { } cur)
+                activeDetailsDialog.DetailPanel.UpdateDiscoveredConfigs(DiscoverConfigsForItem(cur, focusedPlugin));
+        };
+        panelCtrl.SaveScopeRequested += (plugin, targetSelection) =>
+        {
+            _ = ApplyPluginScopeChangeAsync(plugin, targetSelection);
+        };
         panelCtrl.ToggleEnabledRequested += item =>
         {
             if (item.Plugin is { } p) _ = TogglePluginEnabledAsync(p);
@@ -908,30 +1036,32 @@ public partial class ExtensionsView : UserControl, IModuleView
             if (item.Framework is { } fw) _ = UninstallFrameworkAsync(fw);
             else if (item.Plugin is { } p) _ = RemovePluginInternalAsync(p);
         };
-        _ = closeOnAction;
     }
 
-    private void OnRowPrimaryActionClick(object sender, RoutedEventArgs e)
+    private void OnCardPrimaryActionClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: ExtensionComponentItem item })
         {
             e.Handled = true;
             selectedComponentId = item.Id;
             ComponentsList.SelectedItem = item;
-            HandlePrimaryAction(item);
+            if (item.Framework is { IsInstalled: false } fw)
+            {
+                _ = InstallOrUpdateFrameworkAsync(fw);
+                return;
+            }
+            OpenDetailsForItem(item);
         }
     }
 
-    private void HandlePrimaryAction(ExtensionComponentItem item)
+    private void HandleDetailPrimaryAction(ExtensionComponentItem item)
     {
         if (item.Framework is { } fw)
         {
             if (!fw.IsInstalled || item.HasUpdateAvailable)
                 _ = InstallOrUpdateFrameworkAsync(fw);
-            else if (item.VersionState == ExtensionVersionState.Unverified || fw.CheckOutcome == ExtensionCheckOutcome.Failed)
-                _ = CheckFrameworkReleasesAsync();
             else
-                OpenDetailsForItem(item, openModalIfNarrow: true);
+                _ = CheckFrameworkReleasesAsync();
             return;
         }
 
@@ -939,10 +1069,10 @@ public partial class ExtensionsView : UserControl, IModuleView
         {
             if (item.HasUpdateAvailable)
                 _ = ExecuteUpdatePluginAsync(plugin);
-            else if (item.HasRepository && plugin.UpdatePolicy != PluginUpdatePolicy.Pinned && (item.VersionState == ExtensionVersionState.Unverified || plugin.CheckOutcome == ExtensionCheckOutcome.Failed))
+            else if (item.HasRepository && plugin.UpdatePolicy != PluginUpdatePolicy.Pinned)
                 _ = CheckSinglePluginInternalAsync(plugin);
             else
-                OpenConfigEditorFor(plugin.Name);
+                OpenConfigEditorFor(plugin.Name, plugin.Scope, plugin.TargetInstanceId);
         }
     }
 
@@ -988,6 +1118,136 @@ public partial class ExtensionsView : UserControl, IModuleView
         return installation;
     }
 
+    private Installation? RequireInstallationForScope(PluginScopeKind scope, IReadOnlyList<string> affectedInstanceIds, string operationLabel)
+    {
+        var installation = resolveInstallation();
+        if (installation is null)
+        {
+            MessageBox.Show(OwnerWindow, "Configure primeiro a instalação V2 em 'Base CS2'.", "Base V2 não configurada", MessageBoxButton.OK, MessageBoxImage.Information);
+            return null;
+        }
+
+        var report = PluginManagerService.EvaluateScopeImpact(
+            frameworkStatuses,
+            scope,
+            affectedInstanceIds,
+            GetAllProfileInstanceIds(),
+            GetActiveProfileInstanceIds());
+
+        if (report.ActiveInstancesRequiringRestart.Count > 0)
+        {
+            // When MaintenanceOrchestratorService is available, allow coordinated execution (checks player policy / restarts only affected instances).
+            if (maintenanceOrchestrator is not null)
+            {
+                string needList = string.Join(", ", report.ActiveInstancesRequiringRestart);
+                string unaffectedNote = report.UnaffectedActiveInstanceIds.Count > 0
+                    ? $"\nSem impacto em: {string.Join(", ", report.UnaffectedActiveInstanceIds)}."
+                    : "";
+                if (MessageBox.Show(
+                        OwnerWindow,
+                        $"{operationLabel}\n\nServidores afetados em execução (precisam de paragem/reinício): {needList}.{unaffectedNote}\n\nCoordenar com a fila de manutenção e política de jogadores ligados?",
+                        "Coordenação de manutenção",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                {
+                    return null;
+                }
+                return installation;
+            }
+
+            MessageBox.Show(
+                OwnerWindow,
+                $"Servidores afetados ativos: {string.Join(", ", report.ActiveInstancesRequiringRestart)}.\nPare apenas essas instâncias antes de continuar.",
+                "Servidores afetados em execução",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return null;
+        }
+
+        return installation;
+    }
+
+    private async Task ApplyPluginScopeChangeAsync(InstalledPluginInfo plugin, PluginScopeSelection targetSelection)
+    {
+        var installation = resolveInstallation();
+        if (installation is null)
+        {
+            MessageBox.Show(OwnerWindow, "Configure primeiro a instalação V2 em 'Base CS2'.", "Base V2 não configurada", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var options = BuildScopeInstanceOptions(plugin);
+
+        // Compute affected instances for restart/lock
+        bool isInstanceScopedOnly = false;
+        string[] affectedIds;
+        if (plugin.Scope == PluginScopeKind.PerInstance && targetSelection.Scope == PluginScopeKind.PerInstance)
+        {
+            var currentSet = options.Where(o => o.IsCurrentlyAssigned).Select(o => o.InstanceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var targetSet = targetSelection.TargetInstanceIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            affectedIds = targetSelection.TargetInstanceIds.Where(id => !currentSet.Contains(id))
+                .Concat(currentSet.Where(id => !targetSet.Contains(id)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            isInstanceScopedOnly = true;
+        }
+        else if (plugin.Scope == PluginScopeKind.LegacyShared && targetSelection.Scope == PluginScopeKind.Global)
+        {
+            // Metadata promotion only: no files moved, no restart required!
+            affectedIds = [];
+        }
+        else
+        {
+            affectedIds = GetAllProfileInstanceIds().ToArray();
+        }
+
+        if (affectedIds.Length > 0 && RequireInstallationForScope(
+                isInstanceScopedOnly ? PluginScopeKind.PerInstance : PluginScopeKind.Global,
+                affectedIds,
+                $"Alterar âmbito de '{plugin.Name}' para '{targetSelection.ToDisplayLabel()}'.") is null)
+        {
+            return;
+        }
+
+        await RunBusyAsync($"A alterar âmbito de '{plugin.Name}' para {targetSelection.ToDisplayLabel()}…", async token =>
+        {
+            if (createRecoveryPoint is not null)
+                await createRecoveryPoint($"Pré-âmbito-{plugin.Name}", BackupComponents.Extensions);
+
+            if (maintenanceOrchestrator is not null && affectedIds.Length > 0)
+            {
+                await maintenanceOrchestrator.ExecuteCoordinatedActionAsync(
+                    new MaintenanceOperationRequest(
+                        MaintenanceOperationKind.PluginScopeChange,
+                        MaintenanceOperationOrigin.Manual,
+                        $"Âmbito: {plugin.Name} → {targetSelection.ToDisplayLabel()}",
+                        installation.BaseDirectory,
+                        affectedIds,
+                        ForceAuthorization: false,
+                        IsInstanceScopedOnly: isInstanceScopedOnly),
+                    async (_, ctx, ct) =>
+                    {
+                        await ctx.ReportStateAsync(MaintenanceOperationState.Applying, $"A migrar {plugin.Name}", null, null, ct).ConfigureAwait(false);
+                        var updated = await Task.Run(() => pluginService.MigrateOrChangeScopeAsync(installation, plugin, targetSelection, frameworkStatuses, ct), ct).ConfigureAwait(false);
+                        if (updated.Count > 0)
+                            selectedComponentId = updated.Count > 1 && targetSelection.Scope == PluginScopeKind.PerInstance
+                                ? $"css-group:{plugin.Name.ToLowerInvariant()}"
+                                : updated[0].Id;
+                        return (updated, new MaintenanceHandlerResult(true, $"Âmbito de '{plugin.Name}' alterado para '{targetSelection.ToDisplayLabel()}'."));
+                    },
+                    token);
+            }
+            else
+            {
+                var updated = await Task.Run(() => pluginService.MigrateOrChangeScopeAsync(installation, plugin, targetSelection, frameworkStatuses, token), token);
+                if (updated.Count > 0)
+                    selectedComponentId = updated.Count > 1 && targetSelection.Scope == PluginScopeKind.PerInstance
+                        ? $"css-group:{plugin.Name.ToLowerInvariant()}"
+                        : updated[0].Id;
+            }
+        });
+    }
+
     private void SetBusyVisual(bool busy, string? statusMessage = null)
     {
         ActiveOperationBanner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -999,8 +1259,7 @@ public partial class ExtensionsView : UserControl, IModuleView
         OpenSettingsBtn.IsEnabled = !busy;
         BatchUpdateBtn.IsEnabled = !busy && (autoUpdateService?.GetSnapshot().Queue
             .Any(q => !q.State.IsTerminal() && q.State != PluginUpdateQueueState.Quarantined && q.Policy != PluginUpdatePolicy.Pinned) ?? false);
-        InlineDetailPanel.SetBusy(busy);
-        activeNarrowDialog?.DetailPanel.SetBusy(busy);
+        activeDetailsDialog?.DetailPanel.SetBusy(busy);
         BusyStateChanged?.Invoke(busy);
     }
 
@@ -1227,8 +1486,12 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private async Task OpenSmartImportAsync()
     {
-        var installation = RequireInstallationAndStopped();
-        if (installation is null) return;
+        var installation = resolveInstallation();
+        if (installation is null)
+        {
+            MessageBox.Show(OwnerWindow, "Configure primeiro a instalação V2 em 'Base CS2'.", "Base V2 não configurada", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
 
         var dialog = new PluginImportDialog(
             OwnerWindow,
@@ -1236,6 +1499,12 @@ public partial class ExtensionsView : UserControl, IModuleView
             () => frameworkStatuses,
             async token =>
             {
+                if (hasActiveInstances())
+                {
+                    MessageBox.Show(OwnerWindow, "Pare todas as instâncias ativas antes de instalar ou reparar Metamod:Source e CounterStrikeSharp na base partilhada.", "Servidores em execução", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return frameworkStatuses;
+                }
+
                 var statuses = await frameworkService.InspectAsync(installation, available: null, null, token);
                 var mm = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.MetamodSource);
                 var css = statuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp);
@@ -1267,13 +1536,18 @@ public partial class ExtensionsView : UserControl, IModuleView
                 return frameworkStatuses;
             },
             initialSource: null,
-            autoAnalyze: false);
+            autoAnalyze: false,
+            instances: BuildScopeInstanceOptions());
 
         if (dialog.ShowDialog() != true || dialog.AcceptedInspection is not { } inspection)
             return;
 
+        var chosenScope = dialog.SelectedScopeSelection;
+        if (RequireInstallationForScope(chosenScope.Scope, chosenScope.TargetInstanceIds, $"Instalar plugin em '{chosenScope.ToDisplayLabel()}'.") is null)
+            return;
+
         if (MessageBox.Show(OwnerWindow,
-                $"Aviso de segurança: plugins executam código de terceiros dentro do servidor CS2.\nNenhum script ou código-fonte será compilado/executado pelo gestor.\n\nConfirmar instalação de '{inspection.ProjectName ?? inspection.Source.NormalizedSource}' ({dialog.SelectedRelease?.NormalizedVersion ?? "ZIP local"})?",
+                $"Aviso de segurança: plugins executam código de terceiros dentro do servidor CS2.\nNenhum script ou código-fonte será compilado/executado pelo gestor.\n\nConfirmar instalação de '{inspection.ProjectName ?? inspection.Source.NormalizedSource}' ({dialog.SelectedRelease?.NormalizedVersion ?? "ZIP local"}) em [{chosenScope.ToDisplayLabel()}]?",
                 "Código de terceiros", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
@@ -1282,20 +1556,22 @@ public partial class ExtensionsView : UserControl, IModuleView
         var chosenPolicy = dialog.SelectedUpdatePolicy;
         bool allowPrereleases = dialog.IncludePrereleases;
 
-        await RunBusyAsync("A criar ponto de recuperação e instalar plugin…", async token =>
+        await RunBusyAsync($"A instalar plugin [{chosenScope.ToDisplayLabel()}]…", async token =>
         {
             if (createRecoveryPoint is not null)
                 await createRecoveryPoint("Pré-plugin-Import", BackupComponents.Extensions);
 
-            var installed = await Task.Run(() => pluginService.InstallFromInspectionAsync(
+            var installedList = await Task.Run(() => pluginService.InstallFromInspectionForScopeAsync(
                 installation,
                 inspection,
+                chosenScope,
                 chosenRelease,
                 chosenAsset,
                 chosenPolicy,
                 allowPrereleases,
                 token), token);
-            selectedComponentId = installed.Id;
+            if (installedList.Count > 0)
+                selectedComponentId = installedList[0].Id;
         });
     }
 
@@ -1407,11 +1683,14 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private async Task TogglePluginEnabledAsync(InstalledPluginInfo plugin)
     {
-        var installation = RequireInstallationAndStopped();
+        string[] affected = plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId)
+            ? [plugin.TargetInstanceId]
+            : [];
+        var installation = RequireInstallationForScope(plugin.Scope, affected, $"{(plugin.IsEnabled ? "Desativar" : "Ativar")} '{plugin.Name}' ({plugin.ScopeDisplayLabel}).");
         if (installation is null) return;
 
         bool targetEnable = !plugin.IsEnabled;
-        await RunBusyAsync($"A {(targetEnable ? "ativar" : "desativar")} '{plugin.Name}'…", async token =>
+        await RunBusyAsync($"A {(targetEnable ? "ativar" : "desativar")} '{plugin.Name}' [{plugin.ScopeDisplayLabel}]…", async token =>
         {
             await pluginService.SetPluginEnabledAsync(installation, plugin, targetEnable, token);
         });
@@ -1497,11 +1776,14 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private async Task RestorePluginVersionAsync(InstalledPluginInfo plugin, PluginVersionHistoryEntry entry)
     {
-        var installation = RequireInstallationAndStopped();
+        string[] affected = plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId)
+            ? [plugin.TargetInstanceId]
+            : [];
+        var installation = RequireInstallationForScope(plugin.Scope, affected, $"Restaurar '{plugin.Name}' ({plugin.ScopeDisplayLabel}) para v{entry.ReleaseVersion}.");
         if (installation is null) return;
 
         if (MessageBox.Show(OwnerWindow,
-                $"Restaurar a versão anterior '{entry.ReleaseVersion}' de '{plugin.Name}' a partir do backup preservado?",
+                $"Restaurar a versão anterior '{entry.ReleaseVersion}' de '{plugin.Name}' [{plugin.ScopeDisplayLabel}] a partir do backup preservado?",
                 "Restaurar versão", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
@@ -1513,13 +1795,16 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private async Task RemovePluginInternalAsync(InstalledPluginInfo plugin)
     {
-        var installation = RequireInstallationAndStopped();
+        string[] affected = plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId)
+            ? [plugin.TargetInstanceId]
+            : [];
+        var installation = RequireInstallationForScope(plugin.Scope, affected, $"Remover '{plugin.Name}' ({plugin.ScopeDisplayLabel}).");
         if (installation is null) return;
 
-        if (MessageBox.Show(OwnerWindow, $"Remover o plugin '{plugin.Name}' da base partilhada V2? Um backup será guardado.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (MessageBox.Show(OwnerWindow, $"Remover o plugin '{plugin.Name}' [{plugin.ScopeDisplayLabel}]? Um backup será guardado.", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
-        await RunBusyAsync($"A remover '{plugin.Name}'…", async token =>
+        await RunBusyAsync($"A remover '{plugin.Name}' [{plugin.ScopeDisplayLabel}]…", async token =>
         {
             await pluginService.RemovePluginAsync(installation, plugin, token);
             if (selectedComponentId == plugin.Id)
@@ -1540,6 +1825,7 @@ public partial class ExtensionsView : UserControl, IModuleView
 
         await RunBusyAsync($"A consultar carregamento em '{selectedInstance.Data.Name}' via RCON…", async _ =>
         {
+            lastRconQueriedInstanceId = selectedInstance.Data.Id;
             lastMetaVersionLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta version");
             lastMetaListLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta list");
             try
@@ -1553,7 +1839,11 @@ public partial class ExtensionsView : UserControl, IModuleView
         });
     }
 
-    private void OpenConfigEditorFor(string? pluginFilter)
+    private void OpenConfigEditorFor(
+        string? pluginFilter,
+        PluginScopeKind? scopeFilter = null,
+        string? instanceIdFilter = null,
+        string? initialFilePath = null)
     {
         var installation = resolveInstallation();
         if (installation is null)
@@ -1562,11 +1852,13 @@ public partial class ExtensionsView : UserControl, IModuleView
             return;
         }
 
-        var configs = configService.DiscoverConfigs(installation, pluginFilter);
-        if (configs.Count == 0 && !string.IsNullOrEmpty(pluginFilter))
-            configs = configService.DiscoverConfigs(installation, null);
+        var configs = configService.DiscoverConfigs(installation, pluginFilter, scopeFilter, instanceIdFilter);
 
-        new PluginConfigEditorWindow(installation, configService, configs, hasActiveInstances()) { Owner = OwnerWindow }.ShowDialog();
+        bool affectedActive = scopeFilter == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(instanceIdFilter)
+            ? GetActiveProfileInstanceIds().Contains(instanceIdFilter, StringComparer.OrdinalIgnoreCase)
+            : hasActiveInstances();
+
+        new PluginConfigEditorWindow(installation, configService, configs, affectedActive, initialFilePath) { Owner = activeDetailsDialog ?? OwnerWindow }.ShowDialog();
     }
 
     private static void OpenHttpsUrl(string? url)
@@ -1592,7 +1884,8 @@ public partial class ExtensionsView : UserControl, IModuleView
         lifetimeCts.Dispose();
         ComponentsList.ItemsSource = null;
         HistoryList.ItemsSource = null;
-        InlineDetailPanel.Bind(null);
+        activeDetailsDialog?.Close();
+        activeDetailsDialog = null;
         latestReleases.Clear();
         frameworkStatuses = [];
         allPlugins = [];

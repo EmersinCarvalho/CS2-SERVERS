@@ -139,7 +139,10 @@ public sealed class Stage161PluginCardsTests
             Assert.Equal("Não verificado", unvCard.InstallStateLabel);
             Assert.Equal("Não verificado", unvCard.UpdateColumnText);
             Assert.Equal("RCON não verificado", unvCard.ServerLoadLabel);
-            Assert.Equal("Verificar", unvCard.PrimaryActionLabel);
+            Assert.Equal("Configurar", unvCard.CardPrimaryActionLabel);
+            Assert.Equal("Configurar", unvCard.PrimaryActionLabel);
+            Assert.False(unvCard.HasLastCheckedTime);
+            Assert.Equal(string.Empty, unvCard.CardLastCheckedText);
 
             var okCard = new ExtensionComponentItem(upToDatePlugin);
             Assert.Equal(ExtensionVersionState.UpToDate, okCard.VersionState);
@@ -147,6 +150,8 @@ public sealed class Stage161PluginCardsTests
             Assert.Equal("Em dia", okCard.UpdateColumnText);
             Assert.Equal("Carregado no servidor", okCard.ServerLoadLabel);
             Assert.Equal("RCON OK", okCard.ShortRconTag);
+            Assert.True(okCard.HasLastCheckedTime);
+            Assert.StartsWith("Verificado:", okCard.CardLastCheckedText);
 
             var updCard = new ExtensionComponentItem(updateAvailablePlugin);
             Assert.Equal(ExtensionVersionState.UpdateAvailable, updCard.VersionState);
@@ -154,14 +159,18 @@ public sealed class Stage161PluginCardsTests
             Assert.Equal("v3.9.0", updCard.LatestVersion);
             Assert.Equal("Atualização disponível", updCard.InstallStateLabel);
             Assert.Equal("→ v3.9.0", updCard.UpdateColumnText);
+            Assert.True(updCard.ShowCardUpdateBadge);
+            Assert.Equal("Atualização: v3.9.0", updCard.CardUpdateText);
             Assert.Equal("Ativa", updCard.AutoUpdateLabel);
-            Assert.Equal("Atualizar", updCard.PrimaryActionLabel);
+            Assert.Equal("Configurar", updCard.CardPrimaryActionLabel);
             Assert.True(updCard.BelongsToUpdatesTab);
             Assert.True(updCard.MatchesQuery("ianlucas"));
 
             var mmCard = new ExtensionComponentItem(unverifiedMetamod);
             Assert.Equal(ExtensionVersionState.Unverified, mmCard.VersionState);
             Assert.Equal("Não verificado", mmCard.InstallStateLabel);
+            Assert.Equal("Base partilhada", mmCard.ScopeBadgeText);
+            Assert.Equal("Detalhes", mmCard.CardPrimaryActionLabel);
             Assert.Equal("RCON não verificado", mmCard.ServerLoadLabel);
             Assert.False(mmCard.HasRconIndicator);
 
@@ -170,7 +179,9 @@ public sealed class Stage161PluginCardsTests
             Assert.Equal("Extensão", fixesCard.CategoryLabel);
             Assert.Equal(ExtensionVersionState.NotInstalled, fixesCard.VersionState);
             Assert.Equal("Não instalado", fixesCard.InstallStateLabel);
+            Assert.Equal("Base partilhada", fixesCard.ScopeBadgeText);
             Assert.True(fixesCard.BelongsToAvailableTab);
+            Assert.Equal("Instalar", fixesCard.CardPrimaryActionLabel);
             Assert.Equal("Instalar", fixesCard.PrimaryActionLabel);
         });
     }
@@ -188,9 +199,9 @@ public sealed class Stage161PluginCardsTests
 
             Assert.Equal("Instalados", ExtensionsView.FormatConditionalTabLabel("Instalados", 0));
             Assert.Equal("Instalados (3)", ExtensionsView.FormatConditionalTabLabel("Instalados", 3));
-            Assert.Equal(0, ExtensionsView.CalculateDetailPanelWidth(720));
-            Assert.Equal(305, ExtensionsView.CalculateDetailPanelWidth(900));
-            Assert.Equal(345, ExtensionsView.CalculateDetailPanelWidth(1200));
+            Assert.Equal(1, ExtensionsView.CalculateCardGridColumns(560));
+            Assert.Equal(2, ExtensionsView.CalculateCardGridColumns(760));
+            Assert.Equal(3, ExtensionsView.CalculateCardGridColumns(1140));
 
             var http = new HttpClient(new StubHandler());
             using var view = new ExtensionsView(vm, () => null, null, () => http, () => false, null, () => { });
@@ -198,10 +209,12 @@ public sealed class Stage161PluginCardsTests
             var opBanner = Assert.IsType<Border>(view.FindName("ActiveOperationBanner"));
             Assert.Equal(Visibility.Collapsed, opBanner.Visibility);
 
-            view.ApplyResponsiveLayout(700, 560);
-            Assert.True(view.IsNarrowDetailMode);
+            view.ApplyResponsiveLayout(560, 560);
+            Assert.Equal(1, view.CardGridColumns);
+            view.ApplyResponsiveLayout(760, 560);
+            Assert.Equal(2, view.CardGridColumns);
             view.ApplyResponsiveLayout(1138, 700);
-            Assert.False(view.IsNarrowDetailMode);
+            Assert.Equal(3, view.CardGridColumns);
 
             var mm = new FrameworkStatus(FrameworkKind.MetamodSource, "Metamod:Source", "https://github.com/alliedmodders/metamod-source", "alliedmodders/metamod-source", true, "2.0.0.1494", null, 16, null, [], true, false, "Instalado", "C:\\mm", PluginServerLoadState.Unknown, "RCON não verificado");
             var css = new FrameworkStatus(FrameworkKind.CounterStrikeSharp, "CounterStrikeSharp", "https://github.com/roflmuffin/CounterStrikeSharp", "roflmuffin/CounterStrikeSharp", true, "v1.0.381", null, null, null, ["Metamod:Source"], true, false, "Instalado", "C:\\css", PluginServerLoadState.Unknown, "RCON não verificado");
@@ -217,14 +230,13 @@ public sealed class Stage161PluginCardsTests
             Assert.Equal("Não verificado", ((TextBlock)view.FindName("StripMetamodState")).Text);
             Assert.Equal("Não verificado", ((TextBlock)view.FindName("StripCssState")).Text);
 
-            view.SelectFrameworkByKind(FrameworkKind.MetamodSource);
-            var detail = Assert.IsType<ExtensionDetailPanel>(view.FindName("InlineDetailPanel"));
-            Assert.Equal(Visibility.Visible, detail.Visibility);
-            Assert.Equal("Metamod:Source", detail.CurrentItem?.Name);
+            view.SelectFrameworkByKind(FrameworkKind.MetamodSource, openDialog: false);
+            var list = Assert.IsType<ListBox>(view.FindName("ComponentsList"));
+            Assert.Equal("Metamod:Source", (list.SelectedItem as ExtensionComponentItem)?.Name);
 
             // Rebind / refresh mantém seleção
             view.LoadSnapshotForPresentation([mm, css, fixes], [], []);
-            Assert.Equal("Metamod:Source", detail.CurrentItem?.Name);
+            Assert.Equal("Metamod:Source", (list.SelectedItem as ExtensionComponentItem)?.Name);
         });
     }
 
@@ -240,12 +252,12 @@ public sealed class Stage161PluginCardsTests
             using var view = new ExtensionsView(vm, () => null, null, () => http, () => false, null, () => { });
             Assert.NotNull(view.FindName("ComponentsList"));
             Assert.NotNull(view.FindName("HistoryList"));
-            Assert.NotNull(view.FindName("InlineDetailPanel"));
             Assert.NotNull(view.FindName("FrameworkStripMetamodBtn"));
             Assert.NotNull(view.FindName("FrameworkStripCssBtn"));
             Assert.NotNull(view.FindName("OpenSettingsBtn"));
             Assert.NotNull(view.FindName("OpenQueueBtn"));
             Assert.NotNull(view.FindName("CategoryFilterBox"));
+            Assert.NotNull(view.FindName("ScopeFilterBox"));
             Assert.NotNull(view.FindName("StateFilterBox"));
             Assert.NotNull(view.FindName("ComponentSearchBox"));
 
@@ -264,7 +276,7 @@ public sealed class Stage161PluginCardsTests
             var detailsDlg = new ExtensionDetailsDialog(null, new ExtensionComponentItem(histPlugin), focusDependencies: true);
             Assert.Equal("Dependências · RockTheVote", detailsDlg.Title);
             Assert.NotNull(detailsDlg.DetailPanel);
-            Assert.False(detailsDlg.DetailPanel.ShowCloseButton);
+            Assert.True(detailsDlg.DetailPanel.ShowCloseButton);
             detailsDlg.Close();
 
             var settingsDlg = new ExtensionAutoUpdateSettingsDialog(null, new PluginAutoUpdateSettings(), serviceAvailable: true);

@@ -83,7 +83,10 @@ public sealed record PluginUpdateQueueItem(
     string? ConfigBackupDirectory = null,
     IReadOnlyList<string>? PreviouslyActiveInstanceIds = null,
     bool PreviouslyEnabled = true,
-    PluginUpdateOrigin Origin = PluginUpdateOrigin.Automatic);
+    PluginUpdateOrigin Origin = PluginUpdateOrigin.Automatic,
+    PluginScopeKind Scope = PluginScopeKind.LegacyShared,
+    string? TargetInstanceId = null,
+    string? ScopeLabel = null);
 
 public sealed record QuarantinedPluginVersion(
     string PluginId,
@@ -94,7 +97,10 @@ public sealed record QuarantinedPluginVersion(
     string Reason,
     DateTimeOffset QuarantinedAtUtc,
     string RollbackResult,
-    bool ManuallyReauthorized = false);
+    bool ManuallyReauthorized = false,
+    PluginScopeKind Scope = PluginScopeKind.LegacyShared,
+    string? TargetInstanceId = null,
+    string? ScopeLabel = null);
 
 public sealed record PluginUpdateHistoryEntry(
     string Id,
@@ -111,7 +117,10 @@ public sealed record PluginUpdateHistoryEntry(
     string? BackupDirectory,
     bool RollbackTriggered,
     string? RollbackResult,
-    string? FailureReason);
+    string? FailureReason,
+    PluginScopeKind Scope = PluginScopeKind.LegacyShared,
+    string? TargetInstanceId = null,
+    string? ScopeLabel = null);
 
 public sealed record PluginAutoUpdateSettings(
     int CheckIntervalMinutes = 60,

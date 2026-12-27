@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Maps;
 
 namespace CS2Servers.Core.Operations;
@@ -28,6 +29,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         public Guid? RunId;
         public IManagedProcess? Process;
         public FileStream? RuntimeLease;
+        public FileStream? InstanceRuntimeLease;
         public CancellationTokenSource? StartCts;
         public CancellationTokenSource? ReadinessCts;
         public CancellationTokenSource? ReconciledMonitorCts;
@@ -235,6 +237,11 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                             try { runtime.RuntimeLease = installation.AcquireRuntime(); }
                             catch (IOException) { }
                         }
+                        if (runtime.InstanceRuntimeLease is null)
+                        {
+                            try { runtime.InstanceRuntimeLease = installation.AcquireInstanceRuntime(instanceId); }
+                            catch (IOException) { }
+                        }
                     }
 
                     var confirmed = new InstanceRuntimeSnapshot(
@@ -412,6 +419,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
 
         await runtime.ActionGate.WaitAsync(startCts.Token);
         FileStream? lease = null;
+        FileStream? instanceLease = null;
         try
         {
             startCts.Token.ThrowIfCancellationRequested();
@@ -449,6 +457,16 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 throw new IOException("A base CS2 não está disponível (manutenção em curso ou raiz por preparar).");
             }
 
+            // Acquire per-instance runtime lock (fails if a per-instance plugin update/scope change is writing this instance's store).
+            try
+            {
+                instanceLease = installation.AcquireInstanceRuntime(id);
+            }
+            catch (IOException)
+            {
+                throw new IOException($"A instância '{profile.Instance.Name}' encontra-se em manutenção de plugins; aguarde a conclusão.");
+            }
+
             // Ensure no unconfirmed reopened process exists on this instance.
             var existingRecord = await TryReadRunRecordAsync(GetRunRecordPath(installation.Root, id), startCts.Token);
             if (existingRecord is not null)
@@ -466,7 +484,10 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             InstanceMapRotation? rotation = resolveRotation is not null ? await resolveRotation(id) : null;
             await ServerConfigGenerator.WriteServerCfgAsync(installation.BaseDirectory, installation.Root, profile, rconPassword, startCts.Token, rotation);
 
-            var args = ServerConfigGenerator.BuildLaunchArguments(profile.Instance, rconPassword, rotation);
+            string? cssBasePathRelative = InstancePluginRuntimeMaterializer.MaterializeForInstance(installation, id);
+            var args = ServerConfigGenerator.BuildLaunchArguments(profile.Instance, rconPassword, rotation, cssBasePathRelative);
+            if (!string.IsNullOrWhiteSpace(cssBasePathRelative))
+                OutputReceived?.Invoke(id, $"Plugins isolados materializados em: {cssBasePathRelative}", false);
             OutputReceived?.Invoke(id, $"A iniciar servidor na porta {profile.Instance.Port}: {installation.Executable} {ServerConfigGenerator.MaskSensitiveArguments(args)}", false);
 
             startCts.Token.ThrowIfCancellationRequested();
@@ -482,12 +503,15 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 {
                     process.KillTree();
                     lease.Dispose();
+                    instanceLease?.Dispose();
                     return ReadSnapshot(runtime);
                 }
 
                 runtime.Process = process;
                 runtime.RuntimeLease = lease;
                 lease = null;
+                runtime.InstanceRuntimeLease = instanceLease;
+                instanceLease = null;
                 runtime.ExitTcs = exitTcs;
                 runtime.ReadinessCts = readinessCts;
                 runtime.ActiveRotation = rotation;
@@ -538,6 +562,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         catch (OperationCanceledException)
         {
             lease?.Dispose();
+            instanceLease?.Dispose();
             var failed = new InstanceRuntimeSnapshot(
                 id, InstanceLifecycleState.Stopped, "Parado", "Arranque cancelado antes da criação do processo.",
                 runId, generation, null, null, null, null, false, false, null);
@@ -548,6 +573,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             lease?.Dispose();
+            instanceLease?.Dispose();
             var failed = new InstanceRuntimeSnapshot(
                 id, InstanceLifecycleState.Failed, "Falha", ex.Message,
                 runId, generation, null, null, null, null, false, false, ex.Message);
@@ -729,6 +755,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         {
             IManagedProcess? proc = null;
             FileStream? lease = null;
+            FileStream? instLease = null;
             lock (rt.Sync)
             {
                 rt.StartCts?.Cancel();
@@ -738,8 +765,10 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 rt.ReconciledMonitorCts = null;
                 proc = rt.Process;
                 lease = rt.RuntimeLease;
+                instLease = rt.InstanceRuntimeLease;
                 rt.Process = null;
                 rt.RuntimeLease = null;
+                rt.InstanceRuntimeLease = null;
             }
             if (proc is not null)
             {
@@ -747,6 +776,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 await proc.DisposeAsync();
             }
             lease?.Dispose();
+            instLease?.Dispose();
         }
     }
 
@@ -931,6 +961,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     {
         IManagedProcess? procToDispose = null;
         FileStream? leaseToDispose = null;
+        FileStream? instLeaseToDispose = null;
         TaskCompletionSource? exitTcs = null;
         InstanceRuntimeSnapshot? finalSnap = null;
         string instanceId;
@@ -941,9 +972,11 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             instanceId = runtime.Snapshot.InstanceId;
             procToDispose = runtime.Process;
             leaseToDispose = runtime.RuntimeLease;
+            instLeaseToDispose = runtime.InstanceRuntimeLease;
             exitTcs = runtime.ExitTcs;
             runtime.Process = null;
             runtime.RuntimeLease = null;
+            runtime.InstanceRuntimeLease = null;
             runtime.ReadinessCts?.Cancel();
             runtime.ReadinessCts?.Dispose();
             runtime.ReadinessCts = null;
@@ -979,6 +1012,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
 
         TryDeleteFile(GetRunRecordPath(installationRoot, instanceId));
         leaseToDispose?.Dispose();
+        instLeaseToDispose?.Dispose();
         if (procToDispose is not null) _ = procToDispose.DisposeAsync();
         exitTcs?.TrySetResult();
         SnapshotChanged?.Invoke(finalSnap);
@@ -1019,13 +1053,17 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
         catch { }
 
         FileStream? lease = null;
+        FileStream? instLease = null;
         lock (runtime.Sync)
         {
             lease = runtime.RuntimeLease;
+            instLease = runtime.InstanceRuntimeLease;
             runtime.RuntimeLease = null;
+            runtime.InstanceRuntimeLease = null;
             runtime.ConfirmedProcessStartTimeUtc = null;
         }
         lease?.Dispose();
+        instLease?.Dispose();
         TryDeleteFile(GetRunRecordPath(installation.Root, instanceId));
     }
 
@@ -1055,6 +1093,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 if (stillAlive) continue;
 
                 FileStream? lease = null;
+                FileStream? instLease = null;
                 InstanceRuntimeSnapshot? failedSnap = null;
                 lock (runtime.Sync)
                 {
@@ -1062,7 +1101,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                         return;
 
                     lease = runtime.RuntimeLease;
+                    instLease = runtime.InstanceRuntimeLease;
                     runtime.RuntimeLease = null;
+                    runtime.InstanceRuntimeLease = null;
                     runtime.ConfirmedProcessStartTimeUtc = null;
                     runtime.ReconciledMonitorCts = null;
 
@@ -1085,6 +1126,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 }
 
                 lease?.Dispose();
+                instLease?.Dispose();
                 TryDeleteFile(GetRunRecordPath(installationRoot, instanceId));
                 SnapshotChanged?.Invoke(failedSnap);
                 return;

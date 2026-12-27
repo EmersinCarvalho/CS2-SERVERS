@@ -14,7 +14,7 @@ public sealed record InstanceLaunchProfile(
 
 public static partial class ServerConfigGenerator
 {
-    [GeneratedRegex(@"^\s*(?:maxplayers|mp_maxplayers|rcon_password|mm_extra_addons|mm_addon_mount_download)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\s*(?:maxplayers|mp_maxplayers|rcon_password|mm_extra_addons|mm_addon_mount_download|css_basepath)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ReservedOptionRegex();
 
     public static string GetInstanceDirectory(string installationRoot, string instanceId) =>
@@ -124,7 +124,11 @@ public static partial class ServerConfigGenerator
         return cfgPath;
     }
 
-    public static IReadOnlyList<string> BuildLaunchArguments(CatalogInstance instance, string? rconPassword = null, InstanceMapRotation? rotation = null)
+    public static IReadOnlyList<string> BuildLaunchArguments(
+        CatalogInstance instance,
+        string? rconPassword = null,
+        InstanceMapRotation? rotation = null,
+        string? cssBasePathRelative = null)
     {
         var (gameType, gameMode, skirmishId) = instance.GameMode switch
         {
@@ -178,6 +182,12 @@ public static partial class ServerConfigGenerator
         {
             args.Add("+host_workshop_collection");
             args.Add(rotation.WorkshopCollectionId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(cssBasePathRelative))
+        {
+            args.Add("+css_basepath");
+            args.Add(cssBasePathRelative.Trim());
         }
 
         return args;

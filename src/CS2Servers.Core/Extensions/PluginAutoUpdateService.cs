@@ -131,7 +131,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                             item.SnapshotDirectory,
                             true,
                             "Snapshot restaurado na recuperação de arranque.",
-                            "Aplicação interrompida antes da conclusão."));
+                            "Aplicação interrompida antes da conclusão.",
+                            Scope: item.Scope,
+                            TargetInstanceId: item.TargetInstanceId,
+                            ScopeLabel: item.ScopeLabel));
                     }
                     catch (Exception ex)
                     {
@@ -339,7 +342,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                             null,
                             installation.BaseDirectory,
                             PreviouslyEnabled: refreshed.IsEnabled,
-                            Origin: isScheduled ? PluginUpdateOrigin.Automatic : PluginUpdateOrigin.Manual));
+                            Origin: isScheduled ? PluginUpdateOrigin.Automatic : PluginUpdateOrigin.Manual,
+                            Scope: refreshed.Scope,
+                            TargetInstanceId: refreshed.TargetInstanceId,
+                            ScopeLabel: refreshed.ScopeDisplayLabel));
                     }
                 }
                 catch (OperationCanceledException) { throw; }
@@ -461,7 +467,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                 null,
                 installation.BaseDirectory,
                 PreviouslyEnabled: plugin.IsEnabled,
-                Origin: origin);
+                Origin: origin,
+                Scope: plugin.Scope,
+                TargetInstanceId: plugin.TargetInstanceId,
+                ScopeLabel: plugin.ScopeDisplayLabel);
 
             queue.Add(item);
             currentDoc = currentDoc with { Queue = TrimQueue(queue) };
@@ -559,216 +568,307 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
             if (prepared.Count == 0)
                 return results;
 
-            // Step 2: Coordinate through MaintenanceOrchestratorService when present
-            if (orchestrator is not null)
-            {
-                var allProfilesShared = resolveProfiles()
-                    .Where(p => Path.GetFullPath(installation.BaseDirectory).Equals(Path.GetFullPath(resolveInstallation()?.BaseDirectory ?? ""), StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
+            // Step 2: Group prepared items by maintenance scope so PerInstance(A) NEVER stops or affects B
+            var scopeGroups = prepared
+                .GroupBy(p => p.Plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(p.Plugin.TargetInstanceId)
+                    ? $"inst:{InstancePluginRuntimeMaterializer.SanitizeInstanceId(p.Plugin.TargetInstanceId).ToLowerInvariant()}"
+                    : "__shared__", StringComparer.OrdinalIgnoreCase)
+                .ToArray();
 
-                string pluginTitles = string.Join(", ", prepared.Select(p => $"{p.Plugin.Name} v{p.Item.TargetVersion}"));
-                bool forceAuth = forceManualApply || !currentDoc.Settings.OnlyUpdateWhenEmptyOrStopped;
-                bool insideOuterBatch = MaintenanceAmbientScope.Active is not null;
-
-                try
-                {
-                    return await orchestrator.ExecuteCoordinatedActionAsync(
-                        new MaintenanceOperationRequest(
-                            MaintenanceOperationKind.PluginUpdate,
-                            prepared.All(p => p.Item.Origin == PluginUpdateOrigin.Manual)
-                                ? MaintenanceOperationOrigin.Manual
-                                : MaintenanceOperationOrigin.Automatic,
-                            $"Atualizar plugins ({pluginTitles})",
-                            installation.BaseDirectory,
-                            allProfilesShared.Select(p => p.Instance.Id).ToArray(),
-                            DeduplicationKey: "plugin-batch:" + string.Join("|", prepared.Select(p => $"{p.Item.PluginId}@{p.Item.TargetVersion}").OrderBy(x => x, StringComparer.Ordinal)),
-                            ForceAuthorization: forceAuth,
-                            AllowNestedWithinActiveLease: insideOuterBatch),
-                        async (_, ctx, ct) => await ApplyPreparedBatchUnderOrchestratorAsync(installation, prepared, allProfilesShared, ctx, insideOuterBatch, ct).ConfigureAwait(false),
-                        token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException)
-                {
-                    foreach (var p in prepared)
-                    {
-                        CleanupDirectoryQuietly(p.Item.StagingDirectory);
-                        await UpdateQueueItemAsync(installation.Root, p.Item with
-                        {
-                            State = PluginUpdateQueueState.AwaitingMaintenance,
-                            DeferReason = ex.Message,
-                            StagingDirectory = null
-                        }, CancellationToken.None).ConfigureAwait(false);
-                    }
-                    StateChanged?.Invoke();
-                    return results;
-                }
-            }
-
-            // Standalone coordination path (when no external MaintenanceOrchestratorService is attached)
-            var allProfiles = resolveProfiles()
+            var allProfilesOnBase = resolveProfiles()
                 .Where(p => Path.GetFullPath(installation.BaseDirectory).Equals(Path.GetFullPath(resolveInstallation()?.BaseDirectory ?? ""), StringComparison.OrdinalIgnoreCase))
                 .ToArray();
 
-            var conflict = allProfiles.FirstOrDefault(p => lifecycle.GetSnapshot(p.Instance.Id).State == InstanceLifecycleState.ExternalConflict);
-            if (conflict is not null)
+            foreach (var group in scopeGroups)
             {
-                string reason = $"Conflito de processo externo na instância '{conflict.Instance.Id}'.";
-                foreach (var p in prepared)
+                var groupList = group.ToList();
+                bool isInstanceScoped = group.Key.StartsWith("inst:", StringComparison.OrdinalIgnoreCase);
+                string? groupInstId = isInstanceScoped ? groupList[0].Plugin.TargetInstanceId : null;
+                var groupProfiles = isInstanceScoped && !string.IsNullOrWhiteSpace(groupInstId)
+                    ? allProfilesOnBase.Where(p => string.Equals(p.Instance.Id, groupInstId, StringComparison.OrdinalIgnoreCase)).ToArray()
+                    : allProfilesOnBase;
+                string groupLabel = isInstanceScoped ? $"Instância: {groupInstId}" : "Global/Partilhado";
+
+                if (orchestrator is not null)
                 {
-                    CleanupDirectoryQuietly(p.Item.StagingDirectory);
-                    await UpdateQueueItemAsync(installation.Root, p.Item with
+                    string pluginTitles = string.Join(", ", groupList.Select(p => $"{p.Plugin.Name} v{p.Item.TargetVersion}"));
+                    bool forceAuth = forceManualApply || !currentDoc.Settings.OnlyUpdateWhenEmptyOrStopped;
+                    bool insideOuterBatch = MaintenanceAmbientScope.Active is not null;
+
+                    try
                     {
-                        State = PluginUpdateQueueState.AwaitingMaintenance,
-                        DeferReason = reason,
-                        StagingDirectory = null
-                    }, token).ConfigureAwait(false);
+                        var batchRes = await orchestrator.ExecuteCoordinatedActionAsync(
+                            new MaintenanceOperationRequest(
+                                MaintenanceOperationKind.PluginUpdate,
+                                groupList.All(p => p.Item.Origin == PluginUpdateOrigin.Manual)
+                                    ? MaintenanceOperationOrigin.Manual
+                                    : MaintenanceOperationOrigin.Automatic,
+                                $"Atualizar plugins [{groupLabel}] ({pluginTitles})",
+                                installation.BaseDirectory,
+                                groupProfiles.Select(p => p.Instance.Id).ToArray(),
+                                DeduplicationKey: $"plugin-batch:{group.Key}:" + string.Join("|", groupList.Select(p => $"{p.Item.PluginId}@{p.Item.TargetVersion}").OrderBy(x => x, StringComparer.Ordinal)),
+                                ForceAuthorization: forceAuth,
+                                AllowNestedWithinActiveLease: insideOuterBatch,
+                                IsInstanceScopedOnly: isInstanceScoped),
+                            async (_, ctx, ct) => await ApplyPreparedBatchUnderOrchestratorAsync(installation, groupList, groupProfiles, ctx, insideOuterBatch, ct).ConfigureAwait(false),
+                            token).ConfigureAwait(false);
+                        results.AddRange(batchRes);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException)
+                    {
+                        foreach (var p in groupList)
+                        {
+                            CleanupDirectoryQuietly(p.Item.StagingDirectory);
+                            await UpdateQueueItemAsync(installation.Root, p.Item with
+                            {
+                                State = PluginUpdateQueueState.AwaitingMaintenance,
+                                DeferReason = ex.Message,
+                                StagingDirectory = null
+                            }, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        StateChanged?.Invoke();
+                    }
+                    continue;
                 }
-                StateChanged?.Invoke();
-                return results;
-            }
 
-            var activeProfiles = allProfiles
-                .Where(p => lifecycle.GetSnapshot(p.Instance.Id).State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.StartRequested or InstanceLifecycleState.Stopping)
-                .ToArray();
-
-            if (!forceManualApply && currentDoc.Settings.OnlyUpdateWhenEmptyOrStopped && activeProfiles.Length > 0)
-            {
-                string? deferReason = await CheckSafeMaintenanceWindowAsync(activeProfiles, token).ConfigureAwait(false);
-                if (deferReason is not null)
+                // Standalone coordination path (when no external MaintenanceOrchestratorService is attached)
+                var conflict = groupProfiles.FirstOrDefault(p => lifecycle.GetSnapshot(p.Instance.Id).State == InstanceLifecycleState.ExternalConflict);
+                if (conflict is not null)
                 {
-                    foreach (var p in prepared)
+                    string reason = $"Conflito de processo externo na instância '{conflict.Instance.Id}'.";
+                    foreach (var p in groupList)
                     {
                         CleanupDirectoryQuietly(p.Item.StagingDirectory);
                         await UpdateQueueItemAsync(installation.Root, p.Item with
                         {
                             State = PluginUpdateQueueState.AwaitingMaintenance,
-                            DeferReason = deferReason,
+                            DeferReason = reason,
                             StagingDirectory = null
                         }, token).ConfigureAwait(false);
                     }
                     StateChanged?.Invoke();
-                    return results;
-                }
-            }
-
-            // Step 3: Stop active instances FIRST (releasing runtime leases), then acquire maintenance.lock ONLY during Step 4
-            var previouslyActive = new List<InstanceLaunchProfile>();
-            foreach (var prof in activeProfiles)
-            {
-                token.ThrowIfCancellationRequested();
-                autoRecovery.MarkIntentionalStop(prof.Instance.Id);
-                await lifecycle.StopAsync(prof.Instance.Id, token).ConfigureAwait(false);
-                previouslyActive.Add(prof);
-            }
-            string[] activeIds = previouslyActive.Select(p => p.Instance.Id).ToArray();
-
-            FileStream? maintenance;
-            try
-            {
-                maintenance = installation.AcquireMaintenance();
-            }
-            catch (IOException)
-            {
-                foreach (var p in prepared)
-                {
-                    CleanupDirectoryQuietly(p.Item.StagingDirectory);
-                    await UpdateQueueItemAsync(installation.Root, p.Item with
-                    {
-                        State = PluginUpdateQueueState.AwaitingMaintenance,
-                        DeferReason = "Base CS2 em manutenção por outra operação.",
-                        StagingDirectory = null
-                    }, CancellationToken.None).ConfigureAwait(false);
-                }
-                await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
-                StateChanged?.Invoke();
-                return results;
-            }
-
-            // Step 4: Backup/Verify Snapshot + Apply every plugin in batch while maintenance.lock is held
-            var appliedItems = new List<(PluginUpdateQueueItem Item, InstalledPluginInfo Plugin, string Sha256, DateTimeOffset StartedUtc)>();
-            try
-            {
-                if (backupService is not null)
-                {
-                    try
-                    {
-                        await backupService.CreateRecoveryPointAsync("Pré-atualização de plugins", BackupComponents.Extensions, null, token).ConfigureAwait(false);
-                    }
-                    catch { }
+                    continue;
                 }
 
-                foreach (var entry in prepared)
+                var activeProfiles = groupProfiles
+                    .Where(p => lifecycle.GetSnapshot(p.Instance.Id).State is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.StartRequested or InstanceLifecycleState.Stopping)
+                    .ToArray();
+
+                if (!forceManualApply && currentDoc.Settings.OnlyUpdateWhenEmptyOrStopped && activeProfiles.Length > 0)
                 {
-                    var swStart = timeProvider.GetUtcNow();
-                    var item = entry.Item;
-                    try
+                    string? deferReason = await CheckSafeMaintenanceWindowAsync(activeProfiles, token).ConfigureAwait(false);
+                    if (deferReason is not null)
                     {
-                        string stamp = swStart.ToString("yyyyMMdd-HHmmss");
-                        string snapDir = Path.Combine(installation.Root, "extensions-backups", $"{stamp}-upd-{entry.Plugin.Name}");
-                        await UpdateQueueItemAsync(installation.Root, item with
+                        foreach (var p in groupList)
                         {
-                            State = PluginUpdateQueueState.CreatingBackup,
-                            PreviouslyActiveInstanceIds = activeIds,
-                            SnapshotDirectory = snapDir
+                            CleanupDirectoryQuietly(p.Item.StagingDirectory);
+                            await UpdateQueueItemAsync(installation.Root, p.Item with
+                            {
+                                State = PluginUpdateQueueState.AwaitingMaintenance,
+                                DeferReason = deferReason,
+                                StagingDirectory = null
+                            }, token).ConfigureAwait(false);
+                        }
+                        StateChanged?.Invoke();
+                        continue;
+                    }
+                }
+
+                // Step 3: Stop ONLY affected active instances FIRST (releasing runtime leases), then acquire scoped maintenance lock
+                var previouslyActive = new List<InstanceLaunchProfile>();
+                foreach (var prof in activeProfiles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    autoRecovery.MarkIntentionalStop(prof.Instance.Id);
+                    await lifecycle.StopAsync(prof.Instance.Id, token).ConfigureAwait(false);
+                    previouslyActive.Add(prof);
+                }
+                string[] activeIds = previouslyActive.Select(p => p.Instance.Id).ToArray();
+
+                FileStream? maintenance;
+                try
+                {
+                    maintenance = isInstanceScoped && !string.IsNullOrWhiteSpace(groupInstId)
+                        ? installation.AcquireInstanceMaintenance(groupInstId)
+                        : installation.AcquireMaintenance();
+                }
+                catch (IOException)
+                {
+                    foreach (var p in groupList)
+                    {
+                        CleanupDirectoryQuietly(p.Item.StagingDirectory);
+                        await UpdateQueueItemAsync(installation.Root, p.Item with
+                        {
+                            State = PluginUpdateQueueState.AwaitingMaintenance,
+                            DeferReason = isInstanceScoped ? $"Instância '{groupInstId}' em manutenção por outra operação." : "Base CS2 em manutenção por outra operação.",
+                            StagingDirectory = null
+                        }, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
+                    StateChanged?.Invoke();
+                    continue;
+                }
+
+                // Step 4: Backup/Verify Snapshot + Apply every plugin in this scope group while lock is held
+                var appliedItems = new List<(PluginUpdateQueueItem Item, InstalledPluginInfo Plugin, string Sha256, DateTimeOffset StartedUtc)>();
+                try
+                {
+                    if (backupService is not null)
+                    {
+                        try
+                        {
+                            await backupService.CreateRecoveryPointAsync($"Pré-atualização de plugins ({groupLabel})", BackupComponents.Extensions, groupInstId, token).ConfigureAwait(false);
+                        }
+                        catch { }
+                    }
+
+                    foreach (var entry in groupList)
+                    {
+                        var swStart = timeProvider.GetUtcNow();
+                        var item = entry.Item;
+                        try
+                        {
+                            string stamp = swStart.ToString("yyyyMMdd-HHmmss");
+                            string scopeTag = isInstanceScoped && !string.IsNullOrWhiteSpace(groupInstId)
+                                ? $"-{InstancePluginRuntimeMaterializer.SanitizeInstanceId(groupInstId)}"
+                                : "";
+                            string snapDir = Path.Combine(installation.Root, "extensions-backups", $"{stamp}-upd-{entry.Plugin.Name}{scopeTag}");
+                            await UpdateQueueItemAsync(installation.Root, item with
+                            {
+                                State = PluginUpdateQueueState.CreatingBackup,
+                                PreviouslyActiveInstanceIds = activeIds,
+                                SnapshotDirectory = snapDir
+                            }, CancellationToken.None).ConfigureAwait(false);
+
+                            ArchiveSecurity.CopyDirectorySafely(entry.Plugin.DirectoryPath, snapDir);
+                            PluginConfigMerger.VerifyPluginSnapshot(entry.Plugin.DirectoryPath, snapDir, entry.Plugin.Name);
+                            item = item with { SnapshotDirectory = snapDir, PreviouslyActiveInstanceIds = activeIds };
+
+                            await UpdateQueueItemAsync(installation.Root, item with { State = PluginUpdateQueueState.Updating }, CancellationToken.None).ConfigureAwait(false);
+
+                            var updatedPlugin = await pluginService.ApplyPreparedZipBytesAsync(
+                                installation,
+                                entry.ZipBytes,
+                                PluginSourceKind.GitHubRelease,
+                                $"{item.Repository}@{item.TargetVersion} ({item.AssetName})",
+                                item.Repository,
+                                $"https://github.com/{item.Repository}",
+                                item.TargetVersion,
+                                item.TargetVersion,
+                                item.AssetName,
+                                entry.Plugin.Author,
+                                entry.Plugin.Description,
+                                entry.Plugin.UpdatePolicy,
+                                entry.Plugin.IncludePrereleases,
+                                CancellationToken.None,
+                                acquireMaintenanceLock: false,
+                                scope: entry.Plugin.Scope,
+                                targetInstanceId: entry.Plugin.TargetInstanceId).ConfigureAwait(false);
+
+                            if (!entry.Item.PreviouslyEnabled && updatedPlugin.IsEnabled)
+                                await pluginService.SetPluginEnabledAsync(installation, updatedPlugin, enable: false, acquireMaintenanceLock: false, CancellationToken.None).ConfigureAwait(false);
+
+                            CleanupDirectoryQuietly(item.StagingDirectory);
+                            item = item with { StagingDirectory = null };
+                            appliedItems.Add((item, updatedPlugin, entry.Sha256, swStart));
+                        }
+                        catch (Exception ex)
+                        {
+                            CleanupDirectoryQuietly(item.StagingDirectory);
+                            await RecordFailureAndQuarantineAsync(installation, item, entry.Sha256, activeIds, ex.Message, swStart, rollbackTriggered: false, rollbackResult: null).ConfigureAwait(false);
+                        }
+                    }
+                }
+                finally
+                {
+                    await maintenance.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (appliedItems.Count == 0)
+                {
+                    await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
+                    StateChanged?.Invoke();
+                    continue;
+                }
+
+                // Step 5: If no affected servers were active beforehand, mark Completed pending next boot validation
+                if (previouslyActive.Count == 0)
+                {
+                    foreach (var applied in appliedItems)
+                    {
+                        var nowDone = timeProvider.GetUtcNow();
+                        await UpdateQueueItemAsync(installation.Root, applied.Item with
+                        {
+                            State = PluginUpdateQueueState.Completed,
+                            DeferReason = null,
+                            LastError = null
                         }, CancellationToken.None).ConfigureAwait(false);
 
-                        ArchiveSecurity.CopyDirectorySafely(entry.Plugin.DirectoryPath, snapDir);
-                        PluginConfigMerger.VerifyPluginSnapshot(entry.Plugin.DirectoryPath, snapDir, entry.Plugin.Name);
-                        item = item with { SnapshotDirectory = snapDir, PreviouslyActiveInstanceIds = activeIds };
-
-                        await UpdateQueueItemAsync(installation.Root, item with { State = PluginUpdateQueueState.Updating }, CancellationToken.None).ConfigureAwait(false);
-
-                        var updatedPlugin = await pluginService.ApplyPreparedZipBytesAsync(
-                            installation,
-                            entry.ZipBytes,
-                            PluginSourceKind.GitHubRelease,
-                            $"{item.Repository}@{item.TargetVersion} ({item.AssetName})",
-                            item.Repository,
-                            $"https://github.com/{item.Repository}",
-                            item.TargetVersion,
-                            item.TargetVersion,
-                            item.AssetName,
-                            entry.Plugin.Author,
-                            entry.Plugin.Description,
-                            entry.Plugin.UpdatePolicy,
-                            entry.Plugin.IncludePrereleases,
-                            CancellationToken.None,
-                            acquireMaintenanceLock: false).ConfigureAwait(false);
-
-                        if (!entry.Item.PreviouslyEnabled && updatedPlugin.IsEnabled)
-                            await pluginService.SetPluginEnabledAsync(installation, updatedPlugin, enable: false, acquireMaintenanceLock: false, CancellationToken.None).ConfigureAwait(false);
-
-                        CleanupDirectoryQuietly(item.StagingDirectory);
-                        item = item with { StagingDirectory = null };
-                        appliedItems.Add((item, updatedPlugin, entry.Sha256, swStart));
+                        var hist = new PluginUpdateHistoryEntry(
+                            Guid.NewGuid().ToString("N")[..12],
+                            applied.Item.PluginId,
+                            applied.Item.PluginName,
+                            applied.Item.CurrentVersion,
+                            applied.Item.TargetVersion,
+                            nowDone,
+                            applied.Item.Origin,
+                            applied.Sha256,
+                            [],
+                            nowDone - applied.StartedUtc,
+                            $"Instalado [{groupLabel}] (servidores afetados parados; carregamento será validado no próximo arranque)",
+                            applied.Item.SnapshotDirectory,
+                            false,
+                            null,
+                            null,
+                            applied.Item.Scope,
+                            applied.Item.TargetInstanceId,
+                            applied.Item.ScopeLabel);
+                        await AppendHistoryAsync(installation.Root, hist).ConfigureAwait(false);
+                        results.Add(hist);
                     }
-                    catch (Exception ex)
-                    {
-                        CleanupDirectoryQuietly(item.StagingDirectory);
-                        await RecordFailureAndQuarantineAsync(installation, item, entry.Sha256, activeIds, ex.Message, swStart, rollbackTriggered: false, rollbackResult: null).ConfigureAwait(false);
-                    }
+                    StateChanged?.Invoke();
+                    continue;
                 }
-            }
-            finally
-            {
-                await maintenance.DisposeAsync().ConfigureAwait(false);
-            }
 
-            if (appliedItems.Count == 0)
-            {
+                // Step 6: Restart ONLY previously active affected instances and validate RCON load on each
+                foreach (var applied in appliedItems)
+                    await UpdateQueueItemAsync(installation.Root, applied.Item with { State = PluginUpdateQueueState.ValidatingLoad }, CancellationToken.None).ConfigureAwait(false);
+
                 await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
-                StateChanged?.Invoke();
-                return results;
-            }
 
-            // Step 5: If no servers were active beforehand, mark Completed pending next boot validation
-            if (previouslyActive.Count == 0)
-            {
+                var failedValidation = new List<(PluginUpdateQueueItem Item, string Sha256, DateTimeOffset StartedUtc, string Reason)>();
+                var passedValidation = new List<(PluginUpdateQueueItem Item, string Sha256, DateTimeOffset StartedUtc)>();
+
+                var validationResults = await ValidatePluginsLoadedAsync(previouslyActive, appliedItems.Select(a => a.Plugin).ToArray(), token).ConfigureAwait(false);
+
                 foreach (var applied in appliedItems)
                 {
+                    bool enabled = applied.Item.PreviouslyEnabled;
+                    if (!enabled)
+                    {
+                        passedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc));
+                        continue;
+                    }
+
+                    if (validationResults.TryGetValue(applied.Plugin.Name, out var stateInfo) &&
+                        stateInfo.State == PluginServerLoadState.ConfirmedLoaded)
+                    {
+                        passedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc));
+                    }
+                    else
+                    {
+                        string failReason = validationResults.TryGetValue(applied.Plugin.Name, out var info)
+                            ? $"Validação pós-atualização falhou ({info.State}: {info.Detail})."
+                            : "Timeout ao aguardar confirmação de carregamento (LOADED) via RCON.";
+                        failedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc, failReason));
+                    }
+                }
+
+                foreach (var pass in passedValidation)
+                {
                     var nowDone = timeProvider.GetUtcNow();
-                    await UpdateQueueItemAsync(installation.Root, applied.Item with
+                    await UpdateQueueItemAsync(installation.Root, pass.Item with
                     {
                         State = PluginUpdateQueueState.Completed,
                         DeferReason = null,
@@ -777,134 +877,73 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
 
                     var hist = new PluginUpdateHistoryEntry(
                         Guid.NewGuid().ToString("N")[..12],
-                        applied.Item.PluginId,
-                        applied.Item.PluginName,
-                        applied.Item.CurrentVersion,
-                        applied.Item.TargetVersion,
+                        pass.Item.PluginId,
+                        pass.Item.PluginName,
+                        pass.Item.CurrentVersion,
+                        pass.Item.TargetVersion,
                         nowDone,
-                        applied.Item.Origin,
-                        applied.Sha256,
-                        [],
-                        nowDone - applied.StartedUtc,
-                        "Instalado (servidores parados; carregamento será validado no próximo arranque)",
-                        applied.Item.SnapshotDirectory,
+                        pass.Item.Origin,
+                        pass.Sha256,
+                        activeIds,
+                        nowDone - pass.StartedUtc,
+                        $"Concluída e confirmada via RCON [{groupLabel}]",
+                        pass.Item.SnapshotDirectory,
                         false,
                         null,
-                        null);
+                        null,
+                        pass.Item.Scope,
+                        pass.Item.TargetInstanceId,
+                        pass.Item.ScopeLabel);
                     await AppendHistoryAsync(installation.Root, hist).ConfigureAwait(false);
                     results.Add(hist);
                 }
-                StateChanged?.Invoke();
-                return results;
-            }
 
-            // Step 6: Restart ONLY previously active instances ONCE and validate RCON load
-            foreach (var applied in appliedItems)
-                await UpdateQueueItemAsync(installation.Root, applied.Item with { State = PluginUpdateQueueState.ValidatingLoad }, CancellationToken.None).ConfigureAwait(false);
-
-            await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
-
-            var failedValidation = new List<(PluginUpdateQueueItem Item, string Sha256, DateTimeOffset StartedUtc, string Reason)>();
-            var passedValidation = new List<(PluginUpdateQueueItem Item, string Sha256, DateTimeOffset StartedUtc)>();
-
-            var validationResults = await ValidatePluginsLoadedAsync(previouslyActive, appliedItems.Select(a => a.Plugin).ToArray(), token).ConfigureAwait(false);
-
-            foreach (var applied in appliedItems)
-            {
-                bool enabled = applied.Item.PreviouslyEnabled;
-                if (!enabled)
+                // Step 7: Rollback ONLY failed plugins in this scope group, quarantine broken version, and restart affected servers cleanly
+                if (failedValidation.Count > 0)
                 {
-                    passedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc));
-                    continue;
-                }
-
-                if (validationResults.TryGetValue(applied.Plugin.Name, out var stateInfo) &&
-                    stateInfo.State == PluginServerLoadState.ConfirmedLoaded)
-                {
-                    passedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc));
-                }
-                else
-                {
-                    string failReason = validationResults.TryGetValue(applied.Plugin.Name, out var info)
-                        ? $"Validação pós-atualização falhou ({info.State}: {info.Detail})."
-                        : "Timeout ao aguardar confirmação de carregamento (LOADED) via RCON.";
-                    failedValidation.Add((applied.Item, applied.Sha256, applied.StartedUtc, failReason));
-                }
-            }
-
-            foreach (var pass in passedValidation)
-            {
-                var nowDone = timeProvider.GetUtcNow();
-                await UpdateQueueItemAsync(installation.Root, pass.Item with
-                {
-                    State = PluginUpdateQueueState.Completed,
-                    DeferReason = null,
-                    LastError = null
-                }, CancellationToken.None).ConfigureAwait(false);
-
-                var hist = new PluginUpdateHistoryEntry(
-                    Guid.NewGuid().ToString("N")[..12],
-                    pass.Item.PluginId,
-                    pass.Item.PluginName,
-                    pass.Item.CurrentVersion,
-                    pass.Item.TargetVersion,
-                    nowDone,
-                    pass.Item.Origin,
-                    pass.Sha256,
-                    activeIds,
-                    nowDone - pass.StartedUtc,
-                    "Concluída e confirmada via RCON",
-                    pass.Item.SnapshotDirectory,
-                    false,
-                    null,
-                    null);
-                await AppendHistoryAsync(installation.Root, hist).ConfigureAwait(false);
-                results.Add(hist);
-            }
-
-            // Step 7: Rollback ONLY failed plugins, quarantine broken version, and restart active servers cleanly
-            if (failedValidation.Count > 0)
-            {
-                foreach (var prof in previouslyActive)
-                {
-                    autoRecovery.MarkIntentionalStop(prof.Instance.Id);
-                    await lifecycle.StopAsync(prof.Instance.Id, CancellationToken.None).ConfigureAwait(false);
-                }
-
-                await using (installation.AcquireMaintenance())
-                {
-                    foreach (var fail in failedValidation)
+                    foreach (var prof in previouslyActive)
                     {
-                        await UpdateQueueItemAsync(installation.Root, fail.Item with { State = PluginUpdateQueueState.Restoring }, CancellationToken.None).ConfigureAwait(false);
-                        string rollbackResult;
-                        bool rollbackOk = false;
-                        try
-                        {
-                            await RestoreFilesAndMetadataAsync(installation, fail.Item).ConfigureAwait(false);
-                            rollbackOk = true;
-                            rollbackResult = $"Versão v{fail.Item.CurrentVersion} restaurada com sucesso.";
-                        }
-                        catch (Exception ex)
-                        {
-                            rollbackResult = $"FALHA NO ROLLBACK: {ex.Message}";
-                            await SetPriorityAlertAsync(installation.Root, $"Falha crítica no restauro de '{fail.Item.PluginName}': {ex.Message}").ConfigureAwait(false);
-                        }
-
-                        var hist = await RecordFailureAndQuarantineAsync(
-                            installation,
-                            fail.Item,
-                            fail.Sha256,
-                            activeIds,
-                            fail.Reason,
-                            fail.StartedUtc,
-                            rollbackTriggered: true,
-                            rollbackResult: rollbackResult,
-                            markRestoredIfOk: rollbackOk).ConfigureAwait(false);
-                        results.Add(hist);
+                        autoRecovery.MarkIntentionalStop(prof.Instance.Id);
+                        await lifecycle.StopAsync(prof.Instance.Id, CancellationToken.None).ConfigureAwait(false);
                     }
-                }
 
-                await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
+                    await using (isInstanceScoped && !string.IsNullOrWhiteSpace(groupInstId)
+                        ? installation.AcquireInstanceMaintenance(groupInstId)
+                        : installation.AcquireMaintenance())
+                    {
+                        foreach (var fail in failedValidation)
+                        {
+                            await UpdateQueueItemAsync(installation.Root, fail.Item with { State = PluginUpdateQueueState.Restoring }, CancellationToken.None).ConfigureAwait(false);
+                            string rollbackResult;
+                            bool rollbackOk = false;
+                            try
+                            {
+                                await RestoreFilesAndMetadataAsync(installation, fail.Item).ConfigureAwait(false);
+                                rollbackOk = true;
+                                rollbackResult = $"Versão v{fail.Item.CurrentVersion} restaurada com sucesso ({groupLabel}).";
+                            }
+                            catch (Exception ex)
+                            {
+                                rollbackResult = $"FALHA NO ROLLBACK: {ex.Message}";
+                                await SetPriorityAlertAsync(installation.Root, $"Falha crítica no restauro de '{fail.Item.PluginName}' ({groupLabel}): {ex.Message}").ConfigureAwait(false);
+                            }
+
+                            var hist = await RecordFailureAndQuarantineAsync(
+                                installation,
+                                fail.Item,
+                                fail.Sha256,
+                                activeIds,
+                                fail.Reason,
+                                fail.StartedUtc,
+                                rollbackTriggered: true,
+                                rollbackResult: rollbackResult,
+                                markRestoredIfOk: rollbackOk).ConfigureAwait(false);
+                            results.Add(hist);
+                        }
+                    }
+
+                    await RestartProfilesAsync(previouslyActive).ConfigureAwait(false);
+                }
             }
 
             StateChanged?.Invoke();
@@ -1130,57 +1169,79 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         if (rconService is null || activeProfiles.Count == 0)
             return map;
 
-        var target = activeProfiles[0];
+        var enabledPlugins = updatedPlugins.Where(p => p.IsEnabled).ToArray();
+        if (enabledPlugins.Length == 0)
+            return map;
+
+        // Wait for each affected active server to become Ready before RCON checks.
         var readySw = Stopwatch.StartNew();
         while (readySw.Elapsed < PostStartReadyTimeout && !token.IsCancellationRequested)
         {
-            if (lifecycle.GetSnapshot(target.Instance.Id).State == InstanceLifecycleState.Ready)
+            if (activeProfiles.All(p => lifecycle.GetSnapshot(p.Instance.Id).State == InstanceLifecycleState.Ready))
                 break;
             await Task.Delay(TimeSpan.FromMilliseconds(300), timeProvider, token).ConfigureAwait(false);
         }
 
-        var enabledTargets = updatedPlugins.Where(p => p.IsEnabled).Select(p => p.Name).ToArray();
-        if (enabledTargets.Length == 0)
-            return map;
-
         var sw = Stopwatch.StartNew();
         while (sw.Elapsed < PostUpdateValidationTimeout && !token.IsCancellationRequested)
         {
-            try
+            var aggregated = new Dictionary<string, (PluginServerLoadState State, string Detail)>(StringComparer.OrdinalIgnoreCase);
+            bool allResolved = true;
+
+            foreach (var target in activeProfiles)
             {
-                var metaVer = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "meta version", token).ConfigureAwait(false);
-                var metaList = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "meta list", token).ConfigureAwait(false);
-                var cssPlugins = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "css_plugins list", token).ConfigureAwait(false);
+                var targetPlugins = enabledPlugins.Where(p => p.AppliesToInstance(target.Instance.Id)).ToArray();
+                if (targetPlugins.Length == 0)
+                    continue;
 
-                map = PluginManagerService.ParseServerLoadStates(metaVer, metaList, cssPlugins);
-
-                bool mmLoaded = map.TryGetValue("metamod:source", out var mmState) && mmState.Item1 == PluginServerLoadState.ConfirmedLoaded;
-                bool cssLoaded = map.TryGetValue("counterstrikesharp", out var cssState) && cssState.Item1 == PluginServerLoadState.ConfirmedLoaded;
-
-                if (mmLoaded && cssLoaded)
+                try
                 {
-                    bool anyStillLoading = false;
-                    bool allConfirmedOrFailed = true;
-                    foreach (string name in enabledTargets)
+                    var metaVer = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "meta version", token).ConfigureAwait(false);
+                    var metaList = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "meta list", token).ConfigureAwait(false);
+                    var cssPlugins = await rconService.SendCommandAsync(target.Instance.Id, target.Instance.Port, "css_plugins list", token).ConfigureAwait(false);
+
+                    var serverMap = PluginManagerService.ParseServerLoadStates(metaVer, metaList, cssPlugins);
+                    bool mmLoaded = serverMap.TryGetValue("metamod:source", out var mmState) && mmState.Item1 == PluginServerLoadState.ConfirmedLoaded;
+                    bool cssLoaded = serverMap.TryGetValue("counterstrikesharp", out var cssState) && cssState.Item1 == PluginServerLoadState.ConfirmedLoaded;
+
+                    if (!mmLoaded || !cssLoaded)
                     {
-                        if (!map.TryGetValue(name, out var st))
-                        {
-                            allConfirmedOrFailed = false;
-                            break;
-                        }
-                        if (st.Item1 == PluginServerLoadState.Loading)
-                        {
-                            anyStillLoading = true;
-                            break;
-                        }
+                        allResolved = false;
+                        continue;
                     }
 
-                    if (!anyStillLoading && allConfirmedOrFailed)
-                        return map;
+                    foreach (var plugin in targetPlugins)
+                    {
+                        if (!serverMap.TryGetValue(plugin.Name, out var st))
+                        {
+                            allResolved = false;
+                            aggregated[plugin.Name] = (PluginServerLoadState.Unknown, $"Ainda não listado em '{target.Instance.Name}'.");
+                        }
+                        else if (st.Item1 == PluginServerLoadState.Loading)
+                        {
+                            allResolved = false;
+                            aggregated[plugin.Name] = (PluginServerLoadState.Loading, $"[{target.Instance.Name}] {st.Item2}");
+                        }
+                        else if (st.Item1 == PluginServerLoadState.FailedToLoad)
+                        {
+                            aggregated[plugin.Name] = (PluginServerLoadState.FailedToLoad, $"[{target.Instance.Name}] {st.Item2}");
+                        }
+                        else if (!aggregated.TryGetValue(plugin.Name, out var prev) || prev.State == PluginServerLoadState.ConfirmedLoaded)
+                        {
+                            aggregated[plugin.Name] = (st.Item1, $"[{target.Instance.Name}] {st.Item2}");
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch
+                {
+                    allResolved = false;
                 }
             }
-            catch (OperationCanceledException) { throw; }
-            catch { }
+
+            map = aggregated;
+            if (allResolved && enabledPlugins.All(p => map.ContainsKey(p.Name)))
+                return map;
 
             await Task.Delay(PostUpdateValidationPollInterval, timeProvider, token).ConfigureAwait(false);
         }
@@ -1193,7 +1254,7 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(item.SnapshotDirectory) || !Directory.Exists(item.SnapshotDirectory))
             throw new DirectoryNotFoundException($"Snapshot '{item.SnapshotDirectory}' não encontrado.");
 
-        string pluginsRoot = PluginManagerService.GetCssPluginsDirectory(installation.BaseDirectory);
+        string pluginsRoot = PluginManagerService.ResolveCanonicalPluginsDirectory(installation, item.Scope, item.TargetInstanceId);
         string liveDir = item.PreviouslyEnabled
             ? Path.Combine(pluginsRoot, item.PluginName)
             : Path.Combine(pluginsRoot, "disabled", item.PluginName);
@@ -1226,7 +1287,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                            PluginSourceResolver.CompareVersions(q.Version, item.TargetVersion) == 0 &&
                            !q.ManuallyReauthorized))
         {
-            quar.Add(new QuarantinedPluginVersion(item.PluginId, item.PluginName, item.Repository, item.TargetVersion, sha256, reason, now, "Não aplicado (bloqueado antes da escrita)"));
+            quar.Add(new QuarantinedPluginVersion(
+                item.PluginId, item.PluginName, item.Repository, item.TargetVersion, sha256, reason, now,
+                "Não aplicado (bloqueado antes da escrita)",
+                Scope: item.Scope, TargetInstanceId: item.TargetInstanceId, ScopeLabel: item.ScopeLabel));
         }
 
         var queue = currentDoc.Queue.Select(q => q.Id == item.Id
@@ -1236,7 +1300,8 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
         var hist = currentDoc.History.ToList();
         hist.Add(new PluginUpdateHistoryEntry(
             Guid.NewGuid().ToString("N")[..12], item.PluginId, item.PluginName, item.CurrentVersion, item.TargetVersion,
-            now, item.Origin, sha256, [], TimeSpan.Zero, "Em quarentena (falha de validação)", null, false, null, reason));
+            now, item.Origin, sha256, [], TimeSpan.Zero, "Em quarentena (falha de validação)", null, false, null, reason,
+            Scope: item.Scope, TargetInstanceId: item.TargetInstanceId, ScopeLabel: item.ScopeLabel));
 
         currentDoc = currentDoc with { Queue = queue, Quarantine = quar, History = hist };
         await SaveCurrentLockedAsync(root, CancellationToken.None).ConfigureAwait(false);
@@ -1266,7 +1331,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
             sha256,
             reason,
             now,
-            rollbackResult ?? (rollbackTriggered ? "Rollback executado" : "Sem rollback")));
+            rollbackResult ?? (rollbackTriggered ? "Rollback executado" : "Sem rollback"),
+            Scope: item.Scope,
+            TargetInstanceId: item.TargetInstanceId,
+            ScopeLabel: item.ScopeLabel));
 
         var queueState = markRestoredIfOk ? PluginUpdateQueueState.Quarantined : PluginUpdateQueueState.Failed;
         var queue = currentDoc.Queue.Select(q => q.Id == item.Id
@@ -1288,7 +1356,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
             item.SnapshotDirectory,
             rollbackTriggered,
             rollbackResult,
-            reason);
+            reason,
+            Scope: item.Scope,
+            TargetInstanceId: item.TargetInstanceId,
+            ScopeLabel: item.ScopeLabel);
 
         var hist = currentDoc.History.ToList();
         hist.Add(entry);
@@ -1461,7 +1532,9 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                         entry.Plugin.UpdatePolicy,
                         entry.Plugin.IncludePrereleases,
                         CancellationToken.None,
-                        acquireMaintenanceLock: false).ConfigureAwait(false);
+                        acquireMaintenanceLock: false,
+                        scope: entry.Plugin.Scope,
+                        targetInstanceId: entry.Plugin.TargetInstanceId).ConfigureAwait(false);
 
                     if (!entry.Item.PreviouslyEnabled && updatedPlugin.IsEnabled)
                         await pluginService.SetPluginEnabledAsync(installation, updatedPlugin, enable: false, acquireMaintenanceLock: false, CancellationToken.None).ConfigureAwait(false);
@@ -1516,7 +1589,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                     applied.Item.SnapshotDirectory,
                     false,
                     null,
-                    null);
+                    null,
+                    Scope: applied.Item.Scope,
+                    TargetInstanceId: applied.Item.TargetInstanceId,
+                    ScopeLabel: applied.Item.ScopeLabel);
                 await AppendHistoryAsync(installation.Root, hist).ConfigureAwait(false);
                 results.Add(hist);
             }
@@ -1583,7 +1659,10 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
                 pass.Item.SnapshotDirectory,
                 false,
                 null,
-                null);
+                null,
+                Scope: pass.Item.Scope,
+                TargetInstanceId: pass.Item.TargetInstanceId,
+                ScopeLabel: pass.Item.ScopeLabel);
             await AppendHistoryAsync(installation.Root, hist).ConfigureAwait(false);
             results.Add(hist);
         }

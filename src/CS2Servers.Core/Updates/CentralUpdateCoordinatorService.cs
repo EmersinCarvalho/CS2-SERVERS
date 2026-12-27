@@ -1015,6 +1015,12 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         int failedChecks = plugins.Count(p => p.CheckOutcome == ExtensionCheckOutcome.Failed || p.IsQuarantined || p.IsIncompatible);
         int pendingUpdates = plugins.Count(p => p.HasUpdateAvailable);
         int unverifiedGitHub = plugins.Count(p => !string.IsNullOrWhiteSpace(p.GitHubRepository) && p.CheckOutcome == ExtensionCheckOutcome.NotChecked);
+        int globalCount = plugins.Count(p => p.Scope == PluginScopeKind.Global);
+        int perInstCount = plugins.Count(p => p.Scope == PluginScopeKind.PerInstance);
+        int legacyCount = plugins.Count(p => p.Scope == PluginScopeKind.LegacyShared);
+        string scopeBreakdown = (perInstCount > 0 || legacyCount > 0)
+            ? $" ({globalCount} global, {perInstCount} por instância, {legacyCount} legado)"
+            : "";
         DateTimeOffset? latestPluginCheck = plugins.Where(p => p.LastCheckedUtc.HasValue).Max(p => p.LastCheckedUtc);
 
         ComponentUpdateState state;
@@ -1035,7 +1041,11 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
         {
             state = ComponentUpdateState.Failed;
             compat = ComponentCompatibilityState.Warning;
-            compatDetail = $"{failedChecks} plugin(s) com falha de verificação, incompatibilidade ou quarentena.";
+            var failedNames = plugins
+                .Where(p => p.CheckOutcome == ExtensionCheckOutcome.Failed || p.IsQuarantined || p.IsIncompatible)
+                .Select(p => $"{p.Name} ({p.ScopeDisplayLabel})")
+                .Take(3);
+            compatDetail = $"{failedChecks} plugin(s) com falha: {string.Join(", ", failedNames)}.";
             summary = compatDetail;
             updatePending = pendingUpdates > 0;
         }
@@ -1044,7 +1054,7 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             state = ComponentUpdateState.UpdateAvailable;
             compat = ComponentCompatibilityState.Compatible;
             compatDetail = "Dependências de plugins satisfeitas.";
-            summary = $"{plugins.Count} plugin(s); {pendingUpdates} atualização(ões) disponível(eis).";
+            summary = $"{plugins.Count} plugin(s){scopeBreakdown}; {pendingUpdates} atualização(ões) disponível(eis).";
             updatePending = true;
         }
         else if (unverifiedGitHub > 0)
@@ -1060,7 +1070,7 @@ public sealed class CentralUpdateCoordinatorService : IAsyncDisposable
             state = ComponentUpdateState.UpToDate;
             compat = ComponentCompatibilityState.Compatible;
             compatDetail = "Dependências de plugins satisfeitas.";
-            summary = $"{plugins.Count} plugin(s) verificado(s) e atualizado(s).";
+            summary = $"{plugins.Count} plugin(s){scopeBreakdown} verificado(s) e atualizado(s).";
             updatePending = false;
         }
 

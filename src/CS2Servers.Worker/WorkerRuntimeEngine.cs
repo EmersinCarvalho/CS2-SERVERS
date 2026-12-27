@@ -13,6 +13,7 @@ using CS2Servers.Core.Catalog;
 using CS2Servers.Core.Diagnostics;
 using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Governance;
+using CS2Servers.Core.Integrations;
 using CS2Servers.Core.Maintenance;
 using CS2Servers.Core.Maps;
 using CS2Servers.Core.Notifications;
@@ -38,6 +39,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private readonly IRconClient? customRconClient;
     private readonly HttpMessageHandler? customHttpHandler;
     private readonly QueryValveBuildDelegate? customRemoteBuildQuery;
+    private readonly PublicIpDiscoveryService? customPublicIpDiscovery;
+    private readonly bool allowLoopbackSiteSync;
     private readonly TimeProvider timeProvider;
 
     private readonly ProfileStore profileStore;
@@ -80,6 +83,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private CentralUpdateCoordinatorService? centralUpdateCoordinator;
     private SelfUpdateCoordinatorService? selfUpdateCoordinator;
     private GovernanceManagerService? governanceManager;
+    private SiteIntegrationSyncService? siteIntegrationSync;
     private IExternalAlertChannel? externalAlertChannel;
     private Timer? observationTimer;
 
@@ -115,7 +119,9 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         TrustedPublicKeyRing? customSelfUpdateKeyRing = null,
         bool allowLoopbackSelfUpdateChannel = false,
         string? installDirectoryOverride = null,
-        IProcessRunner? customAutostartRunner = null)
+        IProcessRunner? customAutostartRunner = null,
+        PublicIpDiscoveryService? customPublicIpDiscovery = null,
+        bool allowLoopbackSiteSync = false)
     {
         profileDirectory = Path.GetFullPath(profileDirectoryOverride ?? AppMetadata.GetProfileDirectory());
         installDirectory = Path.GetFullPath(installDirectoryOverride ?? AppContext.BaseDirectory);
@@ -125,6 +131,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         this.customRconClient = customRconClient;
         this.customHttpHandler = customHttpHandler;
         this.customRemoteBuildQuery = customRemoteBuildQuery;
+        this.customPublicIpDiscovery = customPublicIpDiscovery;
+        this.allowLoopbackSiteSync = allowLoopbackSiteSync;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.customSelfUpdateKeyRing = customSelfUpdateKeyRing;
         this.allowLoopbackSelfUpdateChannel = allowLoopbackSelfUpdateChannel;
@@ -311,6 +319,33 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         externalAlertChannel = new DiscordWebhookAlertChannel(customHttpHandler, timeProvider);
         notificationCenter.SetExternalAlertHook(DispatchExternalAlertNonBlockingAsync);
 
+        siteIntegrationSync = new SiteIntegrationSyncService(
+            profileDirectory,
+            BuildSiteIntegrationInstances,
+            isWorkerOnlineProvider: () => disposed == 0,
+            ipDiscovery: customPublicIpDiscovery,
+            httpHandler: customHttpHandler,
+            timeProvider: timeProvider,
+            allowLoopbackHttpsForTesting: allowLoopbackSiteSync);
+        siteIntegrationSync.StateChanged += () =>
+        {
+            if (disposed != 0) return;
+            EmitEvent(IpcEventKind.SiteIntegrationsChanged, null, null);
+        };
+        siteIntegrationSync.AlertRaised += (siteName, message, isAuth) =>
+        {
+            if (disposed != 0) return;
+            _ = notificationCenter.RecordOrUpdateAsync(
+                isAuth ? $"Integração '{siteName}': credencial recusada" : $"Integração '{siteName}': site inacessível",
+                message,
+                NotificationSource.Worker,
+                isAuth ? NotificationCategory.Critical : NotificationCategory.Warning,
+                $"site-sync-{siteName.ToLowerInvariant()}",
+                isResolvableAlert: true,
+                instanceOrComponentId: siteName,
+                targetModule: "Integrations");
+        };
+
         SubscribeCoreEvents();
 
         // 4. Initialize recovery & persistent queues
@@ -319,6 +354,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         await centralUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await selfUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await governanceManager.InitializeAsync(token).ConfigureAwait(false);
+        await siteIntegrationSync.InitializeAsync(startBackgroundLoop: true, token).ConfigureAwait(false);
 
         // Validate base CS2 ownership before scheduler ticks or automatic writes
         var baseSafety = BasePathSafetyValidator.Assess(activeInstallationRoot);
@@ -1155,6 +1191,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         {
             _ = UpdateIntentFromSnapshotAsync(snap);
             _ = NotifyFromLifecycleAsync(snap);
+            siteIntegrationSync?.NotifyInstanceStateChanged();
             EmitEvent(IpcEventKind.InstanceStateChanged, snap.InstanceId, JsonSerializer.Serialize(new InstanceRuntimeDto(
                 snap.InstanceId,
                 snap.State.ToString(),
@@ -1253,6 +1290,70 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         string? url = governanceManager.TryUnprotectWebhookUrl();
         var res = await externalAlertChannel.SendTestAsync(settings, url, token).ConfigureAwait(false);
         return new GenericActionResponse(res.Succeeded, res.Summary);
+    }
+
+    private IReadOnlyList<SiteIntegrationInstanceInput> BuildSiteIntegrationInstances()
+    {
+        var list = new List<SiteIntegrationInstanceInput>(cachedProfiles.Length);
+        foreach (var profile in cachedProfiles)
+        {
+            var ls = lifecycle?.GetSnapshot(profile.Instance.Id);
+            var obs = observation?.GetObservation(profile.Instance.Id);
+            list.Add(new SiteIntegrationInstanceInput(
+                profile.Instance.Id,
+                profile.Instance.Name,
+                ls?.ConfirmedPort ?? profile.Instance.Port,
+                ls?.State ?? InstanceLifecycleState.Stopped,
+                obs?.Players.Count,
+                obs?.Players.MaxSlots ?? profile.Instance.MaxPlayers,
+                obs?.CurrentMap));
+        }
+        return list;
+    }
+
+    public async Task<SiteIntegrationsSnapshotDto> GetSiteIntegrationsAsync(CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await siteIntegrationSync!.GetSnapshotAsync(token).ConfigureAwait(false);
+    }
+
+    public async Task<SiteSyncActionResultDto> SaveSiteIntegrationAsync(SaveSiteIntegrationRequest request, CancellationToken token = default)
+    {
+        EnsureStarted();
+        var res = await siteIntegrationSync!.SaveSiteAsync(request, token).ConfigureAwait(false);
+        if (res.Succeeded)
+            RecordActivity($"Integração de site guardada: {request.Name}");
+        return res;
+    }
+
+    public async Task<SiteSyncActionResultDto> DeleteSiteIntegrationAsync(string siteId, CancellationToken token = default)
+    {
+        EnsureStarted();
+        var res = await siteIntegrationSync!.DeleteSiteAsync(siteId, token).ConfigureAwait(false);
+        if (res.Succeeded)
+            RecordActivity("Integração de site removida.");
+        return res;
+    }
+
+    public async Task<SiteSyncActionResultDto> SetSiteIntegrationPausedAsync(string siteId, bool paused, CancellationToken token = default)
+    {
+        EnsureStarted();
+        var res = await siteIntegrationSync!.SetPausedAsync(siteId, paused, token).ConfigureAwait(false);
+        if (res.Succeeded)
+            RecordActivity(paused ? "Integração de site pausada." : "Integração de site retomada.");
+        return res;
+    }
+
+    public async Task<SiteSyncActionResultDto> TestSiteIntegrationAsync(string siteId, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await siteIntegrationSync!.TestConnectionAsync(siteId, token).ConfigureAwait(false);
+    }
+
+    public async Task<SiteSyncActionResultDto> SyncSiteIntegrationNowAsync(string siteId, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await siteIntegrationSync!.SyncNowAsync(siteId, forceIpRefresh: true, token).ConfigureAwait(false);
     }
 
     internal CentralDiagnosticsReportDto GetCentralDiagnostics()
@@ -1696,6 +1797,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         }
         if (centralUpdateCoordinator is not null) await centralUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
         if (selfUpdateCoordinator is not null) await selfUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
+        if (siteIntegrationSync is not null) await siteIntegrationSync.DisposeAsync().ConfigureAwait(false);
         externalAlertChannel?.Dispose();
         if (pluginAutoUpdate is not null) await pluginAutoUpdate.DisposeAsync().ConfigureAwait(false);
         if (maintenanceOrchestrator is not null) await maintenanceOrchestrator.DisposeAsync().ConfigureAwait(false);

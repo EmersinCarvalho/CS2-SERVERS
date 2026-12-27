@@ -414,7 +414,9 @@ public sealed partial class BackupService
         var affectedIds = ResolveAffectedInstanceIds(verify.Manifest, selectedFiles, options);
 
         var blocking = new List<string>();
-        bool affectsShared = selectedFiles.Any(f => f.Component is BackupComponents.Extensions or BackupComponents.ServerCfgs);
+        bool affectsShared = selectedFiles.Any(f =>
+            (f.Component == BackupComponents.Extensions && f.ArchivePath.StartsWith("files/install/cs2-base/game/csgo/addons/", StringComparison.OrdinalIgnoreCase))
+            || f.Component == BackupComponents.ServerCfgs);
         if (lifecycle is not null)
         {
             var idsToCheck = new HashSet<string>(affectedIds, StringComparer.Ordinal);
@@ -564,7 +566,9 @@ public sealed partial class BackupService
             // Check active instances
             if (lifecycle is not null)
             {
-                bool touchesShared = selectedFiles.Any(f => f.Component is BackupComponents.Extensions or BackupComponents.ServerCfgs);
+                bool touchesShared = selectedFiles.Any(f =>
+                    (f.Component == BackupComponents.Extensions && f.ArchivePath.StartsWith("files/install/cs2-base/game/csgo/addons/", StringComparison.OrdinalIgnoreCase))
+                    || f.Component == BackupComponents.ServerCfgs);
                 var idsToCheck = new HashSet<string>(affectedIds, StringComparer.Ordinal);
                 if (touchesShared)
                 {
@@ -708,6 +712,67 @@ public sealed partial class BackupService
                             var safeDoc = loaded with { SchemaVersion = 1, Tasks = disabledTasks };
                             Directory.CreateDirectory(profileDirectory);
                             await File.WriteAllTextAsync(destPath, JsonSerializer.Serialize(safeDoc, JsonOptions), new UTF8Encoding(false), token);
+                            restoredPaths.Add(destPath);
+                            continue;
+                        }
+
+                        if (fileEntry.ArchivePath.Equals("files/install/plugins-metadata.json", StringComparison.OrdinalIgnoreCase) && installation is not null)
+                        {
+                            string destPath = Path.Combine(installation.Root, "plugins-metadata.json");
+                            await SnapshotForRollbackAsync(destPath, rollbackDir, backupSnapshots, token);
+
+                            var importedNodes = JsonNode.Parse(await File.ReadAllTextAsync(stagedFile, token)) as JsonArray ?? [];
+                            var existingNodes = File.Exists(destPath)
+                                ? (JsonNode.Parse(await File.ReadAllTextAsync(destPath, token)) as JsonArray ?? [])
+                                : [];
+
+                            if (!string.IsNullOrWhiteSpace(options.SingleInstanceId) || options.ImportAsNewInstance)
+                            {
+                                var merged = existingNodes
+                                    .OfType<JsonObject>()
+                                    .ToDictionary(n => n["Id"]?.GetValue<string>() ?? "", n => (JsonNode)n.DeepClone(), StringComparer.OrdinalIgnoreCase);
+
+                                string? targetInst = options.ImportAsNewInstance && !string.IsNullOrWhiteSpace(options.NewInstanceId)
+                                    ? options.NewInstanceId.Trim()
+                                    : options.SingleInstanceId?.Trim();
+
+                                foreach (var node in importedNodes.OfType<JsonObject>())
+                                {
+                                    var clone = (JsonObject)node.DeepClone();
+                                    string? nodeInst = clone["TargetInstanceId"]?.GetValue<string>();
+                                    string? nodeId = clone["Id"]?.GetValue<string>();
+                                    if (string.IsNullOrWhiteSpace(nodeId)) continue;
+
+                                    if (options.ImportAsNewInstance && !string.IsNullOrWhiteSpace(targetInst) && !string.IsNullOrWhiteSpace(nodeInst))
+                                    {
+                                        if (!string.IsNullOrWhiteSpace(options.SingleInstanceId) &&
+                                            !string.Equals(nodeInst, options.SingleInstanceId.Trim(), StringComparison.OrdinalIgnoreCase))
+                                            continue;
+                                        string pName = clone["Name"]?.GetValue<string>() ?? "";
+                                        string newId = PluginManagerService.BuildPluginId(pName, PluginScopeKind.PerInstance, targetInst);
+                                        clone["Id"] = newId;
+                                        clone["TargetInstanceId"] = targetInst;
+                                        merged[newId] = clone;
+                                    }
+                                    else if (string.IsNullOrWhiteSpace(nodeInst) || string.IsNullOrWhiteSpace(targetInst) ||
+                                             string.Equals(nodeInst, targetInst, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (!options.ForceOverwriteExisting && merged.ContainsKey(nodeId))
+                                            continue;
+                                        merged[nodeId] = clone;
+                                    }
+                                }
+
+                                Directory.CreateDirectory(installation.Root);
+                                var outArr = new JsonArray(merged.Values.ToArray());
+                                await File.WriteAllTextAsync(destPath, outArr.ToJsonString(JsonOptions), new UTF8Encoding(false), token);
+                            }
+                            else
+                            {
+                                Directory.CreateDirectory(installation.Root);
+                                File.Copy(stagedFile, destPath, true);
+                            }
+
                             restoredPaths.Add(destPath);
                             continue;
                         }
@@ -1108,12 +1173,10 @@ public sealed partial class BackupService
             {
                 ArchiveSecurity.EnsureNoReparsePoints(addonsDir);
                 string fullAddons = Path.GetFullPath(addonsDir);
-                foreach (string file in Directory.EnumerateFiles(fullAddons, "*", SearchOption.AllDirectories))
+                foreach (string file in EnumerateRealFilesSkippingReparseAndRuntime(fullAddons, InstancePluginRuntimeMaterializer.RuntimeInstancesFolderName))
                 {
                     token.ThrowIfCancellationRequested();
                     if (file.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)) continue;
-                    var info = new FileInfo(file);
-                    if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                     string rel = Path.GetRelativePath(fullAddons, file).Replace('\\', '/');
                     string archivePath = $"files/install/cs2-base/game/csgo/addons/{rel}";
                     if (portable && IsPortableSanitizableConfig(file))
@@ -1130,9 +1193,74 @@ public sealed partial class BackupService
                     }
                 }
             }
+
+            // Include independent per-instance plugin stores (all instances in full backup, or singleId in single-instance backup)
+            string instancesDirForPlugins = Path.Combine(installation.Root, "instances");
+            if (Directory.Exists(instancesDirForPlugins))
+            {
+                foreach (string instDir in Directory.EnumerateDirectories(instancesDirForPlugins))
+                {
+                    string instId = Path.GetFileName(instDir);
+                    if (!string.IsNullOrEmpty(singleId) && !string.Equals(instId, singleId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string storeDir = Path.Combine(instDir, "plugins-store");
+                    if (!Directory.Exists(storeDir)) continue;
+                    string fullStore = Path.GetFullPath(storeDir);
+                    foreach (string file in EnumerateRealFilesSkippingReparseAndRuntime(fullStore, null))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        string rel = Path.GetRelativePath(fullStore, file).Replace('\\', '/');
+                        string archivePath = $"files/install/instances/{instId}/plugins-store/{rel}";
+                        if (portable && IsPortableSanitizableConfig(file))
+                        {
+                            string rawText = await ReadTextSharedAsync(file, token).ConfigureAwait(false);
+                            string clean = BackupCrypto.SanitizePluginConfigForPortableExport(rawText, Path.GetExtension(file), out bool redacted);
+                            if (redacted)
+                                credNotice.Add($"{archivePath}: segredos removidos na exportação portátil");
+                            AddMemoryPayload(payload, archivePath, BackupComponents.Extensions, Encoding.UTF8.GetBytes(clean));
+                        }
+                        else
+                        {
+                            AddFilePayload(payload, archivePath, BackupComponents.Extensions, file);
+                        }
+                    }
+                }
+            }
+
             await TryAddFileAsync(Path.Combine(csgoDir, "gameinfo.gi"), "files/install/cs2-base/game/csgo/gameinfo.gi", BackupComponents.Extensions, payload, token);
             await TryAddFileAsync(Path.Combine(installation.Root, "extensions-state.json"), "files/install/extensions-state.json", BackupComponents.Extensions, payload, token);
-            await TryAddFileAsync(Path.Combine(installation.Root, "plugins-metadata.json"), "files/install/plugins-metadata.json", BackupComponents.Extensions, payload, token);
+
+            string metaPath = Path.Combine(installation.Root, "plugins-metadata.json");
+            if (File.Exists(metaPath))
+            {
+                if (!string.IsNullOrEmpty(singleId))
+                {
+                    try
+                    {
+                        var metaArr = JsonNode.Parse(await File.ReadAllTextAsync(metaPath, token)) as JsonArray ?? [];
+                        var filtered = new JsonArray(metaArr.OfType<JsonObject>()
+                            .Where(o =>
+                            {
+                                string? targetInst = o["TargetInstanceId"]?.GetValue<string>();
+                                return string.IsNullOrWhiteSpace(targetInst)
+                                    || string.Equals(targetInst, singleId, StringComparison.OrdinalIgnoreCase);
+                            })
+                            .Select(o => (JsonNode)o.DeepClone())
+                            .ToArray());
+                        AddMemoryPayload(payload, "files/install/plugins-metadata.json", BackupComponents.Extensions,
+                            Encoding.UTF8.GetBytes(filtered.ToJsonString(JsonOptions)));
+                    }
+                    catch
+                    {
+                        await TryAddFileAsync(metaPath, "files/install/plugins-metadata.json", BackupComponents.Extensions, payload, token);
+                    }
+                }
+                else
+                {
+                    await TryAddFileAsync(metaPath, "files/install/plugins-metadata.json", BackupComponents.Extensions, payload, token);
+                }
+            }
         }
 
         if (comps.HasFlag(BackupComponents.MapsAndRotations))
@@ -1653,6 +1781,31 @@ public sealed partial class BackupService
                 }
             }
             catch { }
+        }
+    }
+
+    private static IEnumerable<string> EnumerateRealFilesSkippingReparseAndRuntime(string rootDir, string? skipTopLevelDirName)
+    {
+        var stack = new Stack<string>();
+        stack.Push(rootDir);
+        bool isRoot = true;
+        while (stack.Count > 0)
+        {
+            string current = stack.Pop();
+            foreach (string file in Directory.EnumerateFiles(current))
+            {
+                if (DirectoryJunctionHelper.IsReparsePoint(file)) continue;
+                yield return file;
+            }
+            foreach (string sub in Directory.EnumerateDirectories(current))
+            {
+                if (isRoot && !string.IsNullOrEmpty(skipTopLevelDirName) &&
+                    string.Equals(Path.GetFileName(sub), skipTopLevelDirName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (DirectoryJunctionHelper.IsReparsePoint(sub)) continue;
+                stack.Push(sub);
+            }
+            isRoot = false;
         }
     }
 

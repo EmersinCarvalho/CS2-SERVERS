@@ -38,6 +38,13 @@ public sealed class PluginImportDialog : Window
     private readonly TextBlock depsDetailText = new() { FontSize = 11.5, Foreground = FallbackSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
     private readonly Button repairDepsBtn = new() { Content = "Instalar / reparar dependências", Padding = new Thickness(11, 6, 11, 6), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
 
+    private readonly RadioButton scopeGlobalRadio = new() { Content = "Global (todas as instâncias da base partilhada)", Foreground = Brushes.White, IsChecked = true, Margin = new Thickness(0, 2, 0, 4) };
+    private readonly RadioButton scopePerInstRadio = new() { Content = "Por instância (ficheiros e configs isolados)", Foreground = Brushes.White, Margin = new Thickness(0, 2, 0, 4) };
+    private readonly StackPanel scopeInstancesPanel = new() { Margin = new Thickness(20, 2, 0, 4), Visibility = Visibility.Collapsed };
+    private readonly TextBlock scopeImpactText = new() { FontSize = 11.5, Foreground = FallbackSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+    private readonly List<(ScopeInstanceOption Option, CheckBox Box)> scopeChecks = [];
+    private readonly IReadOnlyList<ScopeInstanceOption> availableInstances;
+
     private readonly Button installBtn = new() { Content = "Instalar plugin", Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(8, 0, 0, 0), IsEnabled = false };
 
     private CancellationTokenSource? activeCts;
@@ -48,6 +55,7 @@ public sealed class PluginImportDialog : Window
     public GitHubReleaseAssetInfo? SelectedAsset { get; private set; }
     public PluginUpdatePolicy SelectedUpdatePolicy { get; private set; } = PluginUpdatePolicy.Manual;
     public bool IncludePrereleases { get; private set; }
+    public PluginScopeSelection SelectedScopeSelection { get; private set; } = PluginScopeSelection.Global;
 
     private static Brush Freeze(byte r, byte g, byte b)
     {
@@ -74,11 +82,13 @@ public sealed class PluginImportDialog : Window
         Func<IReadOnlyList<FrameworkStatus>> getFrameworks,
         Func<CancellationToken, Task<IReadOnlyList<FrameworkStatus>>>? repairDependenciesAsync = null,
         string? initialSource = null,
-        bool autoAnalyze = false)
+        bool autoAnalyze = false,
+        IReadOnlyList<ScopeInstanceOption>? instances = null)
     {
         this.pluginService = pluginService;
         this.getFrameworks = getFrameworks;
         this.repairDependenciesAsync = repairDependenciesAsync;
+        availableInstances = instances ?? [];
 
         if (owner is not null) Owner = owner;
         Title = "Importar plugin — GitHub ou ZIP local";
@@ -189,12 +199,47 @@ public sealed class PluginImportDialog : Window
             depsDetailText,
             repairDepsBtn);
 
+        AutomationProperties.SetAutomationId(scopeGlobalRadio, "ImportScopeGlobalRadio");
+        AutomationProperties.SetAutomationId(scopePerInstRadio, "ImportScopePerInstanceRadio");
+        foreach (var opt in availableInstances)
+        {
+            var cb = new CheckBox
+            {
+                Content = $"{opt.InstanceName} ({opt.InstanceId}){(opt.IsActive ? " · Ativo" : " · Parado")}",
+                Foreground = Res("TextPrimary", FallbackText),
+                Margin = new Thickness(0, 2, 0, 2)
+            };
+            cb.Checked += (_, _) => UpdateScopeImpact();
+            cb.Unchecked += (_, _) => UpdateScopeImpact();
+            scopeChecks.Add((opt, cb));
+            scopeInstancesPanel.Children.Add(cb);
+        }
+        if (availableInstances.Count == 0)
+        {
+            scopeInstancesPanel.Children.Add(new TextBlock
+            {
+                Text = "Nenhuma instância configurada neste perfil.",
+                FontSize = 11.5,
+                Foreground = FallbackSecondary
+            });
+        }
+        scopeGlobalRadio.Checked += (_, _) => UpdateScopeImpact();
+        scopePerInstRadio.Checked += (_, _) => UpdateScopeImpact();
+        var scopeCard = WrapCard(
+            "5. Âmbito de instalação",
+            scopeGlobalRadio,
+            scopePerInstRadio,
+            scopeInstancesPanel,
+            scopeImpactText);
+
         var form = new StackPanel();
         form.Children.Add(sourceCard);
         form.Children.Add(inspectionCard);
         form.Children.Add(suggestionCard);
         form.Children.Add(releaseCard);
         form.Children.Add(depsCard);
+        form.Children.Add(scopeCard);
+        UpdateScopeImpact();
 
         var cancelBtn = new Button { Content = "Cancelar", IsCancel = true, Padding = new Thickness(14, 7, 14, 7) };
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
@@ -321,6 +366,7 @@ public sealed class PluginImportDialog : Window
                 }
 
                 installBtn.IsEnabled = true;
+                UpdateScopeImpact();
             }
             else
             {
@@ -392,9 +438,42 @@ public sealed class PluginImportDialog : Window
         }
     }
 
+    private void UpdateScopeImpact()
+    {
+        bool isPerInst = scopePerInstRadio.IsChecked == true;
+        scopeInstancesPanel.Visibility = isPerInst ? Visibility.Visible : Visibility.Collapsed;
+        var selected = scopeChecks.Where(x => x.Box.IsChecked == true).Select(x => x.Option.InstanceId).ToArray();
+        var allIds = availableInstances.Select(o => o.InstanceId).ToArray();
+        var activeIds = availableInstances.Where(o => o.IsActive).Select(o => o.InstanceId).ToArray();
+        var report = PluginManagerService.EvaluateScopeImpact(
+            getFrameworks(),
+            isPerInst ? PluginScopeKind.PerInstance : PluginScopeKind.Global,
+            selected,
+            allIds,
+            activeIds);
+        scopeImpactText.Text = isPerInst && selected.Length == 0
+            ? "Selecione pelo menos uma instância."
+            : report.Summary;
+        installBtn.IsEnabled = currentInspection is { IsCompatible: true } && (!isPerInst || selected.Length > 0);
+    }
+
     private void ConfirmInstall()
     {
         if (currentInspection is null || !currentInspection.IsCompatible) return;
+        if (scopePerInstRadio.IsChecked == true)
+        {
+            var ids = scopeChecks.Where(x => x.Box.IsChecked == true).Select(x => x.Option.InstanceId).ToArray();
+            if (ids.Length == 0)
+            {
+                MessageBox.Show(this, "Selecione pelo menos uma instância para o âmbito 'Por instância'.", "Âmbito inválido", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            SelectedScopeSelection = PluginScopeSelection.ForInstances(ids);
+        }
+        else
+        {
+            SelectedScopeSelection = PluginScopeSelection.Global;
+        }
         SyncSelectedRelease();
         SelectedRelease ??= currentInspection.SelectedRelease;
         SelectedAsset ??= currentInspection.SelectedAsset;

@@ -44,6 +44,6 @@ public static partial class SensitiveDataSanitizer
     [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex PrivateKeyBlockRegex();
 
-    [GeneratedRegex(@"((?:rcon_password|steam_token|github_token|webhookurl|passphrase|password|secret|apikey)\s*[=:]\s*)([^\s,;""']+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"((?:rcon_password|steam_token|github_token|webhookurl|passphrase|password|secret|apikey|site_token|sync_token|x-cs2-installation-id)\s*[=:]\s*)([^\s,;""']+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex GenericSecretAssignmentRegex();
 }

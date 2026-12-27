@@ -772,6 +772,27 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             case IpcCommands.TestExternalAlertChannel:
                 return Serialize(await engine.TestExternalAlertChannelAsync(token).ConfigureAwait(false));
 
+            case IpcCommands.GetSiteIntegrations:
+                return Serialize(await engine.GetSiteIntegrationsAsync(token).ConfigureAwait(false));
+
+            case IpcCommands.SaveSiteIntegration:
+                return Serialize(await engine.SaveSiteIntegrationAsync(Deserialize<SaveSiteIntegrationRequest>(payloadJson), token).ConfigureAwait(false));
+
+            case IpcCommands.DeleteSiteIntegration:
+                return Serialize(await engine.DeleteSiteIntegrationAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
+
+            case IpcCommands.SetSiteIntegrationPaused:
+            {
+                var req = Deserialize<SiteIntegrationActionRequest>(payloadJson);
+                return Serialize(await engine.SetSiteIntegrationPausedAsync(req.SiteId, req.Paused ?? false, token).ConfigureAwait(false));
+            }
+
+            case IpcCommands.TestSiteIntegration:
+                return Serialize(await engine.TestSiteIntegrationAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
+
+            case IpcCommands.SyncSiteIntegrationNow:
+                return Serialize(await engine.SyncSiteIntegrationNowAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
+
             case IpcCommands.SetAutomationPause:
             {
                 var req = Deserialize<AutomationPauseRequest>(payloadJson);

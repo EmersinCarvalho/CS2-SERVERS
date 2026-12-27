@@ -60,7 +60,7 @@ public partial class MainWindow : Window
             applyingStartupUiState = false;
         }
         if (CS2Servers.Core.AppMetadata.IsUiPreview)
-            Title += " · Preview 2.2.8";
+            Title += " · Preview 2.2.10";
         InitializeSettingsNavigation();
         InitializeLifecycle();
         DataContext = panel;
@@ -178,6 +178,7 @@ public partial class MainWindow : Window
             case NavSection.Automations: AutomationsHost.Content = null; break;
             case NavSection.Backups: BackupsHost.Content = null; break;
             case NavSection.History: HistoryHost.Content = null; break;
+            case NavSection.Integrations: IntegrationsHost.Content = null; break;
         }
     }
 
@@ -205,6 +206,7 @@ public partial class MainWindow : Window
         if (AutomationsHost.Content is IModuleView auto) yield return auto;
         if (BackupsHost.Content is IModuleView bk) yield return bk;
         if (HistoryHost.Content is IModuleView hist) yield return hist;
+        if (IntegrationsHost.Content is IModuleView integ) yield return integ;
     }
 
     private IModuleView? GetModuleViewForSection(NavSection section) => section switch
@@ -215,6 +217,7 @@ public partial class MainWindow : Window
         NavSection.Automations => AutomationsHost.Content as IModuleView,
         NavSection.Backups => BackupsHost.Content as IModuleView,
         NavSection.History => HistoryHost.Content as IModuleView,
+        NavSection.Integrations => IntegrationsHost.Content as IModuleView,
         _ => null
     };
 
@@ -283,7 +286,8 @@ public partial class MainWindow : Window
                         },
                         sharedPluginService,
                         sharedFrameworkService,
-                        pluginAutoUpdate));
+                        pluginAutoUpdate,
+                        maintenanceOrchestrator));
                     extView.BusyStateChanged += busy => Dispatcher.BeginInvoke(() =>
                     {
                         ExtHeaderAddPluginBtn.IsEnabled = !busy;
@@ -357,6 +361,13 @@ public partial class MainWindow : Window
                     HistoryHost.Content = histView;
                 }
                 return HistoryHost.Content as IModuleView;
+            case NavSection.Integrations:
+                if (IntegrationsHost.Content is not IntegrationsView integView)
+                {
+                    integView = AttachModuleLifecycle(NavSection.Integrations, CreateIntegrationsView());
+                    IntegrationsHost.Content = integView;
+                }
+                return IntegrationsHost.Content as IModuleView;
             default:
                 return null;
         }
@@ -372,6 +383,7 @@ public partial class MainWindow : Window
         AutomationsHost.Content = null;
         BackupsHost.Content = null;
         HistoryHost.Content = null;
+        IntegrationsHost.Content = null;
     }
 
     private void BackFromServerDetail(object sender, RoutedEventArgs e)
@@ -550,6 +562,9 @@ public partial class MainWindow : Window
 
     private void CheckExtensionsUpdatesFromHeader(object sender, RoutedEventArgs e) =>
         (EnsureModuleForSection(NavSection.Extensions) as ExtensionsView)?.TriggerCheckAllUpdates();
+
+    private void AddSiteFromHeader(object sender, RoutedEventArgs e) =>
+        (EnsureModuleForSection(NavSection.Integrations) as IntegrationsView)?.TriggerAddSite();
 
     private void OnStartMaximizedChanged(object sender, RoutedEventArgs e)
     {

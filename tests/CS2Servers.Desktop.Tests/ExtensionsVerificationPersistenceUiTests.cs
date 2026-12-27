@@ -162,8 +162,8 @@ public sealed class ExtensionsVerificationPersistenceUiTests
                 Assert.Equal("Atualizado", cssItem.InstallStateLabel);
                 Assert.NotEqual("Não verificado", mmItem.LastCheckedText);
 
-                var detail = (ExtensionDetailPanel)v2.FindName("InlineDetailPanel");
-                detail.Bind(mmItem);
+                var detailDlg = new ExtensionDetailsDialog(null, mmItem);
+                var detail = detailDlg.DetailPanel;
                 Assert.Equal("Atualizado", ((TextBlock)detail.FindName("InstallStateText")).Text);
                 Assert.NotEqual("Não verificado", ((TextBlock)detail.FindName("LastCheckedText")).Text);
 
@@ -186,6 +186,7 @@ public sealed class ExtensionsVerificationPersistenceUiTests
                 Assert.Contains("falhou", mmFail.LastCheckedText, StringComparison.OrdinalIgnoreCase);
                 detail.Bind(mmFail);
                 Assert.Equal("Falha na verificação", ((TextBlock)detail.FindName("InstallStateText")).Text);
+                detailDlg.Close();
                 v2.Dispose();
             });
         }

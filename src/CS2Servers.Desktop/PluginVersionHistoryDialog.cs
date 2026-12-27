@@ -65,6 +65,7 @@ public sealed class PluginVersionHistoryDialog : Window
         var detailsText = new TextBlock
         {
             Text = $"Nome: {plugin.Name}\n" +
+                   $"Âmbito: {plugin.ScopeDisplayLabel}\n" +
                    $"Autor: {plugin.Author} · Framework: {plugin.Framework}\n" +
                    $"Versão principal (release): {plugin.DisplayVersion}\n" +
                    $"Versão interna da DLL: {plugin.InternalDllVersion ?? "—"}\n" +

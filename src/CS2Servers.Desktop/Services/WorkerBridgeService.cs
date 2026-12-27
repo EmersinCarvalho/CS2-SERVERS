@@ -235,6 +235,24 @@ public sealed class WorkerBridgeService : IAsyncDisposable
     public Task<GenericActionResponse> ConfirmPendingMaintenanceAsync(string? operationId = null, CancellationToken token = default) =>
         client.SendAsync<GenericActionResponse>(IpcCommands.ConfirmPendingMaintenance, new ConfirmPendingMaintenanceRequest(operationId), IpcProtocol.LongOperationTimeoutMs, token);
 
+    public Task<SiteIntegrationsSnapshotDto> GetSiteIntegrationsAsync(CancellationToken token = default) =>
+        client.SendAsync<SiteIntegrationsSnapshotDto>(IpcCommands.GetSiteIntegrations, null, IpcProtocol.DefaultRequestTimeoutMs, token);
+
+    public Task<SiteSyncActionResultDto> SaveSiteIntegrationAsync(SaveSiteIntegrationRequest request, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.SaveSiteIntegration, request, IpcProtocol.DefaultRequestTimeoutMs, token);
+
+    public Task<SiteSyncActionResultDto> DeleteSiteIntegrationAsync(string siteId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.DeleteSiteIntegration, new SiteIntegrationActionRequest(siteId), IpcProtocol.DefaultRequestTimeoutMs, token);
+
+    public Task<SiteSyncActionResultDto> SetSiteIntegrationPausedAsync(string siteId, bool paused, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.SetSiteIntegrationPaused, new SiteIntegrationActionRequest(siteId, paused), IpcProtocol.DefaultRequestTimeoutMs, token);
+
+    public Task<SiteSyncActionResultDto> TestSiteIntegrationAsync(string siteId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.TestSiteIntegration, new SiteIntegrationActionRequest(siteId), IpcProtocol.LongOperationTimeoutMs, token);
+
+    public Task<SiteSyncActionResultDto> SyncSiteIntegrationNowAsync(string siteId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.SyncSiteIntegrationNow, new SiteIntegrationActionRequest(siteId), IpcProtocol.LongOperationTimeoutMs, token);
+
     public async Task<bool> StartOrRestartWorkerProcessAsync(bool restartIfRunning, CancellationToken token = default)
     {
         var settings = await new AutonomousSettingsStore(profileDirectory).LoadAsync(token).ConfigureAwait(false);

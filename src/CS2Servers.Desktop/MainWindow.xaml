@@ -269,6 +269,24 @@
                                 </TextBlock>
                             </StackPanel>
                         </Button>
+                        <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding IntegrationsNavTag}" Click="OpenIntegrations" ToolTip="Integrações com sites externos (Dotrak)"
+                                ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
+                                AutomationProperties.Name="Integrações" AutomationProperties.AutomationId="OpenIntegrationsBtn">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE71B;" FontSize="15" Margin="2,0,10,0"/>
+                                <TextBlock Text="Integrações" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
                         <Button Style="{StaticResource SidebarNavButton}" Tag="{Binding HistoryNavTag}" Click="OpenHistory" ToolTip="Histórico Unificado"
                                 ToolTipService.IsEnabled="{Binding IsSidebarCollapsed}"
                                 AutomationProperties.Name="Histórico Unificado" AutomationProperties.AutomationId="OpenHistoryBtn">
@@ -361,6 +379,24 @@
                                     Click="AddPluginFromHeader" Padding="12,6" ToolTip="Adicionar plugin"
                                     AutomationProperties.Name="Adicionar plugin"
                                     AutomationProperties.AutomationId="ExtHeaderAddPluginBtn"/>
+                        </StackPanel>
+
+                        <!-- Ações contextuais da vista Integrações -->
+                        <StackPanel x:Name="IntegrationsHeaderActions" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsIntegrationsActive}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <Button x:Name="IntegrationsHeaderAddBtn" Style="{StaticResource PrimaryButton}" Content="Adicionar site"
+                                    Click="AddSiteFromHeader" Padding="12,6" ToolTip="Adicionar integração com site externo"
+                                    AutomationProperties.Name="Adicionar site"
+                                    AutomationProperties.AutomationId="IntegrationsHeaderAddBtn"/>
                         </StackPanel>
 
                         <Button x:Name="WorkerStatusPillBtn" Click="NavigateToSettings"
@@ -2540,6 +2576,20 @@
                             <Setter Property="Visibility" Value="Collapsed"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsHistoryActive}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentControl.Style>
+                </ContentControl>
+
+                <!-- VISTA 10: Integrações (Dotrak e outros sites) -->
+                <ContentControl x:Name="IntegrationsHost">
+                    <ContentControl.Style>
+                        <Style TargetType="ContentControl">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsIntegrationsActive}" Value="True">
                                     <Setter Property="Visibility" Value="Visible"/>
                                 </DataTrigger>
                             </Style.Triggers>

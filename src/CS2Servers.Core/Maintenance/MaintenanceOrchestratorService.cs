@@ -54,8 +54,21 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         public required string BaseCanonicalKey { get; init; }
         public required string OperationId { get; init; }
         public required MaintenanceOperationKind Kind { get; init; }
+        public bool IsInstanceScopedOnly { get; init; }
+        public HashSet<string> ScopedInstanceIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> AuthorizedStartInstanceIds { get; } = new(StringComparer.Ordinal);
         public object Sync { get; } = new();
+    }
+
+    private sealed class CompositeLockDisposable(IReadOnlyList<IDisposable> locks) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var l in locks)
+            {
+                try { l.Dispose(); } catch { }
+            }
+        }
     }
 
     private readonly string profileDirectory;
@@ -224,6 +237,9 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
                 lease.Kind == MaintenanceOperationKind.Restore ||
                 lease.Kind == MaintenanceOperationKind.ScheduledRestart)
             {
+                if (lease.IsInstanceScopedOnly && !lease.ScopedInstanceIds.Contains(instanceId))
+                    return false;
+
                 lock (lease.Sync)
                 {
                     if (lease.AuthorizedStartInstanceIds.Contains(instanceId))
@@ -405,7 +421,8 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
                 BatchGroupId: null,
                 PreMaintenanceInstances: null,
                 PayloadJson: request.PayloadJson,
-                RequiresValidation: requiresValidation);
+                RequiresValidation: requiresValidation,
+                IsInstanceScopedOnly: request.IsInstanceScopedOnly);
 
             queue.Add(result);
             currentDoc = currentDoc with { Queue = queue };
@@ -678,9 +695,14 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         }
 
         if (activeLeases.TryGetValue(norm.CanonicalKey, out var earlyClash) &&
-            !MaintenanceCompatibilityMatrix.AreCompatible(earlyClash.Kind, earlyClash.BaseCanonicalKey, request.Kind, norm.CanonicalKey))
+            !AreLeasesIncompatible(earlyClash, request))
         {
-            string reason = $"Operação incompatível em curso na base CS2 ('{earlyClash.Kind.ToKindDisplayLabel()}').";
+            // Non-overlapping instance-scoped operation allowed concurrently with another instance's scoped op.
+        }
+        else if (activeLeases.TryGetValue(norm.CanonicalKey, out var earlyBlockClash) &&
+            !MaintenanceCompatibilityMatrix.AreCompatible(earlyBlockClash.Kind, earlyBlockClash.BaseCanonicalKey, request.Kind, norm.CanonicalKey))
+        {
+            string reason = $"Operação incompatível em curso na base CS2 ('{earlyBlockClash.Kind.ToKindDisplayLabel()}').";
             await DeferRecordAsync(record.Id, reason, null, token).ConfigureAwait(false);
             throw new IOException(reason);
         }
@@ -723,8 +745,14 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
             {
                 BaseCanonicalKey = norm.CanonicalKey,
                 OperationId = record.Id,
-                Kind = request.Kind
+                Kind = request.Kind,
+                IsInstanceScopedOnly = request.IsInstanceScopedOnly && request.AffectedInstanceIds.Count > 0
             };
+            if (lease.IsInstanceScopedOnly)
+            {
+                foreach (string scopedId in request.AffectedInstanceIds)
+                    lease.ScopedInstanceIds.Add(scopedId);
+            }
 
             if (!activeLeases.TryAdd(norm.CanonicalKey, lease))
                 throw new IOException("Base CS2 já possui outra manutenção exclusiva em curso.");
@@ -768,7 +796,9 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
                     previouslyActiveIds,
                     new HashSet<string>(previouslyActiveIds, StringComparer.Ordinal),
                     (st, lbl, pct, dtl, ct) => TransitionRecordAsync(record.Id, st, lbl, pct, dtl, ct),
-                    ct => AcquirePhysicalLockForBaseAsync(installation, norm.CanonicalKey, ct),
+                    ct => lease.IsInstanceScopedOnly
+                        ? AcquireInstanceLocksAsync(installation, lease.ScopedInstanceIds.ToArray(), ct)
+                        : AcquirePhysicalLockForBaseAsync(installation, norm.CanonicalKey, ct),
                     () => ValueTask.CompletedTask,
                     id => { lock (lease.Sync) { lease.AuthorizedStartInstanceIds.Add(id); } });
 
@@ -1226,6 +1256,39 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         }
     }
 
+    private static bool AreLeasesIncompatible(ActiveBaseLease active, MaintenanceOperationRequest candidate)
+    {
+        if (active.IsInstanceScopedOnly && candidate.IsInstanceScopedOnly && candidate.AffectedInstanceIds.Count > 0)
+        {
+            return candidate.AffectedInstanceIds.Any(id => active.ScopedInstanceIds.Contains(id));
+        }
+        return true;
+    }
+
+    private static async Task<IDisposable?> AcquireInstanceLocksAsync(
+        Installation? installation,
+        IReadOnlyList<string> instanceIds,
+        CancellationToken token)
+    {
+        if (installation is null || instanceIds.Count == 0) return null;
+        return await Task.Run<IDisposable>(() =>
+        {
+            var acquired = new List<IDisposable>(instanceIds.Count);
+            try
+            {
+                foreach (string id in instanceIds.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    acquired.Add(installation.AcquireInstanceMaintenance(id));
+                return new CompositeLockDisposable(acquired);
+            }
+            catch
+            {
+                foreach (var l in acquired)
+                    try { l.Dispose(); } catch { }
+                throw;
+            }
+        }, token).ConfigureAwait(false);
+    }
+
     private async Task<IDisposable?> AcquirePhysicalLockForBaseAsync(Installation? installation, string baseCanonicalKey, CancellationToken token)
     {
         if (installation is null) return null;
@@ -1295,14 +1358,16 @@ public sealed class MaintenanceOrchestratorService : IAsyncDisposable
         BasePathNormalizer.TryNormalize(installBase, out var normInstall, out _);
 
         var allProfiles = resolveProfiles();
-        var affected = allProfiles.Where(p =>
-        {
-            bool sameBase = normInstall is not null && string.Equals(normInstall.CanonicalKey, baseCanonicalKey, StringComparison.Ordinal);
-            if (!sameBase && request.AffectedInstanceIds.Count == 0) return false;
-            return request.AffectedInstanceIds.Count == 0 ||
-                   sameBase ||
-                   request.AffectedInstanceIds.Contains(p.Instance.Id, StringComparer.Ordinal);
-        }).ToArray();
+        var affected = request.IsInstanceScopedOnly && request.AffectedInstanceIds.Count > 0
+            ? allProfiles.Where(p => request.AffectedInstanceIds.Contains(p.Instance.Id, StringComparer.OrdinalIgnoreCase)).ToArray()
+            : allProfiles.Where(p =>
+            {
+                bool sameBase = normInstall is not null && string.Equals(normInstall.CanonicalKey, baseCanonicalKey, StringComparison.Ordinal);
+                if (!sameBase && request.AffectedInstanceIds.Count == 0) return false;
+                return request.AffectedInstanceIds.Count == 0 ||
+                       sameBase ||
+                       request.AffectedInstanceIds.Contains(p.Instance.Id, StringComparer.Ordinal);
+            }).ToArray();
 
         var snapshots = new List<InstanceMaintenanceSnapshot>(affected.Length);
         foreach (var prof in affected)

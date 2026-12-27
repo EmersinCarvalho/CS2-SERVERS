@@ -1,0 +1,266 @@
+<UserControl x:Class="CS2Servers.Desktop.Views.IntegrationsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.AutomationId="IntegrationsView">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Banner de feedback -->
+        <Border x:Name="FeedbackBanner" Grid.Row="0" Style="{StaticResource InfoBannerBorder}"
+                Margin="0,0,0,10" Visibility="Collapsed"
+                AutomationProperties.AutomationId="IntegrationsFeedbackBanner">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="✕" Style="{StaticResource GhostButton}"
+                        Width="26" Height="26" Padding="0" FontSize="11" Click="DismissFeedbackClick"/>
+                <TextBlock x:Name="FeedbackText" TextWrapping="Wrap" FontSize="12"
+                           Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
+                           AutomationProperties.AutomationId="IntegrationsFeedbackText"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Barra de estado global (IP público + Worker 24/7 + Atualizar) -->
+        <Border Grid.Row="1" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Button x:Name="RefreshBtn" Content="Atualizar" Padding="11,5" FontSize="12" Click="OnRefreshClick"
+                            AutomationProperties.AutomationId="IntegrationsRefreshBtn"/>
+                </StackPanel>
+
+                <WrapPanel VerticalAlignment="Center">
+                    <Border CornerRadius="6" Padding="9,3" Margin="0,2,12,2" Background="{StaticResource BgInput}"
+                            BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="WorkerStatusDot" Width="8" Height="8" Fill="{StaticResource TextTertiary}"
+                                     VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock x:Name="WorkerStatusText" Text="Worker: —" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       AutomationProperties.AutomationId="IntegrationsWorkerStatusText"/>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,12,2">
+                        <TextBlock Text="IP público:" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                        <TextBlock x:Name="PublicIpText" Text="Ainda não verificado" FontSize="12" FontFamily="Consolas"
+                                   FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"
+                                   AutomationProperties.AutomationId="IntegrationsPublicIpText"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="PublicIpNoteText" FontSize="11.5" Foreground="{StaticResource TextTertiary}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2,0,2"/>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Conteúdo principal com scroll -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <!-- Cartão inicial Dotrak quando nenhum site está configurado -->
+                <Border x:Name="EmptyDotrakCard" Background="{StaticResource BgCard}"
+                        BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
+                        CornerRadius="10" Padding="20,18" Margin="0,0,0,12" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="IntegrationsEmptyDotrakCard">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Content="Configurar Dotrak" Style="{StaticResource PrimaryButton}"
+                                Padding="14,8" FontSize="12.5" VerticalAlignment="Center" Margin="16,0,0,0"
+                                Click="OnConfigureDotrakClick"
+                                AutomationProperties.AutomationId="ConfigureDotrakBtn"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Dotrak" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                            <TextBlock Text="Não configurado · Sincronize automaticamente o IP:porta e o estado Online/Offline de cada servidor CS2 através do Worker 24/7."
+                                       FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            <TextBlock Text="Credenciais protegidas localmente por Windows DPAPI (CurrentUser). Apenas ligações HTTPS são aceites."
+                                       FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Cartões de sites configurados (Dotrak e eventuais outros sites) -->
+                <ItemsControl x:Name="SitesCardsList" AutomationProperties.AutomationId="IntegrationsSitesList">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border x:Name="SiteCard" Width="390" Margin="0,0,12,12"
+                                    Background="{StaticResource BgCard}"
+                                    BorderBrush="{Binding CardBorderBrush}" BorderThickness="1"
+                                    CornerRadius="10" Padding="16,14" Cursor="Hand"
+                                    Tag="{Binding}" MouseLeftButtonUp="OnSiteCardClick">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,10">
+                                        <Border DockPanel.Dock="Right" CornerRadius="5" Padding="8,2"
+                                                Background="{Binding StateBadgeBg}" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{Binding StateBadgeFg}"/>
+                                        </Border>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontSize="15.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding ApiHostDisplay}" FontSize="11.5" FontFamily="Consolas"
+                                                       Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DockPanel>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Última sincronização" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding LastSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="Próximo envio" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding NextSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <TextBlock Text="{Binding SummaryLine}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10"/>
+
+                                    <Border Background="{StaticResource StatusErrorSubtle}" CornerRadius="6" Padding="8,5" Margin="0,0,0,10">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasError}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <TextBlock Text="{Binding ErrorText}" FontSize="11" Foreground="{StaticResource StatusError}" TextWrapping="Wrap"/>
+                                    </Border>
+
+                                    <WrapPanel>
+                                        <Button Content="Testar ligação" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
+                                                Tag="{Binding}" Click="OnTestSiteClick"/>
+                                        <Button Content="Sincronizar agora" Style="{StaticResource PrimaryButton}"
+                                                Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
+                                                Tag="{Binding}" Click="OnSyncSiteClick"/>
+                                        <Button Content="{Binding PauseButtonLabel}" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
+                                                Tag="{Binding}" Click="OnTogglePauseSiteClick"/>
+                                        <Button Content="Editar" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
+                                                Tag="{Binding}" Click="OnEditSiteClick"/>
+                                        <Button Content="Remover" Style="{StaticResource DangerButton}"
+                                                Padding="9,5" FontSize="11.5" Margin="0,2,0,2"
+                                                Tag="{Binding}" Click="OnDeleteSiteClick"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Detalhe do site selecionado: Instâncias publicadas + Histórico -->
+                <StackPanel x:Name="SelectedSiteDetailPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                    <TextBlock x:Name="SelectedSiteHeaderText" Text="DETALHES DA INTEGRAÇÃO"
+                               Style="{StaticResource NavGroupLabel}" Margin="0,0,0,6"/>
+
+                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Instâncias publicadas" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
+                            <Border x:Name="LegacyMigrationWarningBanner" Background="{StaticResource StatusWarningSubtle}"
+                                    BorderBrush="{StaticResource StatusWarning}" BorderThickness="1"
+                                    CornerRadius="7" Padding="10,7" Margin="0,0,0,8" Visibility="Collapsed"
+                                    AutomationProperties.AutomationId="IntegrationsLegacyWarningBanner">
+                                <TextBlock x:Name="LegacyMigrationWarningText" FontSize="11.5"
+                                           Foreground="{StaticResource StatusWarning}" TextWrapping="Wrap"
+                                           Text="Associações legadas (#1/#2) bloqueadas até confirmar o novo ID Dotrak de 4 dígitos (1000–9999) em Editar."/>
+                            </Border>
+                            <TextBlock x:Name="NoMappingsText" Text="Nenhuma instância selecionada para publicação neste site."
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Visibility="Collapsed"/>
+                            <ItemsControl x:Name="MappingsList" AutomationProperties.AutomationId="IntegrationsMappingsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
+                                                BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="1.5*"/>
+                                                    <ColumnDefinition Width="0.95*"/>
+                                                    <ColumnDefinition Width="1.05*"/>
+                                                    <ColumnDefinition Width="0.85*"/>
+                                                    <ColumnDefinition Width="1.25*"/>
+                                                    <ColumnDefinition Width="1.0*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                                    <TextBlock Text="{Binding InstanceTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding MappingSubtitle}" FontSize="11" FontFamily="Consolas"
+                                                               Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                                <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                        CornerRadius="5" Padding="8,3" Margin="0,0,8,0"
+                                                        Background="{Binding DotrakIdBadgeBg}"
+                                                        BorderBrush="{Binding DotrakIdBadgeBorder}" BorderThickness="1">
+                                                    <TextBlock Text="{Binding DotrakIdLabel}" FontSize="11" FontFamily="Consolas"
+                                                               FontWeight="SemiBold" Foreground="{Binding DotrakIdBadgeFg}"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                    <TextBlock Text="IP:porta enviado" FontSize="10" Foreground="{StaticResource TextTertiary}"/>
+                                                    <TextBlock Text="{Binding Endpoint}" FontSize="12" FontFamily="Consolas" Foreground="{StaticResource TextPrimary}"/>
+                                                </StackPanel>
+                                                <Border Grid.Column="3" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                        CornerRadius="5" Padding="7,2" Background="{Binding StatusBg}">
+                                                    <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{Binding StatusFg}"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="6,0,8,0">
+                                                    <TextBlock Text="{Binding SignalsText}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding ErrorText}" FontSize="10.5" Foreground="{StaticResource StatusError}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="5" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                    <TextBlock Text="Última confirmação" FontSize="10" Foreground="{StaticResource TextTertiary}" HorizontalAlignment="Right"/>
+                                                    <TextBlock Text="{Binding ConfirmedText}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Right"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Histórico resumido -->
+                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,12">
+                        <StackPanel>
+                            <TextBlock Text="Histórico resumido de sincronização" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
+                            <TextBlock x:Name="NoHistoryText" Text="Ainda sem envios registados para esta integração."
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Visibility="Collapsed"/>
+                            <ItemsControl x:Name="SyncHistoryList" AutomationProperties.AutomationId="IntegrationsHistoryList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="4,7">
+                                            <DockPanel LastChildFill="True">
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="11"
+                                                           Foreground="{StaticResource TextTertiary}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                                <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,2" Margin="0,0,10,0"
+                                                        Background="{Binding BadgeBg}" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Action}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{Binding BadgeFg}"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding Summary}" FontSize="12" Foreground="{StaticResource TextPrimary}"
+                                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

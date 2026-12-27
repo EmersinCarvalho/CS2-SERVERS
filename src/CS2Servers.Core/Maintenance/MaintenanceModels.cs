@@ -13,6 +13,7 @@ public enum MaintenanceOperationKind
     PluginInstall,
     PluginUpdate,
     PluginRemove,
+    PluginScopeChange,
     WorkshopUpdate,
     Backup,
     Restore,
@@ -115,7 +116,8 @@ public sealed record MaintenanceOperationRequest(
     string? PayloadJson = null,
     bool? RequiresValidationOverride = null,
     bool ForceAuthorization = false,
-    bool AllowNestedWithinActiveLease = false);
+    bool AllowNestedWithinActiveLease = false,
+    bool IsInstanceScopedOnly = false);
 
 public sealed record MaintenanceOperationRecord(
     string Id,
@@ -144,7 +146,8 @@ public sealed record MaintenanceOperationRecord(
     string? BatchGroupId,
     IReadOnlyList<InstanceMaintenanceSnapshot>? PreMaintenanceInstances,
     string? PayloadJson,
-    bool RequiresValidation);
+    bool RequiresValidation,
+    bool IsInstanceScopedOnly = false);
 
 public sealed record MaintenanceStoreDocument(
     int SchemaVersion,

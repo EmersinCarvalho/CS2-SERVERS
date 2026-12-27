@@ -92,8 +92,17 @@ public sealed class ExtensionComponentItem
         OriginLabel = string.IsNullOrWhiteSpace(framework.Repository)
             ? "GitHub oficial"
             : $"GitHub oficial · {framework.Repository}";
-        ScopeLabel = "Base CS2 partilhada V2";
-        ScopeDetail = "Partilhado por todas as instâncias ligadas a esta base CS2. Alterações exigem paragem controlada.";
+        ScopeLabel = "Base partilhada";
+        ScopeDetail = "Framework da base partilhada. Não suporta âmbito por instância.";
+        ScopeBadgeText = "Base partilhada";
+        ScopeBadgeForeground = BrushMuted;
+        ScopeBadgeBackground = BrushMutedBg;
+        CanonicalPath = framework.InstallPath;
+        EffectiveRuntimePath = null;
+        CanManageScope = false;
+        PluginInstances = [];
+        AssignedInstanceIds = [];
+        AssignedInstanceCount = 0;
         AssociatedInstancesText = string.IsNullOrWhiteSpace(associatedInstancesText)
             ? "Todas as instâncias da base V2"
             : associatedInstancesText!;
@@ -129,6 +138,7 @@ public sealed class ExtensionComponentItem
         InstalledVersion = framework.IsInstalled
             ? (string.IsNullOrWhiteSpace(framework.InstalledVersion) ? "Desconhecida" : framework.InstalledLabel)
             : "—";
+        InstalledVersionTooltip = InstalledVersion;
         bool fwCheckFailed = framework.CheckOutcome == ExtensionCheckOutcome.Failed;
         LatestVersion = fwCheckFailed
             ? "Falha na verificação"
@@ -160,6 +170,12 @@ public sealed class ExtensionComponentItem
             hasRepo: true,
             isPlugin: false);
 
+        HasLastCheckedTime = framework.LastCheckedAtUtc.HasValue;
+        CardLastCheckedText = HasLastCheckedTime
+            ? (fwCheckFailed
+                ? $"Verificado: {framework.LastCheckedAtUtc!.Value.LocalDateTime:g} (falhou)"
+                : $"Verificado: {framework.LastCheckedAtUtc!.Value.LocalDateTime:g}")
+            : string.Empty;
         LastCheckedText = framework.LastCheckedAtUtc.HasValue
             ? (fwCheckFailed
                 ? $"{framework.LastCheckedAtUtc.Value.LocalDateTime:g} (falhou)"
@@ -172,10 +188,10 @@ public sealed class ExtensionComponentItem
         AssetUsed = null;
         PackageSha256 = null;
 
-        PrimaryActionLabel = !IsInstalled
-            ? "Instalar"
-            : (HasUpdateAvailable ? "Atualizar" : (VersionState == ExtensionVersionState.Unverified || fwCheckFailed ? "Verificar" : "Detalhes"));
-        IsPrimaryActionHighlighted = !IsInstalled || HasUpdateAvailable;
+        CardPrimaryActionLabel = !IsInstalled ? "Instalar" : "Detalhes";
+        IsCardPrimaryHighlighted = !IsInstalled;
+        PrimaryActionLabel = CardPrimaryActionLabel;
+        IsPrimaryActionHighlighted = IsCardPrimaryHighlighted;
         IsPrimaryActionEnabled = true;
         SecondaryActionLabel = CanConfigure ? "Configurar" : "Detalhes";
         IsSecondaryActionEnabled = true;
@@ -192,126 +208,210 @@ public sealed class ExtensionComponentItem
     public ExtensionComponentItem(
         InstalledPluginInfo plugin,
         string? associatedInstancesText = null,
-        string? configSummaryText = null)
+        string? configSummaryText = null,
+        IReadOnlyList<InstalledPluginInfo>? perInstanceGroup = null)
     {
-        Plugin = plugin;
-        Category = ExtensionComponentCategory.Plugin;
-        Id = plugin.Id;
-        Name = plugin.Name;
-        CategoryLabel = "Plugin";
-        IconGlyph = plugin.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? "MM" : "PL";
-        IconForeground = plugin.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? BrushAccent : BrushInfo;
-        IconBackground = plugin.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? BrushAccentBg : BrushInfoBg;
+        PluginInstances = plugin.Scope == PluginScopeKind.PerInstance && perInstanceGroup is { Count: > 0 }
+            ? perInstanceGroup
+                .OrderBy(p => p.TargetInstanceId ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [plugin];
 
-        Author = string.IsNullOrWhiteSpace(plugin.Author) ? "Desconhecido" : plugin.Author;
-        Repository = plugin.GitHubRepository;
-        OfficialUrl = plugin.OfficialRepoUrl ?? (!string.IsNullOrWhiteSpace(plugin.GitHubRepository) ? $"https://github.com/{plugin.GitHubRepository}" : null);
-        DirectoryPath = plugin.DirectoryPath;
-        OriginLabel = plugin.SourceKind switch
+        var representative = PluginInstances[0];
+        Plugin = representative;
+        Category = ExtensionComponentCategory.Plugin;
+        Id = plugin.Scope == PluginScopeKind.PerInstance && PluginInstances.Count > 1
+            ? $"css-group:{representative.Name.ToLowerInvariant()}"
+            : representative.Id;
+        Name = representative.Name;
+        CategoryLabel = "Plugin";
+        IconGlyph = representative.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? "MM" : "PL";
+        IconForeground = representative.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? BrushAccent : BrushInfo;
+        IconBackground = representative.Framework.Equals("Metamod", StringComparison.OrdinalIgnoreCase) ? BrushAccentBg : BrushInfoBg;
+
+        Author = string.IsNullOrWhiteSpace(representative.Author) ? "Desconhecido" : representative.Author;
+        Repository = representative.GitHubRepository;
+        OfficialUrl = representative.OfficialRepoUrl ?? (!string.IsNullOrWhiteSpace(representative.GitHubRepository) ? $"https://github.com/{representative.GitHubRepository}" : null);
+        DirectoryPath = representative.DirectoryPath;
+        OriginLabel = representative.SourceKind switch
         {
-            PluginSourceKind.GitHubRelease when !string.IsNullOrWhiteSpace(plugin.GitHubRepository) => $"GitHub · {plugin.GitHubRepository}",
-            PluginSourceKind.LocalZip => string.IsNullOrWhiteSpace(plugin.SourceReference) ? "Ficheiro ZIP local" : $"ZIP local · {plugin.SourceReference}",
-            _ => !string.IsNullOrWhiteSpace(plugin.GitHubRepository) ? $"GitHub · {plugin.GitHubRepository}" : "Base CS2 local"
+            PluginSourceKind.GitHubRelease when !string.IsNullOrWhiteSpace(representative.GitHubRepository) => $"GitHub · {representative.GitHubRepository}",
+            PluginSourceKind.LocalZip => string.IsNullOrWhiteSpace(representative.SourceReference) ? "Ficheiro ZIP local" : $"ZIP local · {representative.SourceReference}",
+            _ => !string.IsNullOrWhiteSpace(representative.GitHubRepository) ? $"GitHub · {representative.GitHubRepository}" : "Base CS2 local"
         };
-        ScopeLabel = "Base CS2 partilhada V2";
-        ScopeDetail = "Partilhado por todas as instâncias ligadas a esta base CS2. Alterações exigem paragem controlada.";
-        AssociatedInstancesText = string.IsNullOrWhiteSpace(associatedInstancesText)
-            ? "Todas as instâncias da base V2"
-            : associatedInstancesText!;
+        PluginScope = representative.Scope;
+        AssignedInstanceIds = representative.Scope == PluginScopeKind.PerInstance
+            ? PluginInstances
+                .Select(p => p.TargetInstanceId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [];
+        AssignedInstanceCount = representative.Scope == PluginScopeKind.PerInstance
+            ? Math.Max(1, PluginInstances.Count)
+            : 0;
+        TargetInstanceId = representative.Scope == PluginScopeKind.PerInstance && AssignedInstanceCount == 1
+            ? representative.TargetInstanceId
+            : (AssignedInstanceIds.Count > 0 ? AssignedInstanceIds[0] : null);
+        IsLegacyUnmigrated = representative.IsLegacyUnmigrated;
+        CanManageScope = string.Equals(representative.Framework, "CounterStrikeSharp", StringComparison.OrdinalIgnoreCase);
+        CanonicalPath = representative.DirectoryPath;
+        EffectiveRuntimePath = representative.Scope == PluginScopeKind.PerInstance && AssignedInstanceCount == 1 && !string.IsNullOrWhiteSpace(representative.TargetInstanceId)
+            ? InstancePluginRuntimeMaterializer.GetRelativeCssBasePath(representative.TargetInstanceId) + $"/plugins/{representative.Name}"
+            : (representative.Scope == PluginScopeKind.PerInstance && AssignedInstanceIds.Count > 1
+                ? $"{AssignedInstanceCount} raízes isoladas via +css_basepath"
+                : $"/addons/counterstrikesharp/plugins/{representative.Name}");
+
+        (ScopeBadgeText, ScopeBadgeForeground, ScopeBadgeBackground, ScopeLabel, ScopeDetail) = representative.Scope switch
+        {
+            PluginScopeKind.Global => (
+                "Global",
+                BrushAccent,
+                BrushAccentBg,
+                "Global (todas as instâncias)",
+                "Instalado na base partilhada e materializado em todas as instâncias geridas."),
+            PluginScopeKind.PerInstance => (
+                $"Por instância ({AssignedInstanceCount})",
+                BrushInfo,
+                BrushInfoBg,
+                AssignedInstanceCount == 1 && !string.IsNullOrWhiteSpace(representative.TargetInstanceId)
+                    ? $"Por instância · {representative.TargetInstanceId}"
+                    : $"Por instância ({AssignedInstanceCount}): {string.Join(", ", AssignedInstanceIds)}",
+                AssignedInstanceCount == 1 && !string.IsNullOrWhiteSpace(representative.TargetInstanceId)
+                    ? $"Armazenado e configurado independentemente apenas para a instância '{representative.TargetInstanceId}'."
+                    : $"Armazenado e configurado independentemente em {AssignedInstanceCount} instância(s): {string.Join(", ", AssignedInstanceIds)}."),
+            _ => (
+                "Legado (por migrar)",
+                BrushWarning,
+                BrushWarningBg,
+                "Legado (por migrar)",
+                "Plugin instalado antes do suporte a âmbito. Preservado na base partilhada até migração explícita para Global ou Por instância.")
+        };
+
+        AssociatedInstancesText = representative.Scope == PluginScopeKind.PerInstance && AssignedInstanceIds.Count > 0
+            ? string.Join(", ", AssignedInstanceIds)
+            : (string.IsNullOrWhiteSpace(associatedInstancesText)
+                ? "Todas as instâncias da base V2"
+                : associatedInstancesText!);
         ConfigSummaryText = string.IsNullOrWhiteSpace(configSummaryText)
             ? "Abrir editor para pesquisar ficheiros CFG/JSON/INI/TOML"
             : configSummaryText!;
         CanRepairGameInfo = false;
         CanConfigure = true;
 
-        Description = string.IsNullOrWhiteSpace(plugin.Description) ? "Plugin instalado na base CS2 partilhada." : plugin.Description;
-        Dependencies = plugin.Dependencies;
+        Description = string.IsNullOrWhiteSpace(representative.Description) ? "Plugin instalado na base CS2 partilhada." : representative.Description;
+        Dependencies = representative.Dependencies;
 
         IsInstalled = true;
-        IsEnabled = plugin.IsEnabled;
-        InstalledVersion = plugin.DisplayVersion == "Desconhecida" ? "v?" : $"v{plugin.DisplayVersion}";
-        bool pluginCheckFailed = plugin.CheckOutcome == ExtensionCheckOutcome.Failed;
-        LatestVersion = pluginCheckFailed
-            ? "Falha na verificação"
-            : (!string.IsNullOrWhiteSpace(plugin.LatestAvailableVersion)
-                ? $"v{plugin.LatestAvailableVersion!.TrimStart('v', 'V')}"
-                : (HasRepository ? "Não verificado" : "Local"));
-        HasUpdateAvailable = !pluginCheckFailed && plugin.HasUpdateAvailable;
-        IsQuarantined = plugin.IsQuarantined;
-        HasFailure = pluginCheckFailed
-            || plugin.IsQuarantined
-            || plugin.IsIncompatible
-            || plugin.HasMissingDependency
-            || plugin.ServerLoadState == PluginServerLoadState.FailedToLoad;
+        IsEnabled = PluginInstances.Any(p => p.IsEnabled);
 
-        ServerLoadState = plugin.ServerLoadState;
-        ServerLoadLabel = MapServerLoadLabel(plugin.ServerLoadState);
-        ServerLoadBrush = MapServerLoadBrush(plugin.ServerLoadState);
-        ServerLoadDetail = plugin.ServerLoadDetail;
-        ShortRconTag = MapShortRconTag(plugin.ServerLoadState);
+        var distinctVersions = PluginInstances
+            .Select(p => p.DisplayVersion == "Desconhecida" ? "v?" : $"v{p.DisplayVersion}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        InstalledVersion = distinctVersions.Length > 1
+            ? $"{distinctVersions[0]} (+{distinctVersions.Length - 1})"
+            : distinctVersions[0];
+        InstalledVersionTooltip = PluginInstances.Count > 1
+            ? string.Join("\n", PluginInstances.Select(p => $"{p.TargetInstanceId ?? p.Id}: {(p.DisplayVersion == "Desconhecida" ? "v?" : $"v{p.DisplayVersion}")}"))
+            : InstalledVersion;
+
+        bool anyCheckFailed = PluginInstances.Any(p => p.CheckOutcome == ExtensionCheckOutcome.Failed);
+        var updateEntry = PluginInstances.FirstOrDefault(p => p.CheckOutcome != ExtensionCheckOutcome.Failed && p.HasUpdateAvailable);
+        HasUpdateAvailable = updateEntry is not null;
+        string? latestRaw = updateEntry?.LatestAvailableVersion ?? representative.LatestAvailableVersion;
+        LatestVersion = anyCheckFailed && !HasUpdateAvailable
+            ? "Falha na verificação"
+            : (!string.IsNullOrWhiteSpace(latestRaw)
+                ? $"v{latestRaw.TrimStart('v', 'V')}"
+                : (HasRepository ? "Não verificado" : "Local"));
+        IsQuarantined = PluginInstances.Any(p => p.IsQuarantined);
+        HasFailure = anyCheckFailed
+            || IsQuarantined
+            || PluginInstances.Any(p => p.IsIncompatible || p.HasMissingDependency || p.ServerLoadState == PluginServerLoadState.FailedToLoad);
+
+        ServerLoadState = ResolveGroupServerLoadState(PluginInstances);
+        ServerLoadLabel = MapServerLoadLabel(ServerLoadState);
+        ServerLoadBrush = MapServerLoadBrush(ServerLoadState);
+        ServerLoadDetail = representative.ServerLoadDetail;
+        ShortRconTag = MapShortRconTag(ServerLoadState);
         HasRconIndicator = !string.IsNullOrEmpty(ShortRconTag);
 
-        (VersionState, InstallStateLabel, InstallStateBrush, InstallStateBg) = ResolvePluginState(plugin);
+        (VersionState, InstallStateLabel, InstallStateBrush, InstallStateBg) = ResolvePluginGroupState(PluginInstances);
         (UpdateColumnText, UpdateColumnBrush) = ResolveUpdateColumn(
             isInstalled: true,
             hasUpdate: HasUpdateAvailable,
-            checkFailed: pluginCheckFailed,
+            checkFailed: anyCheckFailed && !HasUpdateAvailable,
             versionState: VersionState,
             latestVersion: LatestVersion,
-            hasRemoteVersion: !string.IsNullOrWhiteSpace(plugin.LatestAvailableVersion),
+            hasRemoteVersion: !string.IsNullOrWhiteSpace(latestRaw),
             hasRepo: HasRepository,
             isPlugin: true);
 
-        LastCheckedText = plugin.LastCheckedUtc.HasValue
-            ? (pluginCheckFailed
-                ? $"{plugin.LastCheckedUtc.Value.LocalDateTime:g} (falhou)"
-                : plugin.LastCheckedUtc.Value.LocalDateTime.ToString("g"))
+        DateTimeOffset? latestCheckUtc = PluginInstances
+            .Where(p => p.LastCheckedUtc.HasValue)
+            .Select(p => p.LastCheckedUtc)
+            .OrderByDescending(d => d)
+            .FirstOrDefault();
+        HasLastCheckedTime = latestCheckUtc.HasValue;
+        CardLastCheckedText = HasLastCheckedTime
+            ? (anyCheckFailed
+                ? $"Verificado: {latestCheckUtc!.Value.LocalDateTime:g} (falhou)"
+                : $"Verificado: {latestCheckUtc!.Value.LocalDateTime:g}")
+            : string.Empty;
+        LastCheckedText = latestCheckUtc.HasValue
+            ? (anyCheckFailed
+                ? $"{latestCheckUtc.Value.LocalDateTime:g} (falhou)"
+                : latestCheckUtc.Value.LocalDateTime.ToString("g"))
             : "Não verificado";
 
-        HasAutoUpdateActive = plugin.UpdatePolicy == PluginUpdatePolicy.Automatic;
-        AutoUpdateLabel = plugin.UpdatePolicy switch
+        HasAutoUpdateActive = PluginInstances.Any(p => p.UpdatePolicy == PluginUpdatePolicy.Automatic);
+        AutoUpdateLabel = representative.UpdatePolicy switch
         {
             PluginUpdatePolicy.Automatic => "Ativa",
-            PluginUpdatePolicy.Pinned => string.IsNullOrWhiteSpace(plugin.PinnedVersion) ? "Versão fixa" : $"Fixa (v{plugin.PinnedVersion})",
+            PluginUpdatePolicy.Pinned => string.IsNullOrWhiteSpace(representative.PinnedVersion) ? "Versão fixa" : $"Fixa (v{representative.PinnedVersion})",
             _ => "Manual"
         };
-        AutoUpdateBrush = plugin.UpdatePolicy switch
+        AutoUpdateBrush = representative.UpdatePolicy switch
         {
             PluginUpdatePolicy.Automatic => BrushSuccess,
             PluginUpdatePolicy.Pinned => BrushAccent,
             _ => BrushMuted
         };
 
-        InternalDllVersion = plugin.InternalDllVersion;
-        AssetUsed = plugin.AssetUsed;
-        PackageSha256 = plugin.PackageSha256;
+        InternalDllVersion = representative.InternalDllVersion;
+        AssetUsed = representative.AssetUsed;
+        PackageSha256 = representative.PackageSha256;
 
-        CanUpdateNow = HasRepository && plugin.UpdatePolicy != PluginUpdatePolicy.Pinned;
-        PrimaryActionLabel = HasUpdateAvailable
-            ? "Atualizar"
-            : (HasRepository && plugin.UpdatePolicy != PluginUpdatePolicy.Pinned && (VersionState == ExtensionVersionState.Unverified || pluginCheckFailed)
-                ? "Verificar"
-                : "Configurar");
-        IsPrimaryActionHighlighted = HasUpdateAvailable;
+        CanUpdateNow = HasRepository && representative.UpdatePolicy != PluginUpdatePolicy.Pinned;
+        CardPrimaryActionLabel = "Configurar";
+        IsCardPrimaryHighlighted = false;
+        PrimaryActionLabel = CardPrimaryActionLabel;
+        IsPrimaryActionHighlighted = IsCardPrimaryHighlighted;
         IsPrimaryActionEnabled = true;
         SecondaryActionLabel = "Configurar";
         IsSecondaryActionEnabled = true;
 
-        var prevBackup = plugin.VersionHistory?.LastOrDefault(v => !string.IsNullOrWhiteSpace(v.BackupDirectory) && Directory.Exists(v.BackupDirectory));
+        var prevBackup = representative.VersionHistory?.LastOrDefault(v => !string.IsNullOrWhiteSpace(v.BackupDirectory) && Directory.Exists(v.BackupDirectory));
         HasPreviousBackup = prevBackup is not null;
         PreviousBackupVersion = prevBackup?.ReleaseVersion;
-        HasPendingQueueItem = plugin.ActiveQueueState is { } qs && !qs.IsTerminal();
+        HasPendingQueueItem = PluginInstances.Any(p => p.ActiveQueueState is { } qs && !qs.IsTerminal());
 
-        ErrorOrWarningText = ResolvePluginErrorOrWarning(plugin);
+        ErrorOrWarningText = ResolvePluginGroupErrorOrWarning(PluginInstances);
         HasErrorOrWarning = !string.IsNullOrWhiteSpace(ErrorOrWarningText);
-        DiagnosticSummary = HasErrorOrWarning ? ErrorOrWarningText! : plugin.ServerLoadDetail;
-        DiagnosticBrush = plugin.IsQuarantined || plugin.IsIncompatible || plugin.ServerLoadState == PluginServerLoadState.FailedToLoad
+        DiagnosticSummary = HasErrorOrWarning ? ErrorOrWarningText! : representative.ServerLoadDetail;
+        DiagnosticBrush = IsQuarantined || PluginInstances.Any(p => p.IsIncompatible || p.ServerLoadState == PluginServerLoadState.FailedToLoad)
             ? BrushError
             : (HasErrorOrWarning ? BrushWarning : BrushMuted);
     }
 
     public FrameworkStatus? Framework { get; }
     public InstalledPluginInfo? Plugin { get; }
+    public IReadOnlyList<InstalledPluginInfo> PluginInstances { get; }
+    public IReadOnlyList<string> AssignedInstanceIds { get; }
+    public int AssignedInstanceCount { get; }
+    public bool HasMultipleAssignedInstances => PluginScope == PluginScopeKind.PerInstance && AssignedInstanceCount > 1;
 
     public ExtensionComponentCategory Category { get; }
     public int SortGroup => (int)Category;
@@ -328,6 +428,15 @@ public sealed class ExtensionComponentItem
     public string OriginLabel { get; }
     public string ScopeLabel { get; }
     public string ScopeDetail { get; }
+    public string ScopeBadgeText { get; }
+    public Brush ScopeBadgeForeground { get; }
+    public Brush ScopeBadgeBackground { get; }
+    public PluginScopeKind? PluginScope { get; }
+    public string? TargetInstanceId { get; }
+    public bool IsLegacyUnmigrated { get; }
+    public bool CanManageScope { get; }
+    public string CanonicalPath { get; }
+    public string? EffectiveRuntimePath { get; }
     public string AssociatedInstancesText { get; }
     public string ConfigSummaryText { get; }
     public string Description { get; }
@@ -353,8 +462,16 @@ public sealed class ExtensionComponentItem
     public bool HasPendingQueueItem { get; }
 
     public string InstalledVersion { get; }
+    public string InstalledVersionTooltip { get; }
     public string LatestVersion { get; }
     public string LastCheckedText { get; }
+    public bool HasLastCheckedTime { get; }
+    public string CardLastCheckedText { get; }
+    public bool ShowCardUpdateBadge => HasUpdateAvailable;
+    public string CardUpdateText => HasUpdateAvailable ? $"Atualização: {LatestVersion}" : string.Empty;
+    public string CardPrimaryActionLabel { get; }
+    public bool IsCardPrimaryHighlighted { get; }
+    public string CardPrimaryActionAutomationName => $"{CardPrimaryActionLabel} {Name}";
     public string? InternalDllVersion { get; }
     public string? AssetUsed { get; }
     public string? PackageSha256 { get; }
@@ -405,6 +522,10 @@ public sealed class ExtensionComponentItem
                || InstalledVersion.Contains(query, StringComparison.OrdinalIgnoreCase)
                || LatestVersion.Contains(query, StringComparison.OrdinalIgnoreCase)
                || InstallStateLabel.Contains(query, StringComparison.OrdinalIgnoreCase)
+               || ScopeBadgeText.Contains(query, StringComparison.OrdinalIgnoreCase)
+               || ScopeLabel.Contains(query, StringComparison.OrdinalIgnoreCase)
+               || (TargetInstanceId?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+               || AssignedInstanceIds.Any(id => id.Contains(query, StringComparison.OrdinalIgnoreCase))
                || (Repository?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
                || Description.Contains(query, StringComparison.OrdinalIgnoreCase);
     }
@@ -424,6 +545,54 @@ public sealed class ExtensionComponentItem
         if (!string.IsNullOrWhiteSpace(fw.AvailableVersion))
             return (ExtensionVersionState.UpToDate, "Atualizado", BrushSuccess, BrushSuccessBg);
         return (ExtensionVersionState.Unverified, "Não verificado", BrushMuted, BrushMutedBg);
+    }
+
+    private static PluginServerLoadState ResolveGroupServerLoadState(IReadOnlyList<InstalledPluginInfo> group)
+    {
+        if (group.Count == 1) return group[0].ServerLoadState;
+        if (group.Any(p => p.ServerLoadState == PluginServerLoadState.FailedToLoad)) return PluginServerLoadState.FailedToLoad;
+        if (group.Any(p => p.ServerLoadState == PluginServerLoadState.Loading)) return PluginServerLoadState.Loading;
+        if (group.Any(p => p.ServerLoadState == PluginServerLoadState.ConfirmedLoaded)) return PluginServerLoadState.ConfirmedLoaded;
+        if (group.Any(p => p.ServerLoadState == PluginServerLoadState.ConfirmedNotLoaded)) return PluginServerLoadState.ConfirmedNotLoaded;
+        return PluginServerLoadState.Unknown;
+    }
+
+    private static (ExtensionVersionState State, string Label, Brush Fg, Brush Bg) ResolvePluginGroupState(IReadOnlyList<InstalledPluginInfo> group)
+    {
+        if (group.Count == 1) return ResolvePluginState(group[0]);
+        if (group.Any(p => p.IsQuarantined))
+            return (ExtensionVersionState.Failure, "Falha · Quarentena", BrushError, BrushErrorBg);
+        if (group.Any(p => p.IsIncompatible || p.ServerLoadState == PluginServerLoadState.FailedToLoad))
+            return (ExtensionVersionState.Failure, "Falha", BrushError, BrushErrorBg);
+        if (group.All(p => !p.IsEnabled))
+            return (ExtensionVersionState.Disabled, "Desativado", BrushMuted, BrushMutedBg);
+        if (group.Any(p => p.HasMissingDependency))
+            return (ExtensionVersionState.Failure, "Falha · Dependência", BrushWarning, BrushWarningBg);
+        if (group.Any(p => p.AwaitingMaintenance || p.ActiveQueueState == PluginUpdateQueueState.AwaitingMaintenance))
+            return (ExtensionVersionState.AwaitingMaintenance, "Aguardando manutenção", BrushWarning, BrushWarningBg);
+        if (group.Any(p => p.CheckOutcome == ExtensionCheckOutcome.Failed))
+            return (ExtensionVersionState.Failure, "Falha na verificação", BrushError, BrushErrorBg);
+        if (group.Any(p => p.HasUpdateAvailable))
+            return (ExtensionVersionState.UpdateAvailable, "Atualização disponível", BrushWarning, BrushWarningBg);
+        if (group.All(p => !string.IsNullOrWhiteSpace(p.LatestAvailableVersion) && p.LastCheckedUtc.HasValue))
+            return (ExtensionVersionState.UpToDate, "Atualizado", BrushSuccess, BrushSuccessBg);
+        return (ExtensionVersionState.Unverified, "Não verificado", BrushMuted, BrushMutedBg);
+    }
+
+    private static string? ResolvePluginGroupErrorOrWarning(IReadOnlyList<InstalledPluginInfo> group)
+    {
+        if (group.Count == 1) return ResolvePluginErrorOrWarning(group[0]);
+        var messages = new List<string>();
+        foreach (var p in group)
+        {
+            string? msg = ResolvePluginErrorOrWarning(p);
+            if (!string.IsNullOrWhiteSpace(msg))
+            {
+                string prefix = !string.IsNullOrWhiteSpace(p.TargetInstanceId) ? $"[{p.TargetInstanceId}] " : string.Empty;
+                messages.Add(prefix + msg);
+            }
+        }
+        return messages.Count == 0 ? null : string.Join("\n", messages);
     }
 
     private static (ExtensionVersionState State, string Label, Brush Fg, Brush Bg) ResolvePluginState(InstalledPluginInfo p)
