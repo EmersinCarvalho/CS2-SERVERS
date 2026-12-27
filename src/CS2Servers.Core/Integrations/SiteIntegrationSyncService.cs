@@ -760,6 +760,41 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                 if (!resp.IsSuccessStatusCode)
                 {
                     bool isAuth = resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+                    bool isStructuredRejection = resp.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound;
+
+                    if (isStructuredRejection && TryParseStructuredRejection(rawBody, secret, out var rejectedItems, out int rejApplied, out int rejStale, out int rejCount))
+                    {
+                        var handledIds = new HashSet<int>();
+                        foreach (var sentItem in payload.Instances)
+                        {
+                            var mapping = site.Mappings.FirstOrDefault(m => string.Equals(m.ManagerInstanceId, sentItem.ManagerInstanceId, StringComparison.OrdinalIgnoreCase));
+                            if (mapping is null) continue;
+                            if (rejectedItems.TryGetValue(sentItem.SiteServerId, out var r))
+                            {
+                                handledIds.Add(sentItem.SiteServerId);
+                                mapping.LastError = string.IsNullOrWhiteSpace(r.Status)
+                                    ? (r.Message ?? $"Rejeitado pelo site (HTTP {statusCode}).")
+                                    : $"{r.Status}: {r.Message ?? "Rejeitado pelo site."}";
+                            }
+                        }
+
+                        if (handledIds.Count > 0)
+                        {
+                            site.ConnectionState = SiteConnectionState.Degraded;
+                            site.ConsecutiveFailures = 0;
+                            string rejSummary = $"Associação rejeitada pelo site (HTTP {statusCode}): {rejCount} rejeitada(s)"
+                                + (rejApplied > 0 ? $", {rejApplied} aplicada(s)" : "")
+                                + (rejStale > 0 ? $", {rejStale} antiga(s)" : "");
+                            site.LastError = rejSummary;
+                            site.NextSyncAtUtc = now.AddSeconds(Math.Clamp(site.HeartbeatIntervalSeconds, 15, 300));
+                            AppendHistory(site, actionLabel, false, statusCode, rejSummary, rejApplied, rejStale, Math.Max(rejCount, handledIds.Count));
+                            await store.SaveAsync(doc, token).ConfigureAwait(false);
+                            RaiseStateChanged();
+                            var rejSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
+                            return new SiteSyncActionResultDto(false, rejSummary, rejSnap.Sites.FirstOrDefault(s => s.Id == site.Id), rejSnap);
+                        }
+                    }
+
                     site.ConsecutiveFailures += 1;
                     site.ConnectionState = isAuth ? SiteConnectionState.AuthError : SiteConnectionState.Offline;
                     string errMsg = isAuth
@@ -900,6 +935,61 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         finally
         {
             syncGate.Release();
+        }
+    }
+
+    private static bool TryParseStructuredRejection(
+        string rawBody,
+        string secret,
+        out Dictionary<int, (bool Accepted, string Status, string? Message)> perItemMap,
+        out int applied,
+        out int stale,
+        out int rejected)
+    {
+        perItemMap = new Dictionary<int, (bool Accepted, string Status, string? Message)>();
+        applied = 0;
+        stale = 0;
+        rejected = 0;
+
+        if (string.IsNullOrWhiteSpace(rawBody))
+            return false;
+
+        try
+        {
+            using var jdoc = JsonDocument.Parse(rawBody);
+            if (jdoc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (jdoc.RootElement.TryGetProperty("applied_count", out var ac) && ac.ValueKind == JsonValueKind.Number)
+                applied = ac.GetInt32();
+            if (jdoc.RootElement.TryGetProperty("stale_count", out var sc) && sc.ValueKind == JsonValueKind.Number)
+                stale = sc.GetInt32();
+            if (jdoc.RootElement.TryGetProperty("rejected_count", out var rc) && rc.ValueKind == JsonValueKind.Number)
+                rejected = rc.GetInt32();
+
+            if (!jdoc.RootElement.TryGetProperty("results", out var resArr) || resArr.ValueKind != JsonValueKind.Array)
+                return false;
+
+            foreach (var el in resArr.EnumerateArray())
+            {
+                if (!el.TryGetProperty("site_server_id", out var sidProp) || sidProp.ValueKind != JsonValueKind.Number)
+                    continue;
+                int sid = sidProp.GetInt32();
+                bool ok = el.TryGetProperty("accepted", out var accProp) && accProp.ValueKind == JsonValueKind.True;
+                string st = el.TryGetProperty("status", out var stProp) && stProp.ValueKind == JsonValueKind.String
+                    ? (stProp.GetString() ?? string.Empty)
+                    : string.Empty;
+                string? msg = el.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
+                    ? SanitizeWithToken(msgProp.GetString(), secret)
+                    : null;
+                perItemMap[sid] = (ok, st, msg);
+            }
+
+            return perItemMap.Count > 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 

@@ -482,4 +482,116 @@ public sealed class SiteIntegrationTests : IDisposable
         Assert.DoesNotContain("server-2b67eb61538f", lastSentBody!, StringComparison.Ordinal);
         Assert.Equal(SiteConnectionState.Degraded, partialSync.Site!.ConnectionState);
     }
+
+    [Fact]
+    public async Task SyncNowAsync_HandlesStructured409DisassociatedWithoutMarkingSiteOfflineAndPreservesLastIp()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 19, 0, 0, TimeSpan.Zero));
+        string? discoveredIp = "198.51.100.10";
+        string? lastPayload = null;
+
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            if (req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath.EndsWith("/sync", StringComparison.Ordinal))
+            {
+                lastPayload = await req.Content!.ReadAsStringAsync(ct);
+                string body = JsonSerializer.Serialize(new
+                {
+                    success = false,
+                    contract_version = 1,
+                    applied_count = 0,
+                    stale_count = 0,
+                    rejected_count = 1,
+                    results = new[]
+                    {
+                        new
+                        {
+                            site_server_id = 1290,
+                            manager_instance_id = "server-legacy",
+                            accepted = false,
+                            status = "SERVER_DISASSOCIATED",
+                            message = "O ID de integração 1290 foi desassociado/reservado."
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.Conflict)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+            }
+            return OkSyncJson(applied: 1, stale: 0, rejected: 0, 4976);
+        });
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("server-legacy", "SERVER#2", 27016, InstanceLifecycleState.Ready, 0, 10, "de_mirage")],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>(discoveredIp), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var save = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "node-1", "tok-1", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("server-legacy", 1290, true)]));
+        Assert.True(save.Succeeded);
+
+        var first = await svc.SyncNowAsync(save.Site!.Id, forceIpRefresh: true);
+        Assert.False(first.Succeeded);
+        Assert.Equal(SiteConnectionState.Degraded, first.Site!.ConnectionState);
+        Assert.Contains("SERVER_DISASSOCIATED", first.Site.Mappings.Single().LastError!, StringComparison.Ordinal);
+        Assert.Contains("198.51.100.10", lastPayload!, StringComparison.Ordinal);
+
+        // Temporary IP discovery failure must preserve the last valid public IP in payload
+        discoveredIp = null;
+        clock.Advance(TimeSpan.FromMinutes(10));
+        await svc.SyncNowAsync(save.Site.Id, forceIpRefresh: true);
+        Assert.Contains("198.51.100.10", lastPayload!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SyncNowAsync_Targets4976And7633IndependentlyWithoutCrossTalk()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 19, 0, 0, TimeSpan.Zero));
+        string? capturedBody = null;
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            return OkSyncJson(applied: 2, stale: 0, rejected: 0, 4976, 7633);
+        });
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () =>
+            [
+                new SiteIntegrationInstanceInput("server-2b67eb61538f", "Instancia A", 27019, InstanceLifecycleState.Ready, 0, 10, "de_mirage"),
+                new SiteIntegrationInstanceInput("server-71070503d9d8", "Instancia B", 27015, InstanceLifecycleState.Stopped, 0, 10, "de_mirage")
+            ],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>("198.51.100.10"), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var save = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "instalacao-principal", "tok-abc", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [
+                new SiteInstanceMappingInput("server-2b67eb61538f", 4976, true),
+                new SiteInstanceMappingInput("server-71070503d9d8", 7633, true)
+            ]));
+        Assert.True(save.Succeeded);
+
+        var sync = await svc.SyncNowAsync(save.Site!.Id, forceIpRefresh: false);
+        Assert.True(sync.Succeeded);
+        Assert.NotNull(capturedBody);
+        using var jdoc = JsonDocument.Parse(capturedBody!);
+        var instances = jdoc.RootElement.GetProperty("instances").EnumerateArray().ToArray();
+        Assert.Equal(2, instances.Length);
+        var i4976 = instances.Single(e => e.GetProperty("site_server_id").GetInt32() == 4976);
+        var i7633 = instances.Single(e => e.GetProperty("site_server_id").GetInt32() == 7633);
+        Assert.Equal(27019, i4976.GetProperty("port").GetInt32());
+        Assert.Equal("online", i4976.GetProperty("published_status").GetString());
+        Assert.Equal(27015, i7633.GetProperty("port").GetInt32());
+        Assert.Equal("offline", i7633.GetProperty("published_status").GetString());
+    }
 }

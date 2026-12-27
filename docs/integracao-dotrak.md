@@ -1,6 +1,6 @@
 # Integração automática com o Dotrak (e outros sites)
 
-[Voltar ao índice](README.md) · [Voltar ao projeto](../README.md) · [ID único de 4 dígitos (`1000–9999`)](integracao-dotrak-id-4-digitos.md)
+[Voltar ao índice](README.md) · [Voltar ao projeto](../README.md) · [ID único de 4 dígitos (`1000–9999`)](integracao-dotrak-id-4-digitos.md) · [Manual e Automático](servidores-manual-automatico-dotrak.md)
 
 Este documento descreve a sincronização automática 24/7 entre o **CS2 Servers V2** (`CS2Servers.Worker` + página **Integrações** no Desktop) e o site **Dotrak** (`C:\Users\EmersonPc\Documents\GitHub\dotrak`).
 

@@ -151,7 +151,7 @@ public sealed class SiteIntegrationDialog : Window
         {
             mapStack.Children.Add(new TextBlock
             {
-                Text = "Copie o ID de integração de 4 dígitos (1000–9999) em Dotrak → Rede → Servidores. Cada instância deve apontar para um ID único.",
+                Text = "Copie o ID de integração de 4 dígitos (1000–9999) de um servidor Automático em Dotrak → Rede → Servidores. Servidores Manuais ou Arquivados não aceitam sincronização.",
                 Foreground = Res("TextSecondary", FallbackSecondary),
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
