@@ -1,6 +1,6 @@
-param(
-    [string]$Version = "2.2.10",
-    [string]$NumericVersion = "2.2.10.0",
+﻿param(
+    [string]$Version = "2.2.14",
+    [string]$NumericVersion = "2.2.14.0",
     [string]$PublishSubDir = "",
     [switch]$SkipTests,
     [switch]$IncludePortableZip

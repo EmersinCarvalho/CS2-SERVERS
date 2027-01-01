@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using CS2Servers.Contracts;
+using CS2Servers.Core.Integrations;
 using CS2Servers.Desktop.Navigation;
 using CS2Servers.Desktop.Services;
 using CS2Servers.Desktop.ViewModels;
@@ -22,7 +23,10 @@ public sealed record SiteCardViewModel(
     string SummaryLine,
     string PauseButtonLabel,
     bool HasError,
-    string ErrorText);
+    string ErrorText,
+    double CardWidth = 390,
+    string LastSentSequenceText = "—",
+    string LastAcceptedSequenceText = "—");
 
 public sealed record SiteMappingRowViewModel(
     string InstanceTitle,
@@ -80,9 +84,12 @@ public partial class IntegrationsView : UserControl, IModuleView
     private readonly Func<string, bool, CancellationToken, Task<SiteSyncActionResultDto>> setPausedAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync;
+    private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync;
 
     private SiteIntegrationsSnapshotDto? currentSnapshot;
     private string? selectedSiteId;
+    private string lastRenderedHistoryKey = string.Empty;
+    private double currentCardWidth = 390;
     private bool busy;
     private bool disposed;
 
@@ -93,7 +100,8 @@ public partial class IntegrationsView : UserControl, IModuleView
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> deleteSiteAsync,
         Func<string, bool, CancellationToken, Task<SiteSyncActionResultDto>> setPausedAsync,
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync,
-        Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync)
+        Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync,
+        Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync = null)
     {
         InitializeComponent();
         this.panel = panel;
@@ -103,6 +111,7 @@ public partial class IntegrationsView : UserControl, IModuleView
         this.setPausedAsync = setPausedAsync;
         this.testSiteAsync = testSiteAsync;
         this.syncSiteNowAsync = syncSiteNowAsync;
+        this.recoverSiteSyncAsync = recoverSiteSyncAsync;
     }
 
     public bool HasActiveOperation => busy;
@@ -113,7 +122,16 @@ public partial class IntegrationsView : UserControl, IModuleView
     public void CancelActiveOperation() { }
     public void SaveUiState(ModuleUiStateCache cache) { }
     public void RestoreUiState(ModuleUiStateCache cache) { }
-    public void ApplyResponsiveLayout(double centralWidth, double centralHeight) { }
+    public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
+    {
+        double target = centralWidth <= 0 ? 390 : Math.Clamp(centralWidth - 40, 290, 390);
+        if (Math.Abs(target - currentCardWidth) < 1)
+            return;
+
+        currentCardWidth = target;
+        if (currentSnapshot is not null && !disposed)
+            ApplySnapshot(currentSnapshot);
+    }
 
     public void OnNavigatedTo()
     {
@@ -177,6 +195,17 @@ public partial class IntegrationsView : UserControl, IModuleView
             string hostDisplay = Uri.TryCreate(s.ApiUrl, UriKind.Absolute, out var uri) ? uri.Host : s.ApiUrl;
             bool isSelected = string.Equals(s.Id, selectedSiteId, StringComparison.OrdinalIgnoreCase);
 
+            DateTimeOffset? confirmedAt = s.LastConfirmedAtUtc ?? s.LastSyncAtUtc;
+            string detailError = !string.IsNullOrWhiteSpace(s.LastFailureDetail)
+                ? s.LastFailureDetail!
+                : (s.LastError ?? string.Empty);
+            string sentSeqText = s.LastSentSequence > 0
+                ? $"#{s.LastSentSequence}"
+                : (s.LastSequence > 0 ? $"#{s.LastSequence}" : "—");
+            string acceptedSeqText = s.LastAcceptedSequence.HasValue && s.LastAcceptedSequence.Value > 0
+                ? $"#{s.LastAcceptedSequence.Value}"
+                : "—";
+
             return new SiteCardViewModel(
                 s,
                 s.Name,
@@ -185,12 +214,15 @@ public partial class IntegrationsView : UserControl, IModuleView
                 fg,
                 bg,
                 isSelected ? BrushAccent : BrushBorder,
-                s.LastSyncAtUtc.HasValue ? s.LastSyncAtUtc.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "Nunca",
+                confirmedAt.HasValue ? confirmedAt.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "Nunca",
                 s.NextSyncAtUtc.HasValue ? s.NextSyncAtUtc.Value.LocalDateTime.ToString("HH:mm:ss") : (s.IsPaused ? "Pausado" : "—"),
                 $"{s.PublishedInstancesCount} instância(s) publicada(s) · Heartbeat {s.HeartbeatIntervalSeconds}s · Expiração Dotrak {snapshot.DefaultHeartbeatTimeoutSeconds}s",
                 s.IsPaused ? "Retomar" : "Pausar",
-                !string.IsNullOrWhiteSpace(s.LastError),
-                s.LastError ?? string.Empty);
+                !string.IsNullOrWhiteSpace(detailError),
+                detailError,
+                currentCardWidth,
+                sentSeqText,
+                acceptedSeqText);
         }).ToArray();
 
         SitesCardsList.ItemsSource = cards;
@@ -259,17 +291,52 @@ public partial class IntegrationsView : UserControl, IModuleView
         MappingsList.ItemsSource = publishedRows;
         NoMappingsText.Visibility = publishedRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var historyRows = selected.History
-            .Select(h => new SiteHistoryRowViewModel(
-                h.Action,
-                h.Summary,
-                h.TimestampUtc.LocalDateTime.ToString("dd/MM HH:mm:ss"),
-                h.Succeeded ? BrushSuccess : BrushError,
-                h.Succeeded ? BrushSuccessBg : BrushErrorBg))
-            .ToArray();
+        var compactItems = SiteSyncHistorySummarizer.Summarize(
+            selected.History,
+            maxItems: SiteSyncHistorySummarizer.DefaultCompactMaxItems);
+        string historyKey = SiteSyncHistorySummarizer.ComputeDisplayFingerprint(
+            selected.Id,
+            selected.History.Count,
+            compactItems);
 
-        SyncHistoryList.ItemsSource = historyRows;
-        NoHistoryText.Visibility = historyRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!string.Equals(historyKey, lastRenderedHistoryKey, StringComparison.Ordinal))
+        {
+            lastRenderedHistoryKey = historyKey;
+            var historyRows = compactItems
+                .Select(h =>
+                {
+                    var (fg, bg) = !h.Succeeded
+                        ? (BrushError, BrushErrorBg)
+                        : (h.IsWarning ? (BrushWarning, BrushWarningBg) : (BrushSuccess, BrushSuccessBg));
+
+                    string ts = h.GroupedCount > 1
+                        ? h.LatestTimestampUtc.LocalDateTime.ToString("dd/MM HH:mm")
+                        : h.LatestTimestampUtc.LocalDateTime.ToString("dd/MM HH:mm:ss");
+
+                    return new SiteHistoryRowViewModel(h.Action, h.Summary, ts, fg, bg);
+                })
+                .ToArray();
+
+            SyncHistoryList.ItemsSource = historyRows;
+            NoHistoryText.Visibility = historyRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            OpenFullHistoryBtn.IsEnabled = selected.History.Count > 0;
+            HistorySummaryCountText.Text = selected.History.Count == 0
+                ? "Sem registos ainda"
+                : $"A mostrar {historyRows.Length} evento(s) recente(s) · {selected.History.Count} registo(s) no total";
+        }
+    }
+
+    private void OnOpenFullHistoryClick(object sender, RoutedEventArgs e)
+    {
+        if (currentSnapshot is null || string.IsNullOrEmpty(selectedSiteId))
+            return;
+
+        var selected = currentSnapshot.Sites.FirstOrDefault(s => string.Equals(s.Id, selectedSiteId, StringComparison.OrdinalIgnoreCase));
+        if (selected is null)
+            return;
+
+        var dlg = new SiteSyncHistoryDialog(Window.GetWindow(this), selected.Name, selected.History);
+        dlg.ShowDialog();
     }
 
     private void ShowFeedback(string message, bool isError)
@@ -325,6 +392,17 @@ public partial class IntegrationsView : UserControl, IModuleView
             e.Handled = true;
             selectedSiteId = vm.Source.Id;
             await RunActionAsync(() => syncSiteNowAsync(vm.Source.Id, CancellationToken.None));
+        }
+    }
+
+    private async void OnRecoverSiteSyncClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SiteCardViewModel vm })
+        {
+            e.Handled = true;
+            selectedSiteId = vm.Source.Id;
+            var action = recoverSiteSyncAsync ?? syncSiteNowAsync;
+            await RunActionAsync(() => action(vm.Source.Id, CancellationToken.None));
         }
     }
 
@@ -395,6 +473,7 @@ public partial class IntegrationsView : UserControl, IModuleView
         SitesCardsList.ItemsSource = null;
         MappingsList.ItemsSource = null;
         SyncHistoryList.ItemsSource = null;
+        lastRenderedHistoryKey = string.Empty;
         ActiveOperationCompleted = null;
     }
 }

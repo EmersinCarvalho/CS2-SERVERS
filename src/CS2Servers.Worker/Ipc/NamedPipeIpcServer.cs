@@ -793,6 +793,9 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             case IpcCommands.SyncSiteIntegrationNow:
                 return Serialize(await engine.SyncSiteIntegrationNowAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
 
+            case IpcCommands.RecoverSiteIntegrationSync:
+                return Serialize(await engine.RecoverSiteIntegrationSyncAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
+
             case IpcCommands.SetAutomationPause:
             {
                 var req = Deserialize<AutomationPauseRequest>(payloadJson);

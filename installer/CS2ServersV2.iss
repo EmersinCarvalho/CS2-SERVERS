@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.10"
+  #define MyAppVersion "2.2.14"
 #endif
 #ifndef AppNumericVersion
-  #define AppNumericVersion "2.2.10.0"
+  #define AppNumericVersion "2.2.14.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\CS2Servers-v2.2.10-win-x64"
+  #define SourceDir "..\artifacts\CS2Servers-v2.2.14-win-x64"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\artifacts\releases\v2.2.10"
+  #define OutputDir "..\artifacts\releases\v2.2.14"
 #endif
 
 [Setup]
@@ -28,6 +28,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 AppMutex=Local\CS2ServersV2_AppRunning
+RedirectionGuard=no
 CloseApplications=no
 UninstallDisplayIcon={app}\CS2Servers.Desktop.exe
 UninstallDisplayName=CS2 Servers V2
@@ -69,7 +70,7 @@ Type: filesandordirs; Name: "{app}\staging"
 Type: filesandordirs; Name: "{app}\Demo"
 
 [Run]
-Filename: "{app}\CS2Servers.Desktop.exe"; Description: "{cm:LaunchProgram,CS2 Servers V2}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\CS2Servers.Desktop.exe"; Description: "{cm:LaunchProgram,CS2 Servers V2}"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 const
@@ -499,6 +500,25 @@ begin
     Dst := AddBackslash(AppDir) + Names[I];
     if FileExists(Src) then
       CopyFile(Src, Dst, False);
+  end;
+end;
+
+procedure InitializeWizard();
+var
+  ParamDir, CurrentDirLower, TempDirLower, UserTempLower: string;
+begin
+  ParamDir := Trim(ExpandConstant('{param:DIR|}'));
+  if ParamDir <> '' then Exit;
+
+  CurrentDirLower := Lowercase(RemoveBackslashUnlessRoot(Trim(WizardForm.DirEdit.Text)));
+  TempDirLower := Lowercase(RemoveBackslashUnlessRoot(Trim(GetEnv('TEMP'))));
+  UserTempLower := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\Temp')));
+
+  if ((TempDirLower <> '') and (Pos(TempDirLower, CurrentDirLower) = 1)) or
+     ((UserTempLower <> '') and (Pos(UserTempLower, CurrentDirLower) = 1)) or
+     (Pos('\appdata\local\temp\', CurrentDirLower) > 0) then
+  begin
+    WizardForm.DirEdit.Text := ExpandConstant('{autopf}\CS2 Servers V2');
   end;
 end;
 

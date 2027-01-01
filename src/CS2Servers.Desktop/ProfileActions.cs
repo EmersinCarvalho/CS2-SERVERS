@@ -2561,7 +2561,10 @@ public partial class MainWindow
             : await (await EnsureLocalSiteIntegrationSyncAsync(token)).TestConnectionAsync(id, token),
         async (id, token) => workerModeActive && workerBridge is not null
             ? await workerBridge.SyncSiteIntegrationNowAsync(id, token)
-            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SyncNowAsync(id, token: token));
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SyncNowAsync(id, token: token),
+        async (id, token) => workerModeActive && workerBridge is not null
+            ? await workerBridge.RecoverSiteIntegrationSyncAsync(id, token)
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).RecoverSyncAsync(id, token));
 
     private void ToggleNotificationCenterClick(object sender, RoutedEventArgs e)
     {

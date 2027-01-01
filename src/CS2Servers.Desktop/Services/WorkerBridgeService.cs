@@ -253,6 +253,9 @@ public sealed class WorkerBridgeService : IAsyncDisposable
     public Task<SiteSyncActionResultDto> SyncSiteIntegrationNowAsync(string siteId, CancellationToken token = default) =>
         client.SendAsync<SiteSyncActionResultDto>(IpcCommands.SyncSiteIntegrationNow, new SiteIntegrationActionRequest(siteId), IpcProtocol.LongOperationTimeoutMs, token);
 
+    public Task<SiteSyncActionResultDto> RecoverSiteIntegrationSyncAsync(string siteId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.RecoverSiteIntegrationSync, new SiteIntegrationActionRequest(siteId), IpcProtocol.LongOperationTimeoutMs, token);
+
     public async Task<bool> StartOrRestartWorkerProcessAsync(bool restartIfRunning, CancellationToken token = default)
     {
         var settings = await new AutonomousSettingsStore(profileDirectory).LoadAsync(token).ConfigureAwait(false);

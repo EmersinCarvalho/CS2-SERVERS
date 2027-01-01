@@ -88,7 +88,7 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border x:Name="SiteCard" Width="390" Margin="0,0,12,12"
+                            <Border x:Name="SiteCard" Width="{Binding CardWidth}" Margin="0,0,12,12"
                                     Background="{StaticResource BgCard}"
                                     BorderBrush="{Binding CardBorderBrush}" BorderThickness="1"
                                     CornerRadius="10" Padding="16,14" Cursor="Hand"
@@ -108,18 +108,33 @@
                                         </StackPanel>
                                     </DockPanel>
 
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Última confirmação real" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding LastSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="Próximo heartbeat" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding NextSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        </StackPanel>
+                                    </Grid>
+
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Última sincronização" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding LastSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Última sequência enviada" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding LastSentSequenceText}" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
-                                            <TextBlock Text="Próximo envio" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding NextSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Última sequência aceite" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
+                                            <TextBlock Text="{Binding LastAcceptedSequenceText}" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"/>
                                         </StackPanel>
                                     </Grid>
 
@@ -144,6 +159,9 @@
                                         <Button Content="Sincronizar agora" Style="{StaticResource PrimaryButton}"
                                                 Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
                                                 Tag="{Binding}" Click="OnSyncSiteClick"/>
+                                        <Button Content="Recuperar sincronização" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
+                                                Tag="{Binding}" Click="OnRecoverSiteSyncClick"
+                                                AutomationProperties.AutomationId="IntegrationsRecoverSyncBtn"/>
                                         <Button Content="{Binding PauseButtonLabel}" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
                                                 Tag="{Binding}" Click="OnTogglePauseSiteClick"/>
                                         <Button Content="Editar" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
@@ -230,28 +248,45 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Histórico resumido -->
-                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-                            BorderThickness="1" CornerRadius="10" Padding="14,12">
+                    <!-- Histórico resumido (compacto: máximo 5 eventos recentes com agrupamento de heartbeats) -->
+                    <Border x:Name="HistorySummaryCard" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,10"
+                            AutomationProperties.AutomationId="IntegrationsHistoryCard">
                         <StackPanel>
-                            <TextBlock Text="Histórico resumido de sincronização" FontSize="13.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
+                            <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                                <Button x:Name="OpenFullHistoryBtn" DockPanel.Dock="Right"
+                                        Content="Ver histórico completo" Padding="10,4" FontSize="11.5"
+                                        VerticalAlignment="Center" Margin="10,0,0,0"
+                                        Click="OnOpenFullHistoryClick"
+                                        AutomationProperties.Name="Ver histórico completo"
+                                        AutomationProperties.AutomationId="IntegrationsFullHistoryBtn"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Histórico resumido de sincronização" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimary}"/>
+                                    <TextBlock x:Name="HistorySummaryCountText" FontSize="11"
+                                               Foreground="{StaticResource TextTertiary}"
+                                               TextTrimming="CharacterEllipsis"
+                                               AutomationProperties.AutomationId="IntegrationsHistoryCountText"/>
+                                </StackPanel>
+                            </DockPanel>
                             <TextBlock x:Name="NoHistoryText" Text="Ainda sem envios registados para esta integração."
-                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Visibility="Collapsed"/>
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,2" Visibility="Collapsed"/>
                             <ItemsControl x:Name="SyncHistoryList" AutomationProperties.AutomationId="IntegrationsHistoryList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="4,7">
+                                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="4,5">
                                             <DockPanel LastChildFill="True">
                                                 <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="11"
+                                                           FontFamily="Consolas"
                                                            Foreground="{StaticResource TextTertiary}" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                                                <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,2" Margin="0,0,10,0"
+                                                <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,1" Margin="0,0,8,0"
                                                         Background="{Binding BadgeBg}" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Action}" FontSize="10.5" FontWeight="SemiBold"
                                                                Foreground="{Binding BadgeFg}"/>
                                                 </Border>
-                                                <TextBlock Text="{Binding Summary}" FontSize="12" Foreground="{StaticResource TextPrimary}"
-                                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Summary}" ToolTip="{Binding Summary}" FontSize="12"
+                                                           Foreground="{StaticResource TextPrimary}"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                             </DockPanel>
                                         </Border>
                                     </DataTemplate>

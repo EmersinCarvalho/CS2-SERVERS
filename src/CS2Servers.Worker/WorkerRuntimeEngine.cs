@@ -1356,6 +1356,12 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         return await siteIntegrationSync!.SyncNowAsync(siteId, forceIpRefresh: true, token).ConfigureAwait(false);
     }
 
+    public async Task<SiteSyncActionResultDto> RecoverSiteIntegrationSyncAsync(string siteId, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await siteIntegrationSync!.RecoverSyncAsync(siteId, token).ConfigureAwait(false);
+    }
+
     internal CentralDiagnosticsReportDto GetCentralDiagnostics()
     {
         EnsureStarted();

@@ -109,6 +109,7 @@ public static class IpcCommands
     public const string SetSiteIntegrationPaused = "SetSiteIntegrationPaused";
     public const string TestSiteIntegration = "TestSiteIntegration";
     public const string SyncSiteIntegrationNow = "SyncSiteIntegrationNow";
+    public const string RecoverSiteIntegrationSync = "RecoverSiteIntegrationSync";
 
     public static bool IsAllowed(string? command) => command is Ping
         or GetOperationalSnapshot
@@ -162,7 +163,8 @@ public static class IpcCommands
         or DeleteSiteIntegration
         or SetSiteIntegrationPaused
         or TestSiteIntegration
-        or SyncSiteIntegrationNow;
+        or SyncSiteIntegrationNow
+        or RecoverSiteIntegrationSync;
 }
 
 public sealed record WorkerLockMetadata(

@@ -20,6 +20,9 @@ public sealed class PersistedSiteInstanceState
     public string? LastReason { get; set; }
     public DateTimeOffset? LastConfirmedAtUtc { get; set; }
     public string? LastError { get; set; }
+    public long? LastAcceptedSequence { get; set; }
+    public DateTimeOffset? LastServerObservedAtUtc { get; set; }
+    public string? LastStaleReason { get; set; }
 }
 
 public sealed class PersistedSiteIntegrationRecord
@@ -38,6 +41,13 @@ public sealed class PersistedSiteIntegrationRecord
     public string? LastError { get; set; }
     public int ConsecutiveFailures { get; set; }
     public long LastSequence { get; set; }
+    public long LastSentSequence { get; set; }
+    public long? LastAcceptedSequence { get; set; }
+    public DateTimeOffset? LastConfirmedAtUtc { get; set; }
+    public DateTimeOffset? LastServerObservedAtUtc { get; set; }
+    public string? LastStaleReason { get; set; }
+    public string? LastFailureDetail { get; set; }
+    public DateTimeOffset? LastReconciledAtUtc { get; set; }
     public List<PersistedSiteInstanceState> Mappings { get; set; } = [];
     public List<SiteSyncHistoryEntryDto> History { get; set; } = [];
 }
@@ -63,17 +73,24 @@ public sealed class SiteIntegrationStore
     };
 
     private readonly string configPath;
+    private readonly string backupConfigPath;
+    private readonly string lockPath;
     private readonly string secretsPath;
+    private readonly string backupSecretsPath;
     private readonly SemaphoreSlim gate = new(1, 1);
 
     public SiteIntegrationStore(string profileDirectory)
     {
         string dir = Path.GetFullPath(profileDirectory);
         configPath = Path.Combine(dir, ConfigFileName);
+        backupConfigPath = configPath + ".bak";
+        lockPath = configPath + ".lock";
         secretsPath = Path.Combine(dir, SecretsFileName);
+        backupSecretsPath = secretsPath + ".bak";
     }
 
     public string ConfigPath => configPath;
+    public string BackupConfigPath => backupConfigPath;
     public string SecretsPath => secretsPath;
 
     public async Task<SiteIntegrationStoreDocument> LoadAsync(CancellationToken token = default)
@@ -81,6 +98,7 @@ public sealed class SiteIntegrationStore
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var fileLock = await AcquireFileLockAsync(token).ConfigureAwait(false);
             return await LoadUnlockedAsync(token).ConfigureAwait(false);
         }
         finally
@@ -94,6 +112,7 @@ public sealed class SiteIntegrationStore
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var fileLock = await AcquireFileLockAsync(token).ConfigureAwait(false);
             await SaveUnlockedAsync(doc, token).ConfigureAwait(false);
         }
         finally
@@ -107,6 +126,7 @@ public sealed class SiteIntegrationStore
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var fileLock = await AcquireFileLockAsync(token).ConfigureAwait(false);
             return await LoadSecretsUnlockedAsync(token).ConfigureAwait(false);
         }
         finally
@@ -126,6 +146,7 @@ public sealed class SiteIntegrationStore
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var fileLock = await AcquireFileLockAsync(token).ConfigureAwait(false);
             var map = await LoadSecretsUnlockedAsync(token).ConfigureAwait(false);
             map[siteId] = secret.Trim();
             await SaveSecretsUnlockedAsync(map, token).ConfigureAwait(false);
@@ -141,6 +162,7 @@ public sealed class SiteIntegrationStore
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var fileLock = await AcquireFileLockAsync(token).ConfigureAwait(false);
             var map = await LoadSecretsUnlockedAsync(token).ConfigureAwait(false);
             if (map.Remove(siteId))
                 await SaveSecretsUnlockedAsync(map, token).ConfigureAwait(false);
@@ -151,21 +173,68 @@ public sealed class SiteIntegrationStore
         }
     }
 
+    private async Task<FileStream?> AcquireFileLockAsync(CancellationToken token)
+    {
+        string? dir = Path.GetDirectoryName(lockPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var deadline = Environment.TickCount64 + 5000;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(25, token).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException) when (Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(25, token).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task<SiteIntegrationStoreDocument> LoadUnlockedAsync(CancellationToken token)
     {
-        if (!File.Exists(configPath))
-            return new SiteIntegrationStoreDocument();
+        var primary = await TryReadDocumentAsync(configPath, token).ConfigureAwait(false);
+        if (primary is not null)
+            return primary;
+
+        var backup = await TryReadDocumentAsync(backupConfigPath, token).ConfigureAwait(false);
+        if (backup is not null)
+        {
+            // Restore valid backup only after verifying primary was unreadable/corrupt.
+            try
+            {
+                byte[] backupBytes = await File.ReadAllBytesAsync(backupConfigPath, token).ConfigureAwait(false);
+                await WriteAtomicallyAsync(configPath, backupBytes, backupPath: null, token).ConfigureAwait(false);
+            }
+            catch (IOException) { }
+            return backup;
+        }
+
+        return new SiteIntegrationStoreDocument();
+    }
+
+    private static async Task<SiteIntegrationStoreDocument?> TryReadDocumentAsync(string path, CancellationToken token)
+    {
+        if (!File.Exists(path))
+            return null;
 
         try
         {
-            byte[] raw = await File.ReadAllBytesAsync(configPath, token).ConfigureAwait(false);
+            byte[] raw = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+            if (raw.Length == 0)
+                return null;
             byte[] plain = ProfileProtection.IsProtected(raw) ? ProfileProtection.Decode(raw) : raw;
-            var doc = JsonSerializer.Deserialize<SiteIntegrationStoreDocument>(plain, JsonOptions);
-            return doc ?? new SiteIntegrationStoreDocument();
+            return JsonSerializer.Deserialize<SiteIntegrationStoreDocument>(plain, JsonOptions);
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
-            return new SiteIntegrationStoreDocument();
+            return null;
         }
     }
 
@@ -175,28 +244,63 @@ public sealed class SiteIntegrationStore
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
+        // Protect monotonic sequence across concurrent processes/restarts for the same site and installation.
+        var onDisk = await TryReadDocumentAsync(configPath, token).ConfigureAwait(false)
+            ?? await TryReadDocumentAsync(backupConfigPath, token).ConfigureAwait(false);
+        if (onDisk is not null)
+        {
+            foreach (var site in doc.Sites)
+            {
+                var prev = onDisk.Sites.FirstOrDefault(s =>
+                    string.Equals(s.Id, site.Id, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(s.InstallationId, site.InstallationId, StringComparison.OrdinalIgnoreCase));
+                if (prev is null) continue;
+                if (prev.LastSequence > site.LastSequence)
+                    site.LastSequence = prev.LastSequence;
+                if (prev.LastSentSequence > site.LastSentSequence)
+                    site.LastSentSequence = prev.LastSentSequence;
+                if (prev.LastAcceptedSequence.HasValue && (!site.LastAcceptedSequence.HasValue || prev.LastAcceptedSequence.Value > site.LastAcceptedSequence.Value))
+                    site.LastAcceptedSequence = prev.LastAcceptedSequence;
+            }
+        }
+
         byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(doc, JsonOptions));
         byte[] encoded = OperatingSystem.IsWindows() ? ProfileProtection.Encode(plain) : plain;
-        await WriteAtomicallyAsync(configPath, encoded, token).ConfigureAwait(false);
+        await WriteAtomicallyAsync(configPath, encoded, backupConfigPath, token).ConfigureAwait(false);
     }
 
     private async Task<Dictionary<string, string>> LoadSecretsUnlockedAsync(CancellationToken token)
     {
-        if (!File.Exists(secretsPath))
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var primary = await TryReadSecretsAsync(secretsPath, token).ConfigureAwait(false);
+        if (primary is not null)
+            return primary;
+
+        var backup = await TryReadSecretsAsync(backupSecretsPath, token).ConfigureAwait(false);
+        if (backup is not null)
+            return backup;
+
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static async Task<Dictionary<string, string>?> TryReadSecretsAsync(string path, CancellationToken token)
+    {
+        if (!File.Exists(path))
+            return null;
 
         try
         {
-            byte[] raw = await File.ReadAllBytesAsync(secretsPath, token).ConfigureAwait(false);
+            byte[] raw = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+            if (raw.Length == 0)
+                return null;
             byte[] plain = ProfileProtection.IsProtected(raw) ? ProfileProtection.Decode(raw) : raw;
             var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(plain, JsonOptions);
             return parsed is null
-                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                ? null
                 : new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase);
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            return null;
         }
     }
 
@@ -208,13 +312,45 @@ public sealed class SiteIntegrationStore
 
         byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(secrets, JsonOptions));
         byte[] encoded = OperatingSystem.IsWindows() ? ProfileProtection.Encode(plain) : plain;
-        await WriteAtomicallyAsync(secretsPath, encoded, token).ConfigureAwait(false);
+        await WriteAtomicallyAsync(secretsPath, encoded, backupSecretsPath, token).ConfigureAwait(false);
     }
 
-    private static async Task WriteAtomicallyAsync(string destinationPath, byte[] bytes, CancellationToken token)
+    private static async Task WriteAtomicallyAsync(string destinationPath, byte[] bytes, string? backupPath, CancellationToken token)
     {
-        string tempPath = destinationPath + ".tmp";
-        await File.WriteAllBytesAsync(tempPath, bytes, token).ConfigureAwait(false);
-        File.Move(tempPath, destinationPath, overwrite: true);
+        string tempPath = $"{destinationPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                await fs.WriteAsync(bytes, token).ConfigureAwait(false);
+                await fs.FlushAsync(token).ConfigureAwait(false);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(destinationPath))
+            {
+                if (!string.IsNullOrEmpty(backupPath))
+                    File.Replace(tempPath, destinationPath, backupPath, ignoreMetadataErrors: true);
+                else
+                    File.Move(tempPath, destinationPath, overwrite: true);
+            }
+            else
+            {
+                File.Move(tempPath, destinationPath, overwrite: true);
+                if (!string.IsNullOrEmpty(backupPath))
+                {
+                    try { File.Copy(destinationPath, backupPath, overwrite: true); } catch (IOException) { }
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch (IOException) { }
+        }
     }
 }

@@ -274,6 +274,203 @@ public sealed class IntegrationsViewUiTests
         dlg.Close();
     });
 
+    [Fact]
+    public void IntegrationsView_CompactsHistory_AvoidsRedundantRebind_AndScalesAt800x600And1366x768() => RunSta(() =>
+    {
+        using var panel = new PanelViewModel();
+        var baseTime = new DateTimeOffset(2026, 12, 27, 19, 24, 0, TimeSpan.Zero);
+        SiteIntegrationsSnapshotDto MakeSnap(IReadOnlyList<SiteSyncHistoryEntryDto> history) => new(
+            WorkerOnline: true,
+            PublicIp: new PublicIpSnapshotDto("198.51.100.10", "198.51.100.10", ExternalReachabilityState.Unverified, "IP público válido", baseTime, false),
+            DefaultHeartbeatTimeoutSeconds: 180,
+            Sites:
+            [
+                new SiteIntegrationDto(
+                    Id: "site-dotrak",
+                    Name: "Dotrak",
+                    ApiUrl: "https://api.mixcs2.pt/api/integrations/cs2-servers/sync",
+                    InstallationId: "instalacao-principal",
+                    HasCredential: true,
+                    Enabled: true,
+                    IsPaused: false,
+                    HealthRule: SitePublishHealthRule.RequireCs2ReadyAndPublicIp,
+                    HeartbeatIntervalSeconds: 60,
+                    ConnectionState: SiteConnectionState.Active,
+                    ConnectionStatusLabel: "Ligado",
+                    LastSyncAtUtc: baseTime,
+                    NextSyncAtUtc: baseTime.AddSeconds(60),
+                    LastError: null,
+                    ConsecutiveFailures: 0,
+                    LastSequence: 100,
+                    PublishedInstancesCount: 2,
+                    Mappings:
+                    [
+                        new SiteInstanceMappingDto("server-a", "Servidor A", 4976, true, "198.51.100.10", 27019, "198.51.100.10:27019",
+                            SitePublishedInstanceStatus.Online, true, true, ExternalReachabilityState.Unverified, "OK", baseTime, null, 27019, false),
+                        new SiteInstanceMappingDto("server-b", "Servidor B", 7633, true, "198.51.100.10", 27015, "198.51.100.10:27015",
+                            SitePublishedInstanceStatus.Offline, false, false, ExternalReachabilityState.Unavailable, "Parado", baseTime, null, 27015, false)
+                    ],
+                    History: history)
+            ]);
+
+        var view = new IntegrationsView(
+            panel,
+            _ => Task.FromResult(MakeSnap([])),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, null)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, null)),
+            (_, _, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, null)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, null)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, null)));
+
+        var historyList = (ItemsControl)view.FindName("SyncHistoryList");
+        var fullBtn = (Button)view.FindName("OpenFullHistoryBtn");
+        var historyCard = (Border)view.FindName("HistorySummaryCard");
+        var sitesList = (ItemsControl)view.FindName("SitesCardsList");
+        var mappingsList = (ItemsControl)view.FindName("MappingsList");
+
+        // 0 events
+        view.ApplySnapshot(MakeSnap([]));
+        Assert.Empty(historyList.ItemsSource.Cast<object>());
+        Assert.False(fullBtn.IsEnabled);
+
+        // 5 events
+        var five = Enumerable.Range(0, 5)
+            .Select(i => new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-i), i == 2 ? "Pausa" : "Heartbeat", true, i == 2 ? null : 200, i == 2 ? "Pausado" : "2 aplicada(s)", 2, 0, 0))
+            .ToArray();
+        view.ApplySnapshot(MakeSnap(five));
+        Assert.True(historyList.ItemsSource.Cast<object>().Count() <= 5);
+        Assert.True(fullBtn.IsEnabled);
+
+        // 50 events (24 consecutive heartbeats + failure + rest)
+        var fifty = new List<SiteSyncHistoryEntryDto>();
+        for (int i = 0; i < 24; i++)
+            fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-24), "Heartbeat", false, 503, "Falha HTTP 503", 0, 0, 2));
+        for (int i = 0; i < 25; i++)
+            fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-25 - i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0));
+        var snap50 = MakeSnap(fifty);
+        view.ApplySnapshot(snap50);
+        var rendered50 = historyList.ItemsSource.Cast<SiteHistoryRowViewModel>().ToArray();
+        Assert.Equal(3, rendered50.Length);
+        Assert.Contains("24 envios bem-sucedidos", rendered50[0].Summary, StringComparison.Ordinal);
+        Assert.Contains("503", rendered50[1].Summary, StringComparison.Ordinal);
+
+        // Re-applying identical snapshot must NOT rebind ItemsSource (avoids redundant rendering)
+        var refBefore = historyList.ItemsSource;
+        view.ApplySnapshot(snap50);
+        Assert.Same(refBefore, historyList.ItemsSource);
+
+        // 250 events: still compact (<= 5 rows) and small height at 800x600 & 1366x768
+        var many = Enumerable.Range(0, 250)
+            .Select(i => new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0))
+            .ToArray();
+        view.ApplySnapshot(MakeSnap(many));
+        Assert.Single(historyList.ItemsSource.Cast<object>());
+
+        foreach (var (w, h) in new[] { (800.0, 600.0), (1366.0, 768.0) })
+        {
+            double centralW = w >= 1100 ? w - 228 : w - 64;
+            view.ApplyResponsiveLayout(centralW, h - 60);
+            view.Measure(new Size(centralW, h - 60));
+            view.Arrange(new Rect(0, 0, centralW, h - 60));
+            view.UpdateLayout();
+
+            Assert.True(sitesList.ActualHeight > 0, $"Sites card missing height at {w}x{h}");
+            Assert.True(mappingsList.ActualHeight > 0, $"Mappings list missing height at {w}x{h}");
+            Assert.True(historyCard.ActualHeight > 0 && historyCard.ActualHeight < 260, $"Compact history height {historyCard.ActualHeight} unexpected at {w}x{h}");
+            Assert.True(view.DesiredSize.Width <= centralW + 2, $"Horizontal overflow {view.DesiredSize.Width} > {centralW} at {w}x{h}");
+        }
+
+        // Verify SiteSyncHistoryDialog grouped vs raw & filters
+        var dlg = new SiteSyncHistoryDialog(owner: null, "Dotrak", fifty);
+        var dlgList = FindDescendants<ListBox>(dlg).Single();
+        var groupCheck = FindDescendants<CheckBox>(dlg).Single();
+        var filterCombo = FindDescendants<ComboBox>(dlg).Single();
+        var searchBox = FindDescendants<TextBox>(dlg).Single();
+
+        Assert.Equal(3, dlgList.ItemsSource.Cast<object>().Count());
+        groupCheck.IsChecked = false;
+        Assert.Equal(50, dlgList.ItemsSource.Cast<object>().Count());
+        filterCombo.SelectedIndex = 2; // Apenas falhas
+        Assert.Single(dlgList.ItemsSource.Cast<object>());
+        searchBox.Text = "503";
+        Assert.Single(dlgList.ItemsSource.Cast<object>());
+        searchBox.Text = "inexistente";
+        Assert.Empty(dlgList.ItemsSource.Cast<object>());
+        dlg.Close();
+
+        view.Dispose();
+    });
+
+    [Fact]
+    public void IntegrationsView_DisplaysSequenceDiagnosticsAndRecoverButton() => RunSta(() =>
+    {
+        using var panel = new PanelViewModel();
+        var now = DateTimeOffset.UtcNow;
+        var site = new SiteIntegrationDto(
+            Id: "site-dotrak",
+            Name: "Dotrak",
+            ApiUrl: "https://api.mixcs2.pt/api/integrations/cs2-servers/sync",
+            InstallationId: "instalacao-principal",
+            HasCredential: true,
+            Enabled: true,
+            IsPaused: false,
+            HealthRule: SitePublishHealthRule.RequireCs2ReadyAndPublicIp,
+            HeartbeatIntervalSeconds: 60,
+            ConnectionState: SiteConnectionState.Degraded,
+            ConnectionStatusLabel: "Degradado",
+            LastSyncAtUtc: now.AddMinutes(-2),
+            NextSyncAtUtc: now.AddSeconds(30),
+            LastError: "Enviado com avisos: 0 aplicada(s), 1 antiga(s)",
+            ConsecutiveFailures: 0,
+            LastSequence: 477,
+            PublishedInstancesCount: 1,
+            Mappings: [],
+            History: [],
+            LastSentSequence: 478,
+            LastAcceptedSequence: 5539,
+            LastConfirmedAtUtc: now.AddHours(-6),
+            LastStaleReason: "sequence",
+            LastFailureDetail: "Sequência antiga ignorada: recebida 478, última aceite 5539.");
+
+        var snap = new SiteIntegrationsSnapshotDto(
+            WorkerOnline: true,
+            PublicIp: new PublicIpSnapshotDto("2.80.83.29", "2.80.83.29", ExternalReachabilityState.Unverified, "IP OK", now, false),
+            DefaultHeartbeatTimeoutSeconds: 180,
+            Sites: [site]);
+
+        bool recoverCalled = false;
+        var view = new IntegrationsView(
+            panel,
+            _ => Task.FromResult(snap),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", site, snap)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", null, snap)),
+            (_, _, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", site, snap)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", site, snap)),
+            (_, _) => Task.FromResult(new SiteSyncActionResultDto(true, "OK", site, snap)),
+            (_, _) =>
+            {
+                recoverCalled = true;
+                return Task.FromResult(new SiteSyncActionResultDto(true, "Recuperada", site, snap));
+            });
+
+        view.ApplySnapshot(snap);
+        var list = (ItemsControl)view.FindName("SitesCardsList");
+        var cards = list.ItemsSource!.Cast<SiteCardViewModel>().ToArray();
+        Assert.Single(cards);
+        Assert.Equal("#478", cards[0].LastSentSequenceText);
+        Assert.Equal("#5539", cards[0].LastAcceptedSequenceText);
+        Assert.Contains("5539", cards[0].ErrorText);
+
+        var method = typeof(IntegrationsView).GetMethod("OnRecoverSiteSyncClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(method);
+        var btn = new Button { Tag = cards[0] };
+        method!.Invoke(view, [btn, new RoutedEventArgs(Button.ClickEvent, btn)]);
+        Assert.True(recoverCalled);
+
+        view.Dispose();
+    });
+
     private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T match)

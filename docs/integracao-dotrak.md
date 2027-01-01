@@ -25,7 +25,7 @@ dotrak/frontend (Servers.tsx — GET /api/servers a cada 30 s, expiração após
 ## Contrato de API v1
 
 - **Endpoints:**
-  - `GET /api/integrations/cs2-servers/health` — valida ligação HTTPS, autenticação e devolve `contract_version`, `server_time_utc`, `heartbeat_timeout_seconds` (`180`) e `known_server_ids`.
+  - `GET /api/integrations/cs2-servers/health` — valida ligação HTTPS, autenticação e devolve `contract_version`, `server_time_utc`, `heartbeat_timeout_seconds` (`180`), `known_server_ids`, `max_accepted_sequence` e `servers` (estritamente filtrados para servidores sem instalação vinculada ou pertencentes à instalação autenticada).
   - `POST /api/integrations/cs2-servers/sync` — recebe o lote com `contract_version: 1`, `installation_id`, `sent_at_utc`, `sequence` (monotónico por site), `dry_run` e lista de `instances`.
 - **Cabeçalhos obrigatórios:**
   - `Authorization: Bearer <token>`
@@ -34,7 +34,8 @@ dotrak/frontend (Servers.tsx — GET /api/servers a cada 30 s, expiração após
   - HTTP simples sem TLS: `426 Upgrade Required` (também bloqueado no cliente V2).
   - Credencial ausente/inválida: `401` / `403`.
   - Payload inválido: `422 Validation Error`.
-  - Estado antigo (`sequence` menor ou `observed_at_utc` anterior): classificado como `STALE_STATE` sem regredir dados atuais.
+  - Estado antigo (`sequence` menor ou `observed_at_utc` anterior): classificado como `STALE_STATE` sem regredir dados atuais, diferenciando `stale_reason` (`sequence`, `observed_at` ou `sequence_and_observed_at`). O servidor só devolve `server_sequence`, `expected_min_sequence` e `server_installation_id` quando o registo pertence à mesma instalação autenticada.
+  - Em `stale_reason == "sequence"`, o Worker reconcilia automaticamente via `GET /health` e reenvia 1 vez com a sequência atualizada. Em `observed_at`, nunca falsifica timestamps para forçar sobrescrita.
 - **Heartbeat e expiração:**
   - Envio periódico padrão: **`60 s`** (configurável entre `15` e `300 s`).
   - Expiração no Dotrak: **`180 s`** sem confirmação (`CS2_SERVERS_HEARTBEAT_TIMEOUT_SECONDS=180`). Após expirar, o Dotrak apresenta **`Desatualizado`** e desativa o botão **Conectar** (`connectEnabled: false`).
@@ -44,7 +45,8 @@ dotrak/frontend (Servers.tsx — GET /api/servers a cada 30 s, expiração após
 Acesso direto na barra lateral em **GESTÃO → Integrações** (largura total, painel global direito oculto):
 
 - **Barra global:** estado real do **Worker 24/7**, IPv4 público atual (ou último IP válido preservado em falha transitória) e nota de acessibilidade externa.
-- **Cartão Dotrak (inicial e configurado):** permite configurar, editar, pausar/retomar, remover, **Testar ligação** (`/health` + `dry_run` em `/sync`) e **Sincronizar agora**.
+- **Cartão Dotrak (inicial e configurado):** permite configurar, editar, pausar/retomar, remover, **Testar ligação** (`/health` + `dry_run` em `/sync`), **Sincronizar agora** e **Recuperar sincronização**.
+- **Diagnóstico de sincronização por site:** apresenta **Última sequência enviada**, **Última sequência aceite pelo site**, **Última confirmação real**, **Próximo heartbeat** e **Motivo detalhado da falha**.
 - **Modal `SiteIntegrationDialog`:** URL HTTPS, ID de instalação, credencial Bearer em `PasswordBox` (nunca repovoada ao editar), regra de saúde, intervalo de heartbeat (`15–300 s`) e tabela de associação `instância V2 ↔ ID no Dotrak`.
 - **Detalhes por site:** estado enviado por instância (`IP:porta`, `Processo`, `CS2 pronto`, `Externo`, última confirmação e erro) e histórico resumido (máximo `100` registos por site).
 
@@ -78,7 +80,18 @@ O `SiteIntegrationSyncService.EvaluateInstanceHealth` separa quatro sinais disti
 - Desktop UI: [IntegrationsView.xaml](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml) · [IntegrationsView.xaml.cs](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml.cs) · [SiteIntegrationDialog.cs](../src/CS2Servers.Desktop/SiteIntegrationDialog.cs)
 - Testes: [SiteIntegrationTests.cs](../tests/CS2Servers.Core.Tests/SiteIntegrationTests.cs) · [WorkerSiteIntegrationTests.cs](../tests/CS2Servers.Worker.Tests/WorkerSiteIntegrationTests.cs) · [IntegrationsViewUiTests.cs](../tests/CS2Servers.Desktop.Tests/IntegrationsViewUiTests.cs)
 
-## Versão instalável preparada (`v2.2.10`)
+## Versão instalável atual (`v2.2.14`)
+
+- **Instalador:** [CS2Servers-v2.2.14-win-x64-setup.exe](../artifacts/releases/v2.2.14/CS2Servers-v2.2.14-win-x64-setup.exe) (`94 205 486` bytes, SHA-256 `264ae183b79fa77fa55856c99cee3d6a17d1710c09b2bcfb9e6e258abec15097`).
+- **Novidades principais:** persistência atómica + `.bak` + floor monotónico em `SiteIntegrationStore`, lock inter-processo `site-sync.owner.lock`, reconciliação autenticada via `GET /health` isolada por instalação (`dotrak` commit `e0f5a39`), recuperação automática perante `stale_reason == "sequence"`, diagnóstico completo na UI e botão **Recuperar sincronização**. Ver [Entrega `v2.2.14`](entrega-v2.2.14.md).
+
+## Versão instalável anterior (`v2.2.11`)
+
+- **Instalador:** [CS2Servers-v2.2.11-win-x64-setup.exe](../artifacts/releases/v2.2.11/CS2Servers-v2.2.11-win-x64-setup.exe) (`94 067 007` bytes, SHA-256 `2f2cc000d00736e0378f9a43701896a7da3c339dfd28882d5fd8c3b1a673849b`).
+- **Novidade visual:** histórico resumido compacto (**máx. 5 eventos**, agrupamento de heartbeats consecutivos bem-sucedidos, promoção de mudanças para `Alteração`, modal virtualizado **Ver histórico completo** e layout responsivo em `800×600` e `1366×768`). Ver [Entrega `v2.2.11`](entrega-v2.2.11.md).
+- **Compatibilidade Manual/Automático (`2bb2b38`):** colunas `integration_id`, `tipo`, `arquivado`, `arquivado_em` já aplicadas em `mixcspt_dotrak` e frontend `2bb2b38` ativo em `https://mixcs2.pt/`; o instalador não força migração de dados.
+
+## Versão instalável anterior (`v2.2.10`)
 
 - **Versão:** `2.2.10` (`2.2.10.0`) com paridade confirmada em Desktop, Worker, Updater, instalador Inno Setup e **Sobre**.
 - **Instalador:** [CS2Servers-v2.2.10-win-x64-setup.exe](../artifacts/releases/v2.2.10/CS2Servers-v2.2.10-win-x64-setup.exe) (`94 067 689` bytes).

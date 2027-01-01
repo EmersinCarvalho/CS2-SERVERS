@@ -594,4 +594,448 @@ public sealed class SiteIntegrationTests : IDisposable
         Assert.Equal(27015, i7633.GetProperty("port").GetInt32());
         Assert.Equal("offline", i7633.GetProperty("published_status").GetString());
     }
+
+    [Fact]
+    public void SiteSyncHistorySummarizer_Handles0_5_50_And250EventsWithoutHidingImportantEntries()
+    {
+        var tz = TimeZoneInfo.Utc;
+        var baseTime = new DateTimeOffset(2026, 12, 27, 19, 24, 0, TimeSpan.Zero);
+
+        // 0 events
+        Assert.Empty(SiteSyncHistorySummarizer.Summarize([], maxItems: 5, tz));
+
+        // 5 distinct events -> all 5 preserved
+        var five = new[]
+        {
+            new SiteSyncHistoryEntryDto(baseTime, "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0),
+            new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-1), "Alteração", true, 200, "IP alterado", 2, 0, 0),
+            new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-2), "Pausa", true, null, "Sincronização pausada", 0, 0, 0),
+            new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-3), "Retoma", true, null, "Sincronização retomada", 0, 0, 0),
+            new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-4), "Manual", true, 200, "2 aplicada(s)", 2, 0, 0)
+        };
+        var fiveOut = SiteSyncHistorySummarizer.Summarize(five, maxItems: 5, tz);
+        Assert.Equal(5, fiveOut.Count);
+        Assert.Equal("Sincronização normal · 1 envio bem-sucedido · última às 19:24", fiveOut[0].Summary);
+        Assert.Equal("Alteração", fiveOut[1].Action);
+        Assert.Equal("Pausa", fiveOut[2].Action);
+        Assert.Equal("Retoma", fiveOut[3].Action);
+        Assert.Equal("Manual", fiveOut[4].Action);
+
+        // 50 events: 24 consecutive heartbeats + failure + 20 heartbeats + pause + resume + change + manual + SERVER_NOT_AUTOMATIC
+        var fifty = new List<SiteSyncHistoryEntryDto>(50);
+        for (int i = 0; i < 24; i++)
+            fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-24), "Heartbeat", false, 503, "Falha ao sincronizar (HTTP 503).", 0, 0, 2));
+        for (int i = 0; i < 20; i++)
+            fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-25 - i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-45), "Pausa", true, null, "Pausado", 0, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-46), "Retoma", true, null, "Retomado", 0, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-47), "Alteração", true, 200, "Porta alterada", 1, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-48), "Manual", true, 200, "1 aplicada(s)", 1, 0, 0));
+        fifty.Add(new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-49), "Heartbeat", false, 409, "SERVER_NOT_AUTOMATIC", 0, 0, 1));
+        Assert.Equal(50, fifty.Count);
+
+        var fiftyFull = SiteSyncHistorySummarizer.Summarize(fifty, maxItems: null, tz);
+        Assert.Equal(8, fiftyFull.Count);
+        Assert.Equal("Sincronização normal · 24 envios bem-sucedidos · última às 19:24", fiftyFull[0].Summary);
+        Assert.Equal(24, fiftyFull[0].GroupedCount);
+        Assert.False(fiftyFull[1].Succeeded);
+        Assert.Contains("503", fiftyFull[1].Summary, StringComparison.Ordinal);
+        Assert.Equal(20, fiftyFull[2].GroupedCount);
+        Assert.Equal("Pausa", fiftyFull[3].Action);
+        Assert.Equal("Retoma", fiftyFull[4].Action);
+        Assert.Equal("Alteração", fiftyFull[5].Action);
+        Assert.Equal("Manual", fiftyFull[6].Action);
+        Assert.False(fiftyFull[7].Succeeded);
+        Assert.Contains("SERVER_NOT_AUTOMATIC", fiftyFull[7].Summary, StringComparison.Ordinal);
+
+        var fiftyCompact = SiteSyncHistorySummarizer.Summarize(fifty, maxItems: 5, tz);
+        Assert.Equal(5, fiftyCompact.Count);
+
+        // 250 consecutive successful heartbeats -> 1 grouped item, raw list untouched
+        var many = Enumerable.Range(0, 250)
+            .Select(i => new SiteSyncHistoryEntryDto(baseTime.AddMinutes(-i), "Heartbeat", true, 200, "2 aplicada(s)", 2, 0, 0))
+            .ToArray();
+        var manySummarized = SiteSyncHistorySummarizer.Summarize(many, maxItems: 5, tz);
+        Assert.Single(manySummarized);
+        Assert.Equal(250, manySummarized[0].GroupedCount);
+        Assert.Equal("Sincronização normal · 250 envios bem-sucedidos · última às 19:24", manySummarized[0].Summary);
+        Assert.Equal(250, many.Length);
+    }
+
+    [Fact]
+    public async Task HeartbeatTick_PromotesActionToAlteracaoWhenEndpointOrStateChanges()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 19, 0, 0, TimeSpan.Zero));
+        string currentIp = "198.51.100.10";
+        var handler = new StubHttpHandler((_, _) => Task.FromResult(OkSyncJson(applied: 1, stale: 0, rejected: 0, 4976)));
+
+        await using var svc = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("lab-01", "Lab 01", 27019, InstanceLifecycleState.Ready, 0, 10, "de_mirage")],
+            ipDiscovery: new PublicIpDiscoveryService(_ => Task.FromResult<string?>(currentIp), timeProvider: clock),
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+
+        var save = await svc.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers",
+            "node-1", "tok-12345", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("lab-01", 4976, true)]));
+        Assert.True(save.Succeeded);
+
+        // Initial heartbeat (no prior signature)
+        await svc.RunDueSyncsAsync(forceChangeCheck: false, forceIpRefresh: false);
+        clock.Advance(TimeSpan.FromSeconds(65));
+        // Unchanged heartbeat
+        await svc.RunDueSyncsAsync(forceChangeCheck: false, forceIpRefresh: false);
+        // IP change discovered on scheduled heartbeat tick
+        currentIp = "203.0.113.42";
+        clock.Advance(TimeSpan.FromMinutes(6));
+        await svc.RunDueSyncsAsync(forceChangeCheck: false, forceIpRefresh: true);
+
+        var snap = await svc.GetSnapshotAsync();
+        var history = snap.Sites.Single().History;
+        Assert.Equal("Alteração", history[0].Action);
+        Assert.Equal("Heartbeat", history[1].Action);
+        Assert.Equal("Heartbeat", history[2].Action);
+    }
+
+    [Fact]
+    public async Task Store_RecoversFromCorruptPrimaryUsingBackup_AndPreservesMonotonicSequence()
+    {
+        var store = new SiteIntegrationStore(tempDir);
+        var doc = new SiteIntegrationStoreDocument
+        {
+            Sites =
+            [
+                new PersistedSiteIntegrationRecord
+                {
+                    Id = "site-1",
+                    Name = "Dotrak",
+                    ApiUrl = "https://api.dotrak.test/api/integrations/cs2-servers/sync",
+                    InstallationId = "inst-1",
+                    LastSequence = 5539,
+                    LastSentSequence = 5539,
+                    LastAcceptedSequence = 5539
+                }
+            ]
+        };
+
+        await store.SaveAsync(doc);
+        // Save a second time so .bak has the valid snapshot with LastSequence=5539.
+        doc.Sites[0].LastSequence = 5540;
+        await store.SaveAsync(doc);
+        Assert.True(File.Exists(store.BackupConfigPath));
+
+        // Attempting to persist a lower sequence must preserve the higher on-disk sequence.
+        var regressed = new SiteIntegrationStoreDocument
+        {
+            Sites =
+            [
+                new PersistedSiteIntegrationRecord
+                {
+                    Id = "site-1",
+                    Name = "Dotrak",
+                    ApiUrl = "https://api.dotrak.test/api/integrations/cs2-servers/sync",
+                    InstallationId = "inst-1",
+                    LastSequence = 477
+                }
+            ]
+        };
+        await store.SaveAsync(regressed);
+        var afterSave = await store.LoadAsync();
+        Assert.Equal(5540, afterSave.Sites[0].LastSequence);
+
+        // Simulate PC crash truncating primary file -> LoadAsync automatically restores the latest valid .bak (5540).
+        await File.WriteAllBytesAsync(store.ConfigPath, Encoding.UTF8.GetBytes("{corrupt"));
+        var recovered = await store.LoadAsync();
+        Assert.Single(recovered.Sites);
+        Assert.Equal(5540, recovered.Sites[0].LastSequence);
+    }
+
+    [Fact]
+    public async Task Sync_ReconcilesOnStartup_AndAutoRecoversFromSequenceRegressionWithoutForgingClock()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2027, 1, 1, 4, 0, 0, TimeSpan.Zero));
+        var sentSequences = new List<long>();
+        long serverSeq = 5539;
+        var serverObs = new DateTimeOffset(2026, 12, 31, 21, 30, 29, TimeSpan.Zero);
+        bool forceFirstSyncStale = true;
+
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/health", StringComparison.OrdinalIgnoreCase))
+            {
+                string healthJson = JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    installation_id = "instalacao-principal",
+                    server_time_utc = clock.GetUtcNow().ToString("O"),
+                    max_accepted_sequence = forceFirstSyncStale ? 0 : serverSeq,
+                    servers = new[]
+                    {
+                        new
+                        {
+                            site_server_id = 1177,
+                            sync_sequence = forceFirstSyncStale ? 0 : serverSeq,
+                            sync_installation_id = "instalacao-principal",
+                            sync_observed_at_utc = serverObs.ToString("O"),
+                            sync_status = "online"
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(healthJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (req.RequestUri!.AbsoluteUri.Contains("ipify", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"ip\":\"2.80.83.29\"}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            string body = await req.Content!.ReadAsStringAsync(ct);
+            using var jdoc = JsonDocument.Parse(body);
+            long seq = jdoc.RootElement.GetProperty("sequence").GetInt64();
+            sentSequences.Add(seq);
+
+            if (forceFirstSyncStale && seq < serverSeq)
+            {
+                forceFirstSyncStale = false;
+                string staleJson = JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    contract_version = 1,
+                    server_time_utc = clock.GetUtcNow().ToString("O"),
+                    applied_count = 0,
+                    stale_count = 1,
+                    rejected_count = 0,
+                    results = new[]
+                    {
+                        new
+                        {
+                            site_server_id = 1177,
+                            manager_instance_id = "srv-5",
+                            accepted = false,
+                            status = "STALE_STATE",
+                            stale_reason = "sequence",
+                            server_sequence = serverSeq,
+                            expected_min_sequence = serverSeq + 1,
+                            server_observed_at_utc = serverObs.ToString("O"),
+                            message = $"Sequência antiga ignorada: recebida {seq}, última aceite {serverSeq}."
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(staleJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            serverSeq = seq;
+            return OkSyncJson(1, 0, 0, 1177);
+        });
+
+        await using var service = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("srv-5", "Servidor #5", 27016, InstanceLifecycleState.Ready, 0, 10, "de_mirage")],
+            () => true,
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+        await service.InitializeAsync(startBackgroundLoop: false);
+
+        var save = await service.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers", "instalacao-principal",
+            "secret-token-123", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("srv-5", 1177, true)]));
+        Assert.True(save.Succeeded);
+
+        // First sync sends seq 1, gets STALE_STATE (sequence=5539), auto-recovers and immediately retries with seq 5540 -> APPLIED!
+        var res = await service.SyncNowAsync(save.Site!.Id, forceIpRefresh: true);
+        Assert.True(res.Succeeded);
+        Assert.Equal([1L, 5540L], sentSequences);
+        Assert.Equal(5540L, res.Site!.LastSequence);
+        Assert.Equal(5540L, res.Site.LastAcceptedSequence);
+        Assert.Equal(SiteConnectionState.Active, res.Site.ConnectionState);
+        Assert.Null(res.Site.LastStaleReason);
+    }
+
+    [Fact]
+    public async Task Sync_DoesNotAutoBypassTimestampStale_WhenClockIsBehind()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 31, 20, 0, 0, TimeSpan.Zero));
+        var futureObs = new DateTimeOffset(2027, 1, 1, 4, 0, 0, TimeSpan.Zero);
+        int syncCalls = 0;
+
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/health", StringComparison.OrdinalIgnoreCase))
+            {
+                string healthJson = JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    server_time_utc = futureObs.ToString("O"),
+                    max_accepted_sequence = 10,
+                    servers = new[]
+                    {
+                        new { site_server_id = 1177, sync_sequence = 10, sync_installation_id = "inst-1", sync_observed_at_utc = futureObs.ToString("O") }
+                    }
+                });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(healthJson, Encoding.UTF8, "application/json")
+                });
+            }
+            if (req.RequestUri!.AbsoluteUri.Contains("ipify", StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ip\":\"2.80.83.29\"}", Encoding.UTF8, "application/json") });
+
+            syncCalls++;
+            string staleJson = JsonSerializer.Serialize(new
+            {
+                success = true,
+                contract_version = 1,
+                server_time_utc = futureObs.ToString("O"),
+                applied_count = 0,
+                stale_count = 1,
+                rejected_count = 0,
+                results = new[]
+                {
+                    new
+                    {
+                        site_server_id = 1177,
+                        manager_instance_id = "srv-5",
+                        accepted = false,
+                        status = "STALE_STATE",
+                        stale_reason = "observed_at",
+                        server_sequence = 10,
+                        expected_min_sequence = 11,
+                        server_observed_at_utc = futureObs.ToString("O"),
+                        message = "Timestamp observado antigo ignorado."
+                    }
+                }
+            });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(staleJson, Encoding.UTF8, "application/json")
+            });
+        });
+
+        await using var service = new SiteIntegrationSyncService(
+            tempDir,
+            () => [new SiteIntegrationInstanceInput("srv-5", "Servidor #5", 27016, InstanceLifecycleState.Ready, 0, 10, "de_mirage")],
+            () => true,
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+        await service.InitializeAsync(startBackgroundLoop: false);
+
+        var save = await service.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers", "inst-1",
+            "secret-token-123", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [new SiteInstanceMappingInput("srv-5", 1177, true)]));
+
+        var res = await service.SyncNowAsync(save.Site!.Id, forceIpRefresh: true);
+        Assert.False(res.Succeeded);
+        Assert.Equal(1, syncCalls); // Must NOT retry/forge timestamp!
+        Assert.Equal("observed_at", res.Site!.LastStaleReason);
+        Assert.Equal(SiteConnectionState.Degraded, res.Site.ConnectionState);
+        Assert.False(string.IsNullOrWhiteSpace(res.Site.LastFailureDetail));
+
+        // Explicit RecoverSyncAsync also detects clock behind and refuses to bypass.
+        var rec = await service.RecoverSyncAsync(save.Site.Id);
+        Assert.False(rec.Succeeded);
+        Assert.Contains("Relógio local atrasado", rec.Message);
+    }
+
+    [Fact]
+    public async Task Sync_RecoversAfterOutageAndBackend503_AndHandlesMultipleServersAndOwnershipLock()
+    {
+        var clock = new MutableTimeProvider(new DateTimeOffset(2027, 1, 1, 4, 0, 0, TimeSpan.Zero));
+        int phase = 0;
+
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/health", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        server_time_utc = clock.GetUtcNow().ToString("O"),
+                        max_accepted_sequence = 0,
+                        servers = Array.Empty<object>()
+                    }), Encoding.UTF8, "application/json")
+                });
+            }
+            if (req.RequestUri!.AbsoluteUri.Contains("ipify", StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ip\":\"2.80.83.29\"}", Encoding.UTF8, "application/json") });
+
+            phase++;
+            if (phase == 1)
+                throw new HttpRequestException("Sem internet temporariamente");
+            if (phase == 2)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+            return Task.FromResult(OkSyncJson(2, 0, 0, 1177, 7633));
+        });
+
+        await using var service1 = new SiteIntegrationSyncService(
+            tempDir,
+            () =>
+            [
+                new SiteIntegrationInstanceInput("srv-5", "Servidor #5", 27016, InstanceLifecycleState.Ready, 0, 10, "de_mirage"),
+                new SiteIntegrationInstanceInput("srv-3", "SERVER#3", 27015, InstanceLifecycleState.Stopped, 0, 10, null)
+            ],
+            () => true,
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+        await service1.InitializeAsync(startBackgroundLoop: true);
+
+        // Second background Worker on the same profile must NOT acquire the sync owner lock concurrently.
+        await using var service2 = new SiteIntegrationSyncService(
+            tempDir,
+            () => [],
+            () => true,
+            httpHandler: handler,
+            timeProvider: clock,
+            debounceDelay: TimeSpan.Zero);
+        await service2.InitializeAsync(startBackgroundLoop: true);
+
+        var save = await service1.SaveSiteAsync(new SaveSiteIntegrationRequest(
+            null, "Dotrak", "https://api.dotrak.test/api/integrations/cs2-servers", "inst-1",
+            "secret-token-123", true, false, SitePublishHealthRule.RequireCs2ReadyAndPublicIp, 60,
+            [
+                new SiteInstanceMappingInput("srv-5", 1177, true),
+                new SiteInstanceMappingInput("srv-3", 7633, true)
+            ]));
+
+        // 1. Internet outage -> Offline, sequence NOT bumped
+        var r1 = await service1.SyncNowAsync(save.Site!.Id);
+        Assert.False(r1.Succeeded);
+        Assert.Equal(SiteConnectionState.Offline, r1.Site!.ConnectionState);
+        Assert.Equal(0, r1.Site.LastSequence);
+
+        // 2. Backend restart 503 -> Offline, sequence still NOT bumped
+        clock.Advance(TimeSpan.FromSeconds(15));
+        var r2 = await service1.SyncNowAsync(save.Site.Id);
+        Assert.False(r2.Succeeded);
+        Assert.Equal(0, r2.Site!.LastSequence);
+
+        // 3. Backend back online -> both servers applied simultaneously with sequence 1!
+        clock.Advance(TimeSpan.FromSeconds(15));
+        var r3 = await service1.SyncNowAsync(save.Site.Id);
+        Assert.True(r3.Succeeded);
+        Assert.Equal(SiteConnectionState.Active, r3.Site!.ConnectionState);
+        Assert.Equal(1, r3.Site.LastSequence);
+        Assert.Equal(1, r3.Site.LastAcceptedSequence);
+        Assert.Equal(2, r3.Site.PublishedInstancesCount);
+    }
 }

@@ -60,6 +60,9 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
     private readonly SemaphoreSlim syncGate = new(1, 1);
     private readonly Dictionary<string, string> lastSentSignatureBySite = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> authErrorAlertedSites = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> reconciledSitesOnStartup = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string syncOwnerLockPath;
+    private FileStream? syncOwnerLock;
     private readonly CancellationTokenSource lifetimeCts = new();
     private ITimer? loopTimer;
     private ITimer? debounceTimer;
@@ -79,6 +82,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         bool allowLoopbackHttpsForTesting = false)
     {
         store = new SiteIntegrationStore(profileDirectory);
+        syncOwnerLockPath = Path.Combine(Path.GetFullPath(profileDirectory), "site-sync.owner.lock");
         this.instancesProvider = instancesProvider;
         this.isWorkerOnlineProvider = isWorkerOnlineProvider ?? (() => true);
         this.timeProvider = timeProvider ?? TimeProvider.System;
@@ -100,8 +104,35 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
 
         if (startBackgroundLoop && disposed == 0)
         {
+            if (!TryAcquireSyncOwnerLock())
+            {
+                // Another active Worker already owns background sync for this profile.
+                return;
+            }
             var tickInterval = TimeSpan.FromSeconds(5);
             loopTimer = timeProvider.CreateTimer(_ => _ = OnLoopTickAsync(), null, TimeSpan.FromSeconds(2), tickInterval);
+        }
+    }
+
+    private bool TryAcquireSyncOwnerLock()
+    {
+        if (syncOwnerLock is not null)
+            return true;
+        try
+        {
+            string? dir = Path.GetDirectoryName(syncOwnerLockPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            syncOwnerLock = new FileStream(syncOwnerLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -625,7 +656,54 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
 
     public async Task<SiteSyncActionResultDto> SyncNowAsync(string siteId, bool forceIpRefresh = true, CancellationToken token = default)
     {
-        return await SyncSiteInternalAsync(siteId, forceSend: true, forceIpRefresh: forceIpRefresh, actionLabel: "Manual", token).ConfigureAwait(false);
+        return await SyncSiteInternalAsync(siteId, forceSend: true, forceIpRefresh: forceIpRefresh, actionLabel: "Manual", allowAutoRecover: true, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Performs an authenticated /health reconciliation followed by a forced sync attempt.
+    /// Never forges timestamps or overwrites genuinely newer remote state.
+    /// </summary>
+    public async Task<SiteSyncActionResultDto> RecoverSyncAsync(string siteId, CancellationToken token = default)
+    {
+        await syncGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var doc = await store.LoadAsync(token).ConfigureAwait(false);
+            var site = doc.Sites.FirstOrDefault(s => string.Equals(s.Id, siteId, StringComparison.OrdinalIgnoreCase));
+            if (site is null)
+                return new SiteSyncActionResultDto(false, "Integração não encontrada.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
+
+            string? secret = await store.GetCredentialAsync(site.Id, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(secret))
+                return new SiteSyncActionResultDto(false, "Credencial não configurada.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
+
+            if (!TryValidateApiUrl(site.ApiUrl, out _, out var healthUri, out string? urlErr, allowLoopbackHttpsForTesting) || healthUri is null)
+                return new SiteSyncActionResultDto(false, urlErr ?? "URL HTTPS inválida.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
+
+            var recon = await ReconcileSiteWithHealthAsync(doc, site, healthUri, secret, timeProvider.GetUtcNow(), token).ConfigureAwait(false);
+            lastSentSignatureBySite.Remove(site.Id);
+            await store.SaveAsync(doc, token).ConfigureAwait(false);
+            reconciledSitesOnStartup.Add(site.Id);
+
+            if (recon.ClockBehind)
+            {
+                site.ConnectionState = SiteConnectionState.Degraded;
+                site.LastStaleReason = "observed_at";
+                site.LastFailureDetail = recon.Message;
+                site.LastError = recon.Message;
+                AppendHistory(site, "Recuperação", false, recon.StatusCode, recon.Message, 0, 0, 0);
+                await store.SaveAsync(doc, token).ConfigureAwait(false);
+                RaiseStateChanged();
+                var skewSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
+                return new SiteSyncActionResultDto(false, recon.Message, skewSnap.Sites.FirstOrDefault(s => s.Id == site.Id), skewSnap);
+            }
+        }
+        finally
+        {
+            syncGate.Release();
+        }
+
+        return await SyncSiteInternalAsync(siteId, forceSend: true, forceIpRefresh: true, actionLabel: "Recuperação", allowAutoRecover: true, token).ConfigureAwait(false);
     }
 
     public async Task RunDueSyncsAsync(bool forceChangeCheck = false, bool forceIpRefresh = false, CancellationToken token = default)
@@ -636,7 +714,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         {
             bool due = !site.NextSyncAtUtc.HasValue || now >= site.NextSyncAtUtc.Value;
             if (!due && !forceChangeCheck) continue;
-            await SyncSiteInternalAsync(site.Id, forceSend: due, forceIpRefresh: forceIpRefresh, actionLabel: due ? "Heartbeat" : "Alteração", token).ConfigureAwait(false);
+            await SyncSiteInternalAsync(site.Id, forceSend: due, forceIpRefresh: forceIpRefresh, actionLabel: due ? "Heartbeat" : "Alteração", allowAutoRecover: true, token).ConfigureAwait(false);
         }
     }
 
@@ -667,8 +745,11 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         bool forceSend,
         bool forceIpRefresh,
         string actionLabel,
+        bool allowAutoRecover,
         CancellationToken token)
     {
+        bool retryAfterSequenceRecovery = false;
+        SiteSyncActionResultDto? immediateResult = null;
         await syncGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -677,7 +758,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
             if (site is null)
                 return new SiteSyncActionResultDto(false, "Integração não encontrada.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
 
-            if (site.IsPaused && !string.Equals(actionLabel, "Manual", StringComparison.OrdinalIgnoreCase))
+            if (site.IsPaused && !string.Equals(actionLabel, "Manual", StringComparison.OrdinalIgnoreCase) && !string.Equals(actionLabel, "Recuperação", StringComparison.OrdinalIgnoreCase))
                 return new SiteSyncActionResultDto(false, "Integração pausada.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
 
             string? secret = await store.GetCredentialAsync(site.Id, token).ConfigureAwait(false);
@@ -685,16 +766,18 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
             {
                 site.ConnectionState = SiteConnectionState.AuthError;
                 site.LastError = "Credencial não configurada.";
+                site.LastFailureDetail = site.LastError;
                 await store.SaveAsync(doc, token).ConfigureAwait(false);
                 RaiseStateChanged();
                 var noCredSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
                 return new SiteSyncActionResultDto(false, "Credencial não configurada.", noCredSnap.Sites.FirstOrDefault(s => s.Id == site.Id), noCredSnap);
             }
 
-            if (!TryValidateApiUrl(site.ApiUrl, out var syncUri, out _, out string? urlErr, allowLoopbackHttpsForTesting) || syncUri is null)
+            if (!TryValidateApiUrl(site.ApiUrl, out var syncUri, out var healthUri, out string? urlErr, allowLoopbackHttpsForTesting) || syncUri is null || healthUri is null)
             {
                 site.ConnectionState = SiteConnectionState.Offline;
                 site.LastError = urlErr;
+                site.LastFailureDetail = urlErr;
                 await store.SaveAsync(doc, token).ConfigureAwait(false);
                 RaiseStateChanged();
                 var badUrlSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
@@ -738,10 +821,18 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
 
             // Deduplicate unchanged non-forced event pushes.
             string sig = ComputePayloadSignature(payload);
-            if (!forceSend && lastSentSignatureBySite.TryGetValue(site.Id, out string? prevSig) && string.Equals(prevSig, sig, StringComparison.Ordinal))
+            bool signatureChangedSinceLastSend = lastSentSignatureBySite.TryGetValue(site.Id, out string? prevSig)
+                && !string.Equals(prevSig, sig, StringComparison.Ordinal);
+            if (!forceSend && lastSentSignatureBySite.ContainsKey(site.Id) && !signatureChangedSinceLastSend)
             {
                 return new SiteSyncActionResultDto(true, "Sem alterações desde o último envio.", null, await GetSnapshotAsync(token).ConfigureAwait(false));
             }
+
+            // Ensure IP/port/state changes discovered on a heartbeat tick are recorded individually,
+            // never grouped as routine unchanged heartbeats.
+            string effectiveActionLabel = string.Equals(actionLabel, "Heartbeat", StringComparison.OrdinalIgnoreCase) && signatureChangedSinceLastSend
+                ? "Alteração"
+                : actionLabel;
 
             using var req = new HttpRequestMessage(HttpMethod.Post, syncUri)
             {
@@ -787,7 +878,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                                 + (rejStale > 0 ? $", {rejStale} antiga(s)" : "");
                             site.LastError = rejSummary;
                             site.NextSyncAtUtc = now.AddSeconds(Math.Clamp(site.HeartbeatIntervalSeconds, 15, 300));
-                            AppendHistory(site, actionLabel, false, statusCode, rejSummary, rejApplied, rejStale, Math.Max(rejCount, handledIds.Count));
+                            AppendHistory(site, effectiveActionLabel, false, statusCode, rejSummary, rejApplied, rejStale, Math.Max(rejCount, handledIds.Count));
                             await store.SaveAsync(doc, token).ConfigureAwait(false);
                             RaiseStateChanged();
                             var rejSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
@@ -808,7 +899,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                     foreach (var m in site.Mappings.Where(x => x.Enabled && SiteIntegrationIdValidator.IsValid(x.SiteServerId)))
                         m.LastError = errMsg;
 
-                    AppendHistory(site, actionLabel, false, statusCode, errMsg, 0, 0, payload.Instances.Count);
+                    AppendHistory(site, effectiveActionLabel, false, statusCode, errMsg, 0, 0, payload.Instances.Count);
                     await store.SaveAsync(doc, token).ConfigureAwait(false);
 
                     if (isAuth && authErrorAlertedSites.Add(site.Id))
@@ -821,29 +912,48 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                     return new SiteSyncActionResultDto(false, errMsg, failSnap.Sites.FirstOrDefault(s => s.Id == site.Id), failSnap);
                 }
 
-                // Parse per-instance results safely
+                // Parse per-instance results safely (including diagnostic stale metadata)
                 int applied = 0, stale = 0, rejected = 0;
-                var perItemMap = new Dictionary<int, (bool Accepted, string Status, string? Message)>();
+                DateTimeOffset? serverTimeUtc = null;
+                var perItemMap = new Dictionary<int, ParsedSyncResultItem>();
                 try
                 {
                     using var jdoc = JsonDocument.Parse(rawBody);
-                    if (jdoc.RootElement.TryGetProperty("applied_count", out var ac)) applied = ac.GetInt32();
-                    if (jdoc.RootElement.TryGetProperty("stale_count", out var sc)) stale = sc.GetInt32();
-                    if (jdoc.RootElement.TryGetProperty("rejected_count", out var rc)) rejected = rc.GetInt32();
+                    if (jdoc.RootElement.TryGetProperty("applied_count", out var ac) && ac.ValueKind == JsonValueKind.Number) applied = ac.GetInt32();
+                    if (jdoc.RootElement.TryGetProperty("stale_count", out var sc) && sc.ValueKind == JsonValueKind.Number) stale = sc.GetInt32();
+                    if (jdoc.RootElement.TryGetProperty("rejected_count", out var rc) && rc.ValueKind == JsonValueKind.Number) rejected = rc.GetInt32();
+                    if (jdoc.RootElement.TryGetProperty("server_time_utc", out var stUtc) && stUtc.ValueKind == JsonValueKind.String
+                        && DateTimeOffset.TryParse(stUtc.GetString(), out var parsedServerTime))
+                        serverTimeUtc = parsedServerTime.ToUniversalTime();
+
                     if (jdoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var el in resArr.EnumerateArray())
                         {
-                            if (!el.TryGetProperty("site_server_id", out var sidProp)) continue;
+                            if (!el.TryGetProperty("site_server_id", out var sidProp) || sidProp.ValueKind != JsonValueKind.Number) continue;
                             int sid = sidProp.GetInt32();
                             bool ok = el.TryGetProperty("accepted", out var accProp) && accProp.GetBoolean();
-                            string st = el.TryGetProperty("status", out var stProp) ? (stProp.GetString() ?? "") : "";
-                            string? msg = el.TryGetProperty("message", out var msgProp) ? SanitizeWithToken(msgProp.GetString(), secret) : null;
-                            perItemMap[sid] = (ok, st, msg);
+                            string st = el.TryGetProperty("status", out var stProp) && stProp.ValueKind == JsonValueKind.String ? (stProp.GetString() ?? "") : "";
+                            string? msg = el.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String ? SanitizeWithToken(msgProp.GetString(), secret) : null;
+                            string? staleReason = el.TryGetProperty("stale_reason", out var srProp) && srProp.ValueKind == JsonValueKind.String ? srProp.GetString() : null;
+                            long? serverSeq = el.TryGetProperty("server_sequence", out var ssProp) && ssProp.ValueKind == JsonValueKind.Number ? ssProp.GetInt64() : null;
+                            long? acceptedSeq = el.TryGetProperty("accepted_sequence", out var asProp) && asProp.ValueKind == JsonValueKind.Number ? asProp.GetInt64() : null;
+                            DateTimeOffset? serverObs = el.TryGetProperty("server_observed_at_utc", out var soProp) && soProp.ValueKind == JsonValueKind.String
+                                && DateTimeOffset.TryParse(soProp.GetString(), out var parsedObs)
+                                ? parsedObs.ToUniversalTime()
+                                : null;
+                            perItemMap[sid] = new ParsedSyncResultItem(ok, st, msg, staleReason, serverSeq, acceptedSeq, serverObs);
                         }
                     }
                 }
                 catch { }
+
+                site.LastSentSequence = candidateSeq;
+                long? highestServerSeqSeen = null;
+                bool hasTimestampStale = false;
+                bool hasSequenceStale = false;
+                string? staleDetail = null;
+                string? primaryStaleReason = null;
 
                 // Update per-instance state
                 foreach (var sentItem in payload.Instances)
@@ -862,10 +972,49 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
 
                     if (perItemMap.TryGetValue(sentItem.SiteServerId, out var r))
                     {
+                        if (r.ServerSequence.HasValue)
+                            highestServerSeqSeen = Math.Max(highestServerSeqSeen ?? 0, r.ServerSequence.Value);
+                        if (r.ServerObservedAtUtc.HasValue)
+                        {
+                            mapping.LastServerObservedAtUtc = r.ServerObservedAtUtc;
+                            if (!site.LastServerObservedAtUtc.HasValue || r.ServerObservedAtUtc > site.LastServerObservedAtUtc)
+                                site.LastServerObservedAtUtc = r.ServerObservedAtUtc;
+                        }
+
                         if (r.Accepted)
                         {
+                            long confirmedSeq = r.AcceptedSequence ?? candidateSeq;
                             mapping.LastConfirmedAtUtc = now;
+                            mapping.LastAcceptedSequence = Math.Max(mapping.LastAcceptedSequence ?? 0, confirmedSeq);
                             mapping.LastError = null;
+                            mapping.LastStaleReason = null;
+                        }
+                        else if (string.Equals(r.Status, "STALE_STATE", StringComparison.OrdinalIgnoreCase))
+                        {
+                            mapping.LastStaleReason = r.StaleReason ?? "unknown";
+                            if (r.ServerSequence.HasValue)
+                                mapping.LastAcceptedSequence = Math.Max(mapping.LastAcceptedSequence ?? 0, r.ServerSequence.Value);
+
+                            bool isClockOrTimestampBehind =
+                                string.Equals(r.StaleReason, "observed_at", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(r.StaleReason, "sequence_and_observed_at", StringComparison.OrdinalIgnoreCase)
+                                || (r.ServerObservedAtUtc.HasValue && now < r.ServerObservedAtUtc.Value);
+
+                            if (isClockOrTimestampBehind)
+                            {
+                                hasTimestampStale = true;
+                                primaryStaleReason ??= r.StaleReason ?? "observed_at";
+                                staleDetail ??= r.Message
+                                    ?? $"Timestamp local ({now:O}) anterior ao último estado no site ({r.ServerObservedAtUtc:O}). Verifique o relógio do Windows (UTC).";
+                            }
+                            else
+                            {
+                                hasSequenceStale = true;
+                                primaryStaleReason ??= r.StaleReason ?? "sequence";
+                                staleDetail ??= r.Message
+                                    ?? $"Sequência local ({candidateSeq}) inferior à aceite pelo site ({r.ServerSequence}).";
+                            }
+                            mapping.LastError = $"{r.Status}: {r.Message ?? "Mensagem antiga ignorada."}";
                         }
                         else
                         {
@@ -875,41 +1024,113 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                     else
                     {
                         mapping.LastConfirmedAtUtc = now;
+                        mapping.LastAcceptedSequence = Math.Max(mapping.LastAcceptedSequence ?? 0, candidateSeq);
                         mapping.LastError = null;
+                        mapping.LastStaleReason = null;
                     }
                 }
 
-                site.LastSequence = candidateSeq;
-                site.LastSyncAtUtc = now;
-                site.NextSyncAtUtc = now.AddSeconds(Math.Clamp(site.HeartbeatIntervalSeconds, 15, 300));
-                site.ConsecutiveFailures = 0;
-                authErrorAlertedSites.Remove(site.Id);
-                lastSentSignatureBySite[site.Id] = sig;
-
-                if (rejected > 0 || stale > 0 || legacyMappings.Count > 0)
+                // Always track the highest sequence accepted by the site when reported.
+                if (highestServerSeqSeen.HasValue && highestServerSeqSeen.Value > site.LastSequence)
                 {
-                    site.ConnectionState = SiteConnectionState.Degraded;
-                    site.LastError = legacyMappings.Count > 0
-                        ? $"{legacyMappings.Count} associação(ões) com ID legado bloqueada(s). Atualize para ID de 4 dígitos (1000–9999)."
-                        : $"Enviado com avisos: {applied} aplicada(s), {stale} antiga(s), {rejected} rejeitada(s).";
+                    site.LastAcceptedSequence = Math.Max(site.LastAcceptedSequence ?? 0, highestServerSeqSeen.Value);
+                    site.LastSequence = highestServerSeqSeen.Value;
+                }
+
+                // Legacy backend fallback: if STALE_STATE had no stale_reason, reconcile via GET /health to distinguish sequence vs timestamp.
+                if (stale > 0 && !hasSequenceStale && !hasTimestampStale && allowAutoRecover)
+                {
+                    var recon = await ReconcileSiteWithHealthAsync(doc, site, healthUri, secret, now, token).ConfigureAwait(false);
+                    if (recon.ClockBehind)
+                    {
+                        hasTimestampStale = true;
+                        primaryStaleReason = "observed_at";
+                        staleDetail = recon.Message;
+                    }
+                    else if (recon.AdvancedSequence)
+                    {
+                        hasSequenceStale = true;
+                        primaryStaleReason = "sequence";
+                        staleDetail = recon.Message;
+                    }
+                }
+
+                bool canAutoRecoverSequence =
+                    allowAutoRecover &&
+                    stale > 0 &&
+                    !hasTimestampStale &&
+                    (hasSequenceStale || (highestServerSeqSeen.HasValue && highestServerSeqSeen.Value >= candidateSeq)) &&
+                    (!serverTimeUtc.HasValue || (serverTimeUtc.Value - now) <= TimeSpan.FromSeconds(30));
+
+                if (canAutoRecoverSequence)
+                {
+                    site.LastStaleReason = primaryStaleReason ?? "sequence";
+                    site.LastFailureDetail = $"Recuperação automática de sequência iniciada (local {candidateSeq} -> site {site.LastSequence}).";
+                    site.NextSyncAtUtc = now;
+                    AppendHistory(site, "Recuperação", true, statusCode,
+                        $"Sequência recuperada automaticamente de {candidateSeq} para {site.LastSequence}; a reenviar heartbeat.", applied, stale, rejected);
+                    await store.SaveAsync(doc, token).ConfigureAwait(false);
+                    lastSentSignatureBySite.Remove(site.Id);
+                    retryAfterSequenceRecovery = true;
                 }
                 else
                 {
-                    site.ConnectionState = site.IsPaused ? SiteConnectionState.Paused : SiteConnectionState.Active;
-                    site.LastError = null;
+                    if (applied > 0)
+                    {
+                        site.LastSequence = Math.Max(site.LastSequence, candidateSeq);
+                        site.LastAcceptedSequence = Math.Max(site.LastAcceptedSequence ?? 0, candidateSeq);
+                        site.LastConfirmedAtUtc = now;
+                    }
+                    else if (!hasTimestampStale && !hasSequenceStale && stale == 0 && rejected == 0)
+                    {
+                        site.LastSequence = Math.Max(site.LastSequence, candidateSeq);
+                    }
+
+                    site.LastSyncAtUtc = now;
+                    site.NextSyncAtUtc = now.AddSeconds(Math.Clamp(site.HeartbeatIntervalSeconds, 15, 300));
+                    site.ConsecutiveFailures = 0;
+                    authErrorAlertedSites.Remove(site.Id);
+                    if (applied > 0 && stale == 0 && rejected == 0)
+                        lastSentSignatureBySite[site.Id] = sig;
+
+                    if (rejected > 0 || stale > 0 || legacyMappings.Count > 0)
+                    {
+                        site.ConnectionState = SiteConnectionState.Degraded;
+                        site.LastStaleReason = stale > 0 ? (primaryStaleReason ?? "unknown") : null;
+                        site.LastFailureDetail = stale > 0
+                            ? (staleDetail ?? $"Estado antigo rejeitado ({stale} antiga(s)).")
+                            : legacyMappings.Count > 0
+                                ? $"{legacyMappings.Count} associação(ões) com ID legado bloqueada(s). Atualize para ID de 4 dígitos (1000–9999)."
+                                : $"Enviado com avisos: {applied} aplicada(s), {stale} antiga(s), {rejected} rejeitada(s).";
+                        site.LastError = legacyMappings.Count > 0
+                            ? $"{legacyMappings.Count} associação(ões) com ID legado bloqueada(s). Atualize para ID de 4 dígitos (1000–9999)."
+                            : $"Enviado com avisos: {applied} aplicada(s), {stale} antiga(s), {rejected} rejeitada(s)."
+                              + (stale > 0 && !string.IsNullOrWhiteSpace(staleDetail) ? $" ({staleDetail})" : "");
+                    }
+                    else
+                    {
+                        site.ConnectionState = site.IsPaused ? SiteConnectionState.Paused : SiteConnectionState.Active;
+                        site.LastError = null;
+                        site.LastStaleReason = null;
+                        site.LastFailureDetail = null;
+                    }
+
+                    string summary = $"{applied} aplicada(s)"
+                        + (stale > 0 ? $", {stale} antiga(s)" : "")
+                        + (rejected > 0 ? $", {rejected} rejeitada(s)" : "")
+                        + (legacyMappings.Count > 0 ? $", {legacyMappings.Count} legado(s) bloqueado(s)" : "");
+                    AppendHistory(site, effectiveActionLabel, rejected == 0 && stale == 0 && legacyMappings.Count == 0, statusCode, summary, applied, stale, rejected + legacyMappings.Count);
+                    await store.SaveAsync(doc, token).ConfigureAwait(false);
+                    _ = safeBody;
+                    RaiseStateChanged();
+
+                    var okSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
+                    immediateResult = new SiteSyncActionResultDto(
+                        rejected == 0 && stale == 0 && legacyMappings.Count == 0,
+                        $"Sincronização concluída: {summary}.",
+                        okSnap.Sites.FirstOrDefault(s => s.Id == site.Id),
+                        okSnap);
                 }
-
-                string summary = $"{applied} aplicada(s)"
-                    + (stale > 0 ? $", {stale} antiga(s)" : "")
-                    + (rejected > 0 ? $", {rejected} rejeitada(s)" : "")
-                    + (legacyMappings.Count > 0 ? $", {legacyMappings.Count} legado(s) bloqueado(s)" : "");
-                AppendHistory(site, actionLabel, rejected == 0 && legacyMappings.Count == 0, statusCode, summary, applied, stale, rejected + legacyMappings.Count);
-                await store.SaveAsync(doc, token).ConfigureAwait(false);
-                _ = safeBody;
-                RaiseStateChanged();
-
-                var okSnap = await GetSnapshotAsync(token).ConfigureAwait(false);
-                return new SiteSyncActionResultDto(rejected == 0 && legacyMappings.Count == 0, $"Sincronização concluída: {summary}.", okSnap.Sites.FirstOrDefault(s => s.Id == site.Id), okSnap);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
             {
@@ -922,7 +1143,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                 foreach (var m in site.Mappings.Where(x => x.Enabled && x.SiteServerId > 0))
                     m.LastError = errMsg;
 
-                AppendHistory(site, actionLabel, false, null, errMsg, 0, 0, payload.Instances.Count);
+                AppendHistory(site, effectiveActionLabel, false, null, errMsg, 0, 0, payload.Instances.Count);
                 await store.SaveAsync(doc, token).ConfigureAwait(false);
                 if (site.ConsecutiveFailures == MaxConsecutiveFastRetries)
                     AlertRaised?.Invoke(site.Name, $"Site '{site.Name}' indisponível após {site.ConsecutiveFailures} falhas de rede.", false);
@@ -935,6 +1156,138 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         finally
         {
             syncGate.Release();
+        }
+
+        if (retryAfterSequenceRecovery)
+            return await SyncSiteInternalAsync(siteId, forceSend: true, forceIpRefresh: false, actionLabel: "Recuperação", allowAutoRecover: false, token).ConfigureAwait(false);
+
+        return immediateResult!;
+    }
+
+    private async Task<HealthReconcileResult> ReconcileSiteWithHealthAsync(
+        SiteIntegrationStoreDocument doc,
+        PersistedSiteIntegrationRecord site,
+        Uri healthUri,
+        string secret,
+        DateTimeOffset now,
+        CancellationToken token)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, healthUri);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+            req.Headers.TryAddWithoutValidation("X-CS2-Installation-Id", site.InstallationId);
+            using var resp = await httpClient.SendAsync(req, token).ConfigureAwait(false);
+            int statusCode = (int)resp.StatusCode;
+            if (!resp.IsSuccessStatusCode)
+                return new HealthReconcileResult(false, false, statusCode, $"GET /health devolveu HTTP {statusCode}.");
+
+            string raw = await resp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            long remoteMaxSeq = 0;
+            bool clockBehind = false;
+            DateTimeOffset? serverTimeUtc = null;
+            DateTimeOffset? maxServerObserved = null;
+            var mappedIds = site.Mappings
+                .Where(m => m.Enabled && SiteIntegrationIdValidator.IsValid(m.SiteServerId))
+                .Select(m => m.SiteServerId)
+                .ToHashSet();
+
+            using (var jdoc = JsonDocument.Parse(raw))
+            {
+                if (jdoc.RootElement.TryGetProperty("server_time_utc", out var stProp) && stProp.ValueKind == JsonValueKind.String
+                    && DateTimeOffset.TryParse(stProp.GetString(), out var parsedServerTime))
+                {
+                    serverTimeUtc = parsedServerTime.ToUniversalTime();
+                    if ((serverTimeUtc.Value - now) > TimeSpan.FromSeconds(30))
+                        clockBehind = true;
+                }
+
+                if (jdoc.RootElement.TryGetProperty("max_accepted_sequence", out var maxProp) && maxProp.ValueKind == JsonValueKind.Number)
+                    remoteMaxSeq = Math.Max(remoteMaxSeq, maxProp.GetInt64());
+
+                if (jdoc.RootElement.TryGetProperty("servers", out var serversProp) && serversProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in serversProp.EnumerateArray())
+                    {
+                        if (!el.TryGetProperty("site_server_id", out var sidProp) || sidProp.ValueKind != JsonValueKind.Number)
+                            continue;
+                        int sid = sidProp.GetInt32();
+                        string? srvInstall = el.TryGetProperty("sync_installation_id", out var instProp) && instProp.ValueKind == JsonValueKind.String
+                            ? instProp.GetString()
+                            : null;
+                        bool sameInstall = string.IsNullOrWhiteSpace(srvInstall)
+                            || string.Equals(srvInstall, site.InstallationId, StringComparison.OrdinalIgnoreCase);
+
+                        long srvSeq = el.TryGetProperty("sync_sequence", out var seqProp) && seqProp.ValueKind == JsonValueKind.Number
+                            ? seqProp.GetInt64()
+                            : 0;
+                        DateTimeOffset? srvObs = el.TryGetProperty("sync_observed_at_utc", out var obsProp) && obsProp.ValueKind == JsonValueKind.String
+                            && DateTimeOffset.TryParse(obsProp.GetString(), out var parsedObs)
+                            ? parsedObs.ToUniversalTime()
+                            : null;
+
+                        if (mappedIds.Contains(sid))
+                        {
+                            if (sameInstall && srvSeq > remoteMaxSeq)
+                                remoteMaxSeq = srvSeq;
+
+                            if (srvObs.HasValue)
+                            {
+                                if (!maxServerObserved.HasValue || srvObs > maxServerObserved)
+                                    maxServerObserved = srvObs;
+                                if (srvObs.Value > now.AddSeconds(30))
+                                    clockBehind = true;
+                            }
+
+                            var mapping = site.Mappings.FirstOrDefault(m => m.SiteServerId == sid);
+                            if (mapping is not null)
+                            {
+                                if (sameInstall && srvSeq > 0)
+                                    mapping.LastAcceptedSequence = Math.Max(mapping.LastAcceptedSequence ?? 0, srvSeq);
+                                if (srvObs.HasValue)
+                                    mapping.LastServerObservedAtUtc = srvObs;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (maxServerObserved.HasValue)
+                site.LastServerObservedAtUtc = maxServerObserved;
+
+            bool advanced = false;
+            if (remoteMaxSeq > site.LastSequence)
+            {
+                long prevSeq = site.LastSequence;
+                site.LastSequence = remoteMaxSeq;
+                site.LastAcceptedSequence = Math.Max(site.LastAcceptedSequence ?? 0, remoteMaxSeq);
+                site.LastReconciledAtUtc = now;
+                advanced = true;
+                AppendHistory(site, "Reconciliação", true, statusCode,
+                    $"Sequência alinhada com o site: local {prevSeq} -> aceite {remoteMaxSeq}.", 0, 0, 0);
+            }
+            else if (remoteMaxSeq > 0)
+            {
+                site.LastAcceptedSequence = Math.Max(site.LastAcceptedSequence ?? 0, remoteMaxSeq);
+                site.LastReconciledAtUtc = now;
+            }
+
+            await store.SaveAsync(doc, token).ConfigureAwait(false);
+
+            if (clockBehind)
+            {
+                string msg = $"Relógio local atrasado face ao site (local {now:O}, site {(serverTimeUtc ?? maxServerObserved):O}). Ajuste a data/hora UTC do Windows.";
+                return new HealthReconcileResult(advanced, true, statusCode, msg);
+            }
+
+            return new HealthReconcileResult(advanced, false, statusCode,
+                advanced
+                    ? $"Sequência reconciliada para {site.LastSequence}."
+                    : $"Sequência local ({site.LastSequence}) já alinhada com o site ({remoteMaxSeq}).");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException)
+        {
+            return new HealthReconcileResult(false, false, null, $"Falha ao reconciliar com /health: {SanitizeWithToken(ex.Message, secret)}");
         }
     }
 
@@ -1058,7 +1411,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
     private static string ComputePayloadSignature(WireSyncPayload payload) =>
         string.Join("|", payload.Instances.Select(i => $"{i.SiteServerId}:{i.Ip}:{i.Port}:{i.PublishedStatus}:{i.ExternalReachability}:{i.ProcessStarted}:{i.Cs2Ready}"));
 
-    private static void AppendHistory(
+    private void AppendHistory(
         PersistedSiteIntegrationRecord site,
         string action,
         bool succeeded,
@@ -1069,7 +1422,7 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         int rejected)
     {
         site.History.Insert(0, new SiteSyncHistoryEntryDto(
-            DateTimeOffset.UtcNow,
+            timeProvider.GetUtcNow(),
             action,
             succeeded,
             statusCode,
@@ -1151,7 +1504,10 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
                 m.LastConfirmedAtUtc,
                 m.LastError,
                 port,
-                requiresMigration);
+                requiresMigration,
+                m.LastAcceptedSequence,
+                m.LastServerObservedAtUtc,
+                m.LastStaleReason);
         }).ToArray();
 
         bool hasPendingIdMigration = mappings.Any(m => m.RequiresIdMigration);
@@ -1193,7 +1549,12 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
             record.LastSequence,
             mappings.Count(m => m.Enabled && SiteIntegrationIdValidator.IsValid(m.SiteServerId)),
             mappings,
-            record.History.ToArray());
+            record.History.ToArray(),
+            record.LastSentSequence,
+            record.LastAcceptedSequence,
+            record.LastConfirmedAtUtc,
+            record.LastStaleReason,
+            record.LastFailureDetail);
     }
 
     private void RaiseStateChanged() => StateChanged?.Invoke();
@@ -1205,6 +1566,8 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
 
         loopTimer?.Dispose();
         debounceTimer?.Dispose();
+        syncOwnerLock?.Dispose();
+        syncOwnerLock = null;
         lifetimeCts.Cancel();
         lifetimeCts.Dispose();
         syncGate.Dispose();
@@ -1214,6 +1577,21 @@ public sealed class SiteIntegrationSyncService : IAsyncDisposable
         AlertRaised = null;
         return ValueTask.CompletedTask;
     }
+
+    private sealed record ParsedSyncResultItem(
+        bool Accepted,
+        string Status,
+        string? Message,
+        string? StaleReason,
+        long? ServerSequence,
+        long? AcceptedSequence,
+        DateTimeOffset? ServerObservedAtUtc);
+
+    private sealed record HealthReconcileResult(
+        bool AdvancedSequence,
+        bool ClockBehind,
+        int? StatusCode,
+        string Message);
 
     private sealed record WireSyncInstancePayload(
         int SiteServerId,

@@ -48,7 +48,10 @@ public sealed record SiteInstanceMappingDto(
     DateTimeOffset? LastConfirmedAtUtc,
     string? LastError,
     int ManagerInstancePort = 0,
-    bool RequiresIdMigration = false);
+    bool RequiresIdMigration = false,
+    long? LastAcceptedSequence = null,
+    DateTimeOffset? LastServerObservedAtUtc = null,
+    string? LastStaleReason = null);
 
 public sealed record SiteLegacyMappingTransitionItem(
     string ManagerInstanceId,
@@ -84,7 +87,12 @@ public sealed record SiteIntegrationDto(
     long LastSequence,
     int PublishedInstancesCount,
     IReadOnlyList<SiteInstanceMappingDto> Mappings,
-    IReadOnlyList<SiteSyncHistoryEntryDto> History);
+    IReadOnlyList<SiteSyncHistoryEntryDto> History,
+    long LastSentSequence = 0,
+    long? LastAcceptedSequence = null,
+    DateTimeOffset? LastConfirmedAtUtc = null,
+    string? LastStaleReason = null,
+    string? LastFailureDetail = null);
 
 public sealed record PublicIpSnapshotDto(
     string? CurrentIp,
