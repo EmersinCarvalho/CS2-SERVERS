@@ -20,6 +20,8 @@ public sealed class PersistedSiteInstanceState
     public string? LastReason { get; set; }
     public DateTimeOffset? LastConfirmedAtUtc { get; set; }
     public string? LastError { get; set; }
+    public string? LastErrorCode { get; set; }
+    public string? LastTechnicalDetail { get; set; }
     public long? LastAcceptedSequence { get; set; }
     public DateTimeOffset? LastServerObservedAtUtc { get; set; }
     public string? LastStaleReason { get; set; }
@@ -47,6 +49,8 @@ public sealed class PersistedSiteIntegrationRecord
     public DateTimeOffset? LastServerObservedAtUtc { get; set; }
     public string? LastStaleReason { get; set; }
     public string? LastFailureDetail { get; set; }
+    public bool IsBuiltInMixCs2 { get; set; }
+    public string? LastErrorCode { get; set; }
     public DateTimeOffset? LastReconciledAtUtc { get; set; }
     public List<PersistedSiteInstanceState> Mappings { get; set; } = [];
     public List<SiteSyncHistoryEntryDto> History { get; set; } = [];

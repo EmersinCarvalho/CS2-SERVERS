@@ -121,16 +121,17 @@ public sealed class Stage167CVisualIntegrationTests
                 ResolvedAtUtc: null,
                 TargetModule: "Automations");
 
-            view.ApplyResponse(new NotificationQueryResponse([item], 1, 1, 1, 0, 0, 1, 80, 1));
-            var badge = Assert.IsType<TextBlock>(view.FindName("SummaryBadgeText"));
-            Assert.Contains("1 não lidas", badge.Text);
-            Assert.Contains("1 críticas", badge.Text);
+            view.ApplyResponse(new NotificationQueryResponse([item], 1, 1, 1, 0, 0, 1, 80, 1, ActiveProblemsCount: 1));
+            var badge = Assert.IsType<TextBlock>(view.FindName("UnreadBadgeText"));
+            Assert.Contains("1 não lida", badge.Text);
+            var activeBadge = Assert.IsType<TextBlock>(view.FindName("ActiveProblemsText"));
+            Assert.Contains("1 problema ativo", activeBadge.Text);
 
             var list = Assert.IsType<ListBox>(view.FindName("NotificationsList"));
             Assert.Single(list.Items);
             var vm = Assert.IsType<NotificationListItemView>(list.Items[0]!);
-            Assert.Equal("2x", vm.OccurrenceBadge);
-            Assert.True(vm.CanMarkRead);
+            Assert.Equal("× 2", vm.OccurrenceBadge);
+            Assert.Equal(Visibility.Visible, vm.MarkReadVisibility);
             Assert.Equal("Automations", vm.TargetModule);
 
             var markAllBtn = Assert.IsType<Button>(view.FindName("MarkAllReadBtn"));

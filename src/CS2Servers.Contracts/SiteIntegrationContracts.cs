@@ -51,7 +51,9 @@ public sealed record SiteInstanceMappingDto(
     bool RequiresIdMigration = false,
     long? LastAcceptedSequence = null,
     DateTimeOffset? LastServerObservedAtUtc = null,
-    string? LastStaleReason = null);
+    string? LastStaleReason = null,
+    string? LastErrorCode = null,
+    string? LastTechnicalDetail = null);
 
 public sealed record SiteLegacyMappingTransitionItem(
     string ManagerInstanceId,
@@ -92,7 +94,9 @@ public sealed record SiteIntegrationDto(
     long? LastAcceptedSequence = null,
     DateTimeOffset? LastConfirmedAtUtc = null,
     string? LastStaleReason = null,
-    string? LastFailureDetail = null);
+    string? LastFailureDetail = null,
+    bool IsBuiltInMixCs2 = false,
+    string? LastErrorCode = null);
 
 public sealed record PublicIpSnapshotDto(
     string? CurrentIp,
@@ -127,7 +131,14 @@ public sealed record SaveSiteIntegrationRequest(
 
 public sealed record SiteIntegrationActionRequest(
     string SiteId,
-    bool? Paused = null);
+    bool? Paused = null,
+    string? InstanceId = null);
+
+public sealed record ValidateAndUpdateCredentialRequest(
+    string SiteId,
+    string ApiUrl,
+    string InstallationId,
+    string CandidateToken);
 
 public sealed record SiteSyncActionResultDto(
     bool Succeeded,

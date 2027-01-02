@@ -5,7 +5,6 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -22,324 +21,242 @@
             </DockPanel>
         </Border>
 
-        <!-- Barra de estado global (IP público + Worker 24/7 + Atualizar) -->
-        <Border Grid.Row="1" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-                BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
-            <DockPanel LastChildFill="True">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button x:Name="RefreshBtn" Content="Atualizar" Padding="11,5" FontSize="12" Click="OnRefreshClick"
-                            AutomationProperties.AutomationId="IntegrationsRefreshBtn"/>
-                </StackPanel>
-
-                <WrapPanel VerticalAlignment="Center">
-                    <Border CornerRadius="6" Padding="9,3" Margin="0,2,12,2" Background="{StaticResource BgInput}"
-                            BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
-                        <StackPanel Orientation="Horizontal">
-                            <Ellipse x:Name="WorkerStatusDot" Width="8" Height="8" Fill="{StaticResource TextTertiary}"
-                                     VerticalAlignment="Center" Margin="0,0,7,0"/>
-                            <TextBlock x:Name="WorkerStatusText" Text="Worker: —" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimary}"
-                                       AutomationProperties.AutomationId="IntegrationsWorkerStatusText"/>
-                        </StackPanel>
-                    </Border>
-
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,12,2">
-                        <TextBlock Text="IP público:" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
-                        <TextBlock x:Name="PublicIpText" Text="Ainda não verificado" FontSize="12" FontFamily="Consolas"
-                                   FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"
-                                   AutomationProperties.AutomationId="IntegrationsPublicIpText"/>
-                    </StackPanel>
-
-                    <TextBlock x:Name="PublicIpNoteText" FontSize="11.5" Foreground="{StaticResource TextTertiary}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2,0,2"/>
-                </WrapPanel>
-            </DockPanel>
-        </Border>
-
-        <!-- Conteúdo principal com scroll -->
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
-                <!-- Cartão inicial Dotrak quando nenhum site está configurado -->
-                <Border x:Name="EmptyDotrakCard" Background="{StaticResource BgCard}"
+
+                <!-- ÁREA 1 — INTEGRAÇÃO MIXCS2.PT (card horizontal compacto) -->
+                <Border x:Name="MixCs2Card" Background="{StaticResource BgCard}"
                         BorderBrush="{StaticResource BorderDefault}" BorderThickness="1"
-                        CornerRadius="10" Padding="20,18" Margin="0,0,0,12" Visibility="Collapsed"
-                        AutomationProperties.AutomationId="IntegrationsEmptyDotrakCard">
-                    <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Right" Content="Configurar Dotrak" Style="{StaticResource PrimaryButton}"
-                                Padding="14,8" FontSize="12.5" VerticalAlignment="Center" Margin="16,0,0,0"
-                                Click="OnConfigureDotrakClick"
-                                AutomationProperties.AutomationId="ConfigureDotrakBtn"/>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="Dotrak" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                            <TextBlock Text="Não configurado · Sincronize automaticamente o IP:porta e o estado Online/Offline de cada servidor CS2 através do Worker 24/7."
-                                       FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                            <TextBlock Text="Credenciais protegidas localmente por Windows DPAPI (CurrentUser). Apenas ligações HTTPS são aceites."
-                                       FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
+                        CornerRadius="10" Padding="18,14" Margin="0,0,0,12"
+                        AutomationProperties.AutomationId="IntegrationsMixCs2Card">
+                    <StackPanel>
+                        <DockPanel LastChildFill="True">
+                            <!-- Lado direito: Switch + Engrenagem + Testar + Sincronizar -->
+                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,0,0">
+                                <CheckBox x:Name="MixEnableSwitch" Style="{StaticResource ToggleSwitchStyle}"
+                                          Content="Ativar integração" Foreground="{StaticResource TextPrimary}"
+                                          FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,2,12,2"
+                                          Click="OnMixEnableSwitchClick"
+                                          AutomationProperties.AutomationId="MixCs2EnableSwitch"/>
+                                <Button x:Name="MixAdvancedBtn" Content="&#xE713;" FontFamily="Segoe MDL2 Assets"
+                                        FontSize="14" Width="32" Height="32" Padding="0" Margin="0,2,6,2"
+                                        ToolTip="Configurações avançadas da integração"
+                                        Click="OnMixAdvancedClick"
+                                        AutomationProperties.AutomationId="MixCs2AdvancedBtn"/>
+                                <Button x:Name="MixTestBtn" Content="Testar ligação" Padding="11,6" FontSize="12"
+                                        Margin="0,2,6,2" Click="OnMixTestClick"
+                                        AutomationProperties.AutomationId="MixCs2TestBtn"/>
+                                <Button x:Name="MixSyncBtn" Content="Sincronizar agora" Style="{StaticResource PrimaryButton}"
+                                        Padding="12,6" FontSize="12" Margin="0,2,0,2" Click="OnMixSyncClick"
+                                        AutomationProperties.AutomationId="MixCs2SyncBtn"/>
+                            </WrapPanel>
+
+                            <!-- Lado esquerdo: Emblema + Nome + Descrição + Badge -->
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Width="42" Height="42" CornerRadius="10" Margin="0,0,12,0"
+                                        Background="#1A5EEAD4" BorderBrush="{StaticResource AccentPrimary}" BorderThickness="1">
+                                    <TextBlock Text="M2" FontSize="15" FontWeight="Bold"
+                                               Foreground="{StaticResource AccentPrimary}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="MixSiteNameText" Text="MixCS2.pt" FontSize="16" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0"/>
+                                        <Border x:Name="MixStateBadge" CornerRadius="5" Padding="8,2" VerticalAlignment="Center"
+                                                Background="#1A94A3B8">
+                                            <TextBlock x:Name="MixStateBadgeText" Text="Desativado" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextSecondary}"
+                                                       AutomationProperties.AutomationId="MixCs2StateBadge"/>
+                                        </Border>
+                                    </WrapPanel>
+                                    <TextBlock Text="Sincronização automática de servidores" FontSize="12"
+                                               Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Linha compacta de indicadores -->
+                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0"
+                                Margin="0,12,0,0" Padding="0,10,0,0">
+                            <WrapPanel>
+                                <Border CornerRadius="6" Padding="8,3" Margin="0,2,10,2" Background="{StaticResource BgInput}"
+                                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="WorkerStatusDot" Width="7" Height="7" Fill="{StaticResource TextTertiary}"
+                                                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock x:Name="WorkerStatusText" Text="Worker: —" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimary}"
+                                                   AutomationProperties.AutomationId="IntegrationsWorkerStatusText"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
+                                    <TextBlock Text="Última sincronização: " FontSize="11.5" Foreground="{StaticResource TextTertiary}"/>
+                                    <TextBlock x:Name="MixLastSyncText" Text="—" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimary}"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
+                                    <TextBlock Text="Próxima: " FontSize="11.5" Foreground="{StaticResource TextTertiary}"/>
+                                    <TextBlock x:Name="MixNextSyncText" Text="—" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimary}"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
+                                    <TextBlock Text="Servidores associados: " FontSize="11.5" Foreground="{StaticResource TextTertiary}"/>
+                                    <TextBlock x:Name="MixAssociatedCountText" Text="0" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource AccentPrimary}"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,2">
+                                    <TextBlock Text="Online: " FontSize="11.5" Foreground="{StaticResource TextTertiary}"/>
+                                    <TextBlock x:Name="MixOnlineCountText" Text="0" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource StatusSuccess}"/>
+                                </StackPanel>
+                            </WrapPanel>
+                        </Border>
+
+                        <!-- Aviso compacto de credencial ausente / erro de ligação -->
+                        <Border x:Name="MixAlertBanner" CornerRadius="6" Padding="10,7" Margin="0,10,0,0"
+                                Background="{StaticResource StatusWarningSubtle}" BorderBrush="{StaticResource StatusWarning}"
+                                BorderThickness="1" Visibility="Collapsed">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="MixAlertActionBtn" DockPanel.Dock="Right" Content="Configurar" Padding="10,4"
+                                        FontSize="11.5" Margin="10,0,0,0" Click="OnMixAdvancedClick"/>
+                                <TextBlock x:Name="MixAlertText" FontSize="11.5" Foreground="{StaticResource StatusWarning}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
                 </Border>
 
-                <!-- Cartões de sites configurados (Dotrak e eventuais outros sites) -->
-                <ItemsControl x:Name="SitesCardsList" AutomationProperties.AutomationId="IntegrationsSitesList">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel Orientation="Horizontal"/>
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border x:Name="SiteCard" Width="{Binding CardWidth}" Margin="0,0,12,12"
-                                    Background="{StaticResource BgCard}"
-                                    BorderBrush="{Binding CardBorderBrush}" BorderThickness="1"
-                                    CornerRadius="10" Padding="16,14" Cursor="Hand"
-                                    Tag="{Binding}" MouseLeftButtonUp="OnSiteCardClick">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,10">
-                                        <Border DockPanel.Dock="Right" CornerRadius="5" Padding="8,2"
-                                                Background="{Binding StateBadgeBg}" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold"
-                                                       Foreground="{Binding StateBadgeFg}"/>
-                                        </Border>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Name}" FontSize="15.5" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding ApiHostDisplay}" FontSize="11.5" FontFamily="Consolas"
-                                                       Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DockPanel>
+                <!-- ÁREA 2 — SERVIDORES ASSOCIADOS (tabela inline direta) -->
+                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                        BorderThickness="1" CornerRadius="10" Padding="16,14" Margin="0,0,0,12"
+                        AutomationProperties.AutomationId="IntegrationsServersCard">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="SaveChangesBtn" Content="Guardar alterações" Style="{StaticResource PrimaryButton}"
+                                        Padding="13,6" FontSize="12" Visibility="Collapsed" Margin="0,0,8,0"
+                                        Click="OnSaveChangesClick"
+                                        AutomationProperties.AutomationId="IntegrationsSaveChangesBtn"/>
+                                <Button x:Name="RefreshBtn" Content="Atualizar" Padding="10,6" FontSize="12"
+                                        Click="OnRefreshClick"
+                                        AutomationProperties.AutomationId="IntegrationsRefreshBtn"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Servidores associados" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock Text="Introduz o ID Dotrak de 4 dígitos (1000–9999) e ativa a sincronização diretamente na tabela."
+                                           FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
 
-                                    <Grid Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Última confirmação real" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding LastSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="Próximo heartbeat" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding NextSyncText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        </StackPanel>
-                                    </Grid>
+                        <TextBlock x:Name="PendingValidationText" FontSize="11.5" Foreground="{StaticResource StatusError}"
+                                   TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="IntegrationsValidationText"/>
 
-                                    <Grid Margin="0,0,0,10">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Última sequência enviada" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding LastSentSequenceText}" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="Última sequência aceite" FontSize="10.5" Foreground="{StaticResource TextTertiary}"/>
-                                            <TextBlock Text="{Binding LastAcceptedSequenceText}" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold" Foreground="{StaticResource AccentPrimary}"/>
-                                        </StackPanel>
-                                    </Grid>
+                        <!-- Cabeçalho da tabela -->
+                        <Border Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}"
+                                BorderThickness="1" CornerRadius="6" Padding="12,6" Margin="0,0,0,6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.45*"/>
+                                    <ColumnDefinition Width="0.65*"/>
+                                    <ColumnDefinition Width="0.95*"/>
+                                    <ColumnDefinition Width="0.85*"/>
+                                    <ColumnDefinition Width="1.5*"/>
+                                    <ColumnDefinition Width="0.95*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="SERVIDOR" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="1" Text="PORTA" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="2" Text="ID DOTRAK" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="3" Text="SINCRONIZAÇÃO" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="4" Text="ESTADO" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="5" Text="ÚLTIMA CONFIRMAÇÃO" Style="{StaticResource NavGroupLabel}" Margin="0"/>
+                                <TextBlock Grid.Column="6" Text="AÇÕES" Style="{StaticResource NavGroupLabel}" Margin="0" MinWidth="68"/>
+                            </Grid>
+                        </Border>
 
-                                    <TextBlock Text="{Binding SummaryLine}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10"/>
+                        <!-- Estado vazio -->
+                        <Border x:Name="NoInstancesPanel" Background="{StaticResource BgInput}"
+                                BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                                CornerRadius="8" Padding="20,18" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="IntegrationsNoServersPanel">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="Nenhuma instância local encontrada." FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Center"/>
+                                <TextBlock Text="Cria um servidor CS2 no Dashboard para o associar ao MixCS2.pt."
+                                           FontSize="11.5" Foreground="{StaticResource TextSecondary}"
+                                           HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </Border>
 
-                                    <Border Background="{StaticResource StatusErrorSubtle}" CornerRadius="6" Padding="8,5" Margin="0,0,0,10">
-                                        <Border.Style>
-                                            <Style TargetType="Border">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding HasError}" Value="False">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Border.Style>
-                                        <TextBlock Text="{Binding ErrorText}" FontSize="11" Foreground="{StaticResource StatusError}" TextWrapping="Wrap"/>
-                                    </Border>
+                        <!-- Linhas editáveis geradas em código-fonte -->
+                        <StackPanel x:Name="ServerRowsPanel" AutomationProperties.AutomationId="IntegrationsServerRowsPanel"/>
+                    </StackPanel>
+                </Border>
 
-                                    <WrapPanel>
-                                        <Button Content="Testar ligação" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
-                                                Tag="{Binding}" Click="OnTestSiteClick"/>
-                                        <Button Content="Sincronizar agora" Style="{StaticResource PrimaryButton}"
-                                                Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
-                                                Tag="{Binding}" Click="OnSyncSiteClick"/>
-                                        <Button Content="Recuperar sincronização" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
-                                                Tag="{Binding}" Click="OnRecoverSiteSyncClick"
-                                                AutomationProperties.AutomationId="IntegrationsRecoverSyncBtn"/>
-                                        <Button Content="{Binding PauseButtonLabel}" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
-                                                Tag="{Binding}" Click="OnTogglePauseSiteClick"/>
-                                        <Button Content="Editar" Padding="9,5" FontSize="11.5" Margin="0,2,6,2"
-                                                Tag="{Binding}" Click="OnEditSiteClick"/>
-                                        <Button Content="Remover" Style="{StaticResource DangerButton}"
-                                                Padding="9,5" FontSize="11.5" Margin="0,2,0,2"
-                                                Tag="{Binding}" Click="OnDeleteSiteClick"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-
-                <!-- Detalhe do site selecionado: Instâncias publicadas + Histórico -->
-                <StackPanel x:Name="SelectedSiteDetailPanel" Visibility="Collapsed" Margin="0,4,0,0">
-                    <TextBlock x:Name="SelectedSiteHeaderText" Text="DETALHES DA INTEGRAÇÃO"
-                               Style="{StaticResource NavGroupLabel}" Margin="0,0,0,6"/>
-
-                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-                            BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,0,0,12">
-                        <StackPanel>
-                            <TextBlock Text="Instâncias publicadas" FontSize="13.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
-                            <Border x:Name="LegacyMigrationWarningBanner" Background="{StaticResource StatusWarningSubtle}"
-                                    BorderBrush="{StaticResource StatusWarning}" BorderThickness="1"
-                                    CornerRadius="7" Padding="10,7" Margin="0,0,0,8" Visibility="Collapsed"
-                                    AutomationProperties.AutomationId="IntegrationsLegacyWarningBanner">
-                                <TextBlock x:Name="LegacyMigrationWarningText" FontSize="11.5"
-                                           Foreground="{StaticResource StatusWarning}" TextWrapping="Wrap"
-                                           Text="Associações legadas (#1/#2) bloqueadas até confirmar o novo ID Dotrak de 4 dígitos (1000–9999) em Editar."/>
-                            </Border>
-                            <TextBlock x:Name="NoMappingsText" Text="Nenhuma instância selecionada para publicação neste site."
-                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Visibility="Collapsed"/>
-                            <ItemsControl x:Name="MappingsList" AutomationProperties.AutomationId="IntegrationsMappingsList">
+                <!-- ÁREA 3 — HISTÓRICO DE SINCRONIZAÇÃO (compacto e recolhível) -->
+                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
+                        BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
+                    <Expander x:Name="HistoryExpander" IsExpanded="False" Foreground="{StaticResource TextPrimary}"
+                              AutomationProperties.AutomationId="IntegrationsHistoryExpander">
+                        <Expander.Header>
+                            <DockPanel LastChildFill="True">
+                                <TextBlock x:Name="HistorySummaryHeaderText" Text="Histórico de sincronização"
+                                           FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                                           VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Expander.Header>
+                        <StackPanel Margin="0,10,0,0">
+                            <DockPanel Margin="0,0,0,8">
+                                <Button DockPanel.Dock="Right" Content="Ver histórico completo" Padding="10,4" FontSize="11.5"
+                                        Click="OnViewFullHistoryClick"
+                                        AutomationProperties.AutomationId="IntegrationsFullHistoryBtn"/>
+                                <TextBlock x:Name="HistoryCaptionText" Text="Sem eventos registados."
+                                           FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <ItemsControl x:Name="HistoryList" AutomationProperties.AutomationId="IntegrationsHistoryList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}"
-                                                BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,6">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="1.4*"/>
-                                                    <ColumnDefinition Width="0.9*"/>
-                                                    <ColumnDefinition Width="1.0*"/>
-                                                    <ColumnDefinition Width="0.8*"/>
-                                                    <ColumnDefinition Width="1.2*"/>
-                                                    <ColumnDefinition Width="0.95*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                                                    <TextBlock Text="{Binding InstanceTitle}" FontSize="12.5" FontWeight="SemiBold"
-                                                               Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock Text="{Binding MappingSubtitle}" FontSize="11" FontFamily="Consolas"
-                                                               Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"/>
-                                                    <Border CornerRadius="4" Padding="6,2" Margin="0,5,0,0" HorizontalAlignment="Left"
-                                                            Background="{Binding RetakeBadgeBg}">
-                                                        <Border.Style>
-                                                            <Style TargetType="Border">
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
-                                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </Border.Style>
-                                                        <TextBlock Text="{Binding RetakeHeadline}" FontSize="10.5" FontWeight="SemiBold"
-                                                                   Foreground="{Binding RetakeBadgeFg}"/>
-                                                    </Border>
-                                                    <TextBlock Text="{Binding RetakeSubline}" FontSize="10.5"
-                                                               Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"
-                                                               Margin="0,2,0,0">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
-                                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                </StackPanel>
-                                                <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                        CornerRadius="5" Padding="8,3" Margin="0,0,8,0"
-                                                        Background="{Binding DotrakIdBadgeBg}"
-                                                        BorderBrush="{Binding DotrakIdBadgeBorder}" BorderThickness="1">
-                                                    <TextBlock Text="{Binding DotrakIdLabel}" FontSize="11" FontFamily="Consolas"
-                                                               FontWeight="SemiBold" Foreground="{Binding DotrakIdBadgeFg}"/>
-                                                </Border>
-                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
-                                                    <TextBlock Text="IP:porta enviado" FontSize="10" Foreground="{StaticResource TextTertiary}"/>
-                                                    <TextBlock Text="{Binding Endpoint}" FontSize="12" FontFamily="Consolas" Foreground="{StaticResource TextPrimary}"/>
-                                                </StackPanel>
-                                                <Border Grid.Column="3" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                        CornerRadius="5" Padding="7,2" Background="{Binding StatusBg}">
-                                                    <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold"
-                                                               Foreground="{Binding StatusFg}"/>
-                                                </Border>
-                                                <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="6,0,8,0">
-                                                    <TextBlock Text="{Binding SignalsText}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
-                                                    <TextBlock Text="{Binding RetakeMetaLine}" FontSize="10.5" Foreground="{StaticResource TextTertiary}" TextWrapping="Wrap">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
-                                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <TextBlock Text="{Binding ErrorText}" FontSize="10.5" Foreground="{StaticResource StatusError}" TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                                <StackPanel Grid.Column="5" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                                    <TextBlock Text="Última confirmação" FontSize="10" Foreground="{StaticResource TextTertiary}" HorizontalAlignment="Right"/>
-                                                    <TextBlock Text="{Binding ConfirmedText}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Right"/>
-                                                </StackPanel>
-                                                <Button Grid.Column="6" Content="⋮" Style="{StaticResource GhostButton}"
-                                                        Width="28" Height="28" Padding="0" FontSize="14"
-                                                        VerticalAlignment="Center" Margin="6,0,0,0"
-                                                        ToolTip="Ações de Retake automático"
-                                                        Tag="{Binding}" Click="OnMappingActionsMenuClick"
-                                                        AutomationProperties.Name="Menu de ações do Retake automático"/>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Histórico resumido (compacto: máximo 5 eventos recentes com agrupamento de heartbeats) -->
-                    <Border x:Name="HistorySummaryCard" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderDefault}"
-                            BorderThickness="1" CornerRadius="10" Padding="14,10"
-                            AutomationProperties.AutomationId="IntegrationsHistoryCard">
-                        <StackPanel>
-                            <DockPanel LastChildFill="True" Margin="0,0,0,6">
-                                <Button x:Name="OpenFullHistoryBtn" DockPanel.Dock="Right"
-                                        Content="Ver histórico completo" Padding="10,4" FontSize="11.5"
-                                        VerticalAlignment="Center" Margin="10,0,0,0"
-                                        Click="OnOpenFullHistoryClick"
-                                        AutomationProperties.Name="Ver histórico completo"
-                                        AutomationProperties.AutomationId="IntegrationsFullHistoryBtn"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="Histórico resumido de sincronização" FontSize="13" FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock x:Name="HistorySummaryCountText" FontSize="11"
-                                               Foreground="{StaticResource TextTertiary}"
-                                               TextTrimming="CharacterEllipsis"
-                                               AutomationProperties.AutomationId="IntegrationsHistoryCountText"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <TextBlock x:Name="NoHistoryText" Text="Ainda sem envios registados para esta integração."
-                                       FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,2" Visibility="Collapsed"/>
-                            <ItemsControl x:Name="SyncHistoryList" AutomationProperties.AutomationId="IntegrationsHistoryList">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="4,5">
+                                                BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,4">
                                             <DockPanel LastChildFill="True">
                                                 <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="11"
-                                                           FontFamily="Consolas"
-                                                           Foreground="{StaticResource TextTertiary}" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                                                <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,1" Margin="0,0,8,0"
-                                                        Background="{Binding BadgeBg}" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Action}" FontSize="10.5" FontWeight="SemiBold"
-                                                               Foreground="{Binding BadgeFg}"/>
-                                                </Border>
-                                                <TextBlock Text="{Binding Summary}" ToolTip="{Binding Summary}" FontSize="12"
-                                                           Foreground="{StaticResource TextPrimary}"
-                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                           FontFamily="Consolas" Foreground="{StaticResource TextTertiary}"
+                                                           VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border CornerRadius="4" Padding="6,1" Margin="0,0,8,0" Background="{Binding BadgeBg}">
+                                                        <TextBlock Text="{Binding Action}" FontSize="10.5" FontWeight="SemiBold" Foreground="{Binding BadgeFg}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Summary}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
                                             </DockPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </StackPanel>
-                    </Border>
+                    </Expander>
+                </Border>
+
+                <!-- Integrações personalizadas (opção secundária) -->
+                <StackPanel x:Name="CustomSitesSection" Margin="0,0,0,8">
+                    <DockPanel Margin="2,0,2,6">
+                        <Button DockPanel.Dock="Right" Content="Adicionar integração personalizada"
+                                Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5"
+                                Click="OnAddCustomSiteClick"
+                                AutomationProperties.AutomationId="IntegrationsAddCustomBtn"/>
+                        <TextBlock x:Name="CustomSitesHeader" Text="Outras integrações" FontSize="11.5"
+                                   Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    </DockPanel>
+                    <StackPanel x:Name="CustomSitesPanel"/>
                 </StackPanel>
+
             </StackPanel>
         </ScrollViewer>
     </Grid>

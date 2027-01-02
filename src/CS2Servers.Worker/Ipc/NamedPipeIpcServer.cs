@@ -717,6 +717,11 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
                     bool ok = await engine.Notifications.ResolveByKeyAsync(req.DeduplicationKey, "Resolvido manualmente", token).ConfigureAwait(false);
                     return Serialize(new GenericActionResponse(ok, ok ? "Alerta resolvido." : "Nenhum alerta ativo correspondente."));
                 }
+                if (req.Action.Equals("ClearResolved", StringComparison.OrdinalIgnoreCase))
+                {
+                    int removed = await engine.Notifications.ClearResolvedAsync(token).ConfigureAwait(false);
+                    return Serialize(new GenericActionResponse(true, $"{removed} notificação(ões) resolvida(s) limpa(s)."));
+                }
                 if (req.Action.Equals("SaveRetention", StringComparison.OrdinalIgnoreCase) && req.Retention is not null)
                 {
                     var saved = await engine.Notifications.SaveRetentionSettingsAsync(req.Retention, token).ConfigureAwait(false);
@@ -796,17 +801,20 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             case IpcCommands.RecoverSiteIntegrationSync:
                 return Serialize(await engine.RecoverSiteIntegrationSyncAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
 
-            case IpcCommands.GetAutomaticRetakeSnapshot:
-                return Serialize(await engine.GetAutomaticRetakeSnapshotAsync(token).ConfigureAwait(false));
+            case IpcCommands.SyncSiteInstanceNow:
+            {
+                var req = Deserialize<SiteIntegrationActionRequest>(payloadJson);
+                return Serialize(await engine.SyncSiteInstanceNowAsync(req.SiteId, req.InstanceId ?? string.Empty, token).ConfigureAwait(false));
+            }
 
-            case IpcCommands.SaveAutomaticRetakeConfig:
-                return Serialize(await engine.SaveAutomaticRetakeConfigAsync(Deserialize<SaveAutomaticRetakeConfigRequest>(payloadJson), token).ConfigureAwait(false));
+            case IpcCommands.TestSiteInstance:
+            {
+                var req = Deserialize<SiteIntegrationActionRequest>(payloadJson);
+                return Serialize(await engine.TestSiteInstanceAsync(req.SiteId, req.InstanceId ?? string.Empty, token).ConfigureAwait(false));
+            }
 
-            case IpcCommands.ValidateAutomaticRetakeConfig:
-                return Serialize(await engine.ValidateAutomaticRetakeConfigAsync(Deserialize<SaveAutomaticRetakeConfigRequest>(payloadJson), token).ConfigureAwait(false));
-
-            case IpcCommands.ExecuteAutomaticRetakeAction:
-                return Serialize(await engine.ExecuteAutomaticRetakeActionAsync(Deserialize<AutomaticRetakeActionRequest>(payloadJson), token).ConfigureAwait(false));
+            case IpcCommands.ValidateAndUpdateSiteCredential:
+                return Serialize(await engine.ValidateAndUpdateSiteCredentialAsync(Deserialize<ValidateAndUpdateCredentialRequest>(payloadJson), token).ConfigureAwait(false));
 
             case IpcCommands.SetAutomationPause:
             {
@@ -932,8 +940,7 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
         IpcCommands.ComponentUpdateAction or
         IpcCommands.StartInstance or
         IpcCommands.StopInstance or
-        IpcCommands.RestartInstance or
-        IpcCommands.ExecuteAutomaticRetakeAction;
+        IpcCommands.RestartInstance;
 
     private static InstanceRuntimeDto MapRuntimeDto(CS2Servers.Core.Operations.InstanceRuntimeSnapshot s, InstanceIntentRecord? intent) => new(
         s.InstanceId,

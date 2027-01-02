@@ -59,7 +59,6 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     private readonly TimeSpan reconciledPollInterval;
     private readonly Func<string, Task<InstanceMapRotation?>>? resolveRotation;
     private Func<string, bool>? isStartBlockedByMaintenance;
-    private Func<string, InstanceRuntimeLaunchOverlay?>? resolveLaunchOverlay;
     private readonly ConcurrentDictionary<string, ManagedRuntime> runtimes = new(StringComparer.Ordinal);
     private bool disposed;
 
@@ -89,8 +88,6 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     }
 
     public void SetMaintenanceStartGuard(Func<string, bool>? guard) => isStartBlockedByMaintenance = guard;
-
-    public void SetLaunchOverlayResolver(Func<string, InstanceRuntimeLaunchOverlay?>? resolver) => resolveLaunchOverlay = resolver;
 
     public InstanceRuntimeSnapshot GetSnapshot(string instanceId) =>
         runtimes.TryGetValue(instanceId, out var runtime) ? ReadSnapshot(runtime) : InstanceRuntimeSnapshot.Initial(instanceId);
@@ -484,27 +481,11 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             }
 
             string rconPassword = await ServerConfigGenerator.GetOrCreateRconPasswordAsync(installation.Root, id, startCts.Token);
-            InstanceRuntimeLaunchOverlay? launchOverlay = resolveLaunchOverlay?.Invoke(id);
-            InstanceLaunchProfile effectiveProfile = ServerConfigGenerator.ApplyOverlay(profile, launchOverlay);
             InstanceMapRotation? rotation = resolveRotation is not null ? await resolveRotation(id) : null;
-            bool preferOverlayMap = !string.IsNullOrWhiteSpace(launchOverlay?.Map);
-            InstanceMapRotation? effectiveRotation = preferOverlayMap ? null : rotation;
-            await ServerConfigGenerator.WriteServerCfgAsync(installation.BaseDirectory, installation.Root, effectiveProfile, rconPassword, startCts.Token, effectiveRotation);
+            await ServerConfigGenerator.WriteServerCfgAsync(installation.BaseDirectory, installation.Root, profile, rconPassword, startCts.Token, rotation);
 
-            var pluginFilter = launchOverlay?.ExcludePluginNames is { Count: > 0 }
-                ? new PluginMaterializationFilter(launchOverlay.ExcludePluginNames)
-                : null;
-            string? cssBasePathRelative = InstancePluginRuntimeMaterializer.MaterializeForInstance(installation, id, pluginFilter);
-            var args = ServerConfigGenerator.BuildLaunchArguments(
-                effectiveProfile.Instance,
-                rconPassword,
-                effectiveRotation,
-                cssBasePathRelative,
-                launchOverlay?.GameAlias,
-                preferOverlayMap);
-            if (launchOverlay is not null)
-                OutputReceived?.Invoke(id, $"Perfil de arranque aplicado (overlay): {launchOverlay.ProfileLabel}" +
-                    (launchOverlay.ExcludePluginNames is { Count: > 0 } ? $" | plugins excluídos: {string.Join(", ", launchOverlay.ExcludePluginNames)}" : ""), false);
+            string? cssBasePathRelative = InstancePluginRuntimeMaterializer.MaterializeForInstance(installation, id);
+            var args = ServerConfigGenerator.BuildLaunchArguments(profile.Instance, rconPassword, rotation, cssBasePathRelative);
             if (!string.IsNullOrWhiteSpace(cssBasePathRelative))
             {
                 OutputReceived?.Invoke(id, $"Plugins isolados materializados em: {cssBasePathRelative}", false);
@@ -542,9 +523,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 instanceLease = null;
                 runtime.ExitTcs = exitTcs;
                 runtime.ReadinessCts = readinessCts;
-                runtime.ActiveRotation = effectiveRotation;
+                runtime.ActiveRotation = rotation;
                 runtime.ActiveRconPassword = rconPassword;
-                runtime.CurrentMap = effectiveRotation?.InitialMap ?? effectiveProfile.Instance.Map;
+                runtime.CurrentMap = rotation?.InitialMap ?? profile.Instance.Map;
                 runtime.PendingAddonId = null;
                 runtime.IntermissionAdvanceScheduled = false;
             }

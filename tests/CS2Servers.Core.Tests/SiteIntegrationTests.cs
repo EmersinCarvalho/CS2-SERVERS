@@ -364,7 +364,7 @@ public sealed class SiteIntegrationTests : IDisposable
             [new SiteInstanceMappingInput("lab-01", invalidId, true)]));
 
         Assert.False(res.Succeeded);
-        Assert.Empty((await svc.GetSnapshotAsync()).Sites);
+        Assert.DoesNotContain((await svc.GetSnapshotAsync()).Sites, s => !s.IsBuiltInMixCs2);
     }
 
     [Fact]
@@ -389,7 +389,7 @@ public sealed class SiteIntegrationTests : IDisposable
 
         Assert.False(res.Succeeded);
         Assert.Contains("duplicado", res.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty((await svc.GetSnapshotAsync()).Sites);
+        Assert.DoesNotContain((await svc.GetSnapshotAsync()).Sites, s => !s.IsBuiltInMixCs2);
     }
 
     [Fact]
@@ -449,7 +449,7 @@ public sealed class SiteIntegrationTests : IDisposable
         var snap = await svc.GetSnapshotAsync();
         var site = Assert.Single(snap.Sites);
         Assert.Equal(SiteConnectionState.Degraded, site.ConnectionState);
-        Assert.Equal("Requer migração de ID", site.ConnectionStatusLabel);
+        Assert.Equal("Ligação degradada", site.ConnectionStatusLabel);
         Assert.All(site.Mappings, m => Assert.True(m.RequiresIdMigration));
         Assert.Equal(27019, site.Mappings.Single(m => m.ManagerInstanceId == "server-2b67eb61538f").ManagerInstancePort);
         Assert.Equal(27015, site.Mappings.Single(m => m.ManagerInstanceId == "server-71070503d9d8").ManagerInstancePort);
@@ -539,7 +539,8 @@ public sealed class SiteIntegrationTests : IDisposable
         var first = await svc.SyncNowAsync(save.Site!.Id, forceIpRefresh: true);
         Assert.False(first.Succeeded);
         Assert.Equal(SiteConnectionState.Degraded, first.Site!.ConnectionState);
-        Assert.Contains("SERVER_DISASSOCIATED", first.Site.Mappings.Single().LastError!, StringComparison.Ordinal);
+        Assert.Equal("SERVER_DISASSOCIATED", first.Site.Mappings.Single().LastErrorCode);
+        Assert.Contains("não está associado", first.Site.Mappings.Single().LastError!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("198.51.100.10", lastPayload!, StringComparison.Ordinal);
 
         // Temporary IP discovery failure must preserve the last valid public IP in payload

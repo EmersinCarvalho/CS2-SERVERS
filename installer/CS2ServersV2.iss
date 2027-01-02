@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.15"
+  #define MyAppVersion "2.2.16"
 #endif
 #ifndef AppNumericVersion
-  #define AppNumericVersion "2.2.15.0"
+  #define AppNumericVersion "2.2.16.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\CS2Servers-v2.2.15-win-x64"
+  #define SourceDir "..\artifacts\CS2Servers-v2.2.16-win-x64"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\artifacts\releases\v2.2.15"
+  #define OutputDir "..\artifacts\releases\v2.2.16"
 #endif
 
 [Setup]

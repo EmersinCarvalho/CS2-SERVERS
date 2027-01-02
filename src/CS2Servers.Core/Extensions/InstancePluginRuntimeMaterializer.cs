@@ -32,17 +32,6 @@ public sealed record PluginLayoutRepairResult(
     IReadOnlyList<string> Warnings,
     string Summary);
 
-public sealed record PluginMaterializationFilter(
-    IReadOnlySet<string>? ExcludePluginNames = null);
-
-public sealed record PluginIsolationCheckResult(
-    bool CanIsolateSafely,
-    bool ExistsInInstanceStore,
-    bool ExistsInSharedStore,
-    bool CounterStrikeSharpInstalled,
-    bool RedirectionGuardActive,
-    string Reason);
-
 /// <summary>
 /// Materializes an isolated CounterStrikeSharp root directory per server instance under
 /// &lt;cs2-base&gt;/game/csgo/addons/cs2servers-instances/&lt;instanceId&gt;/counterstrikesharp/
@@ -95,21 +84,8 @@ public static class InstancePluginRuntimeMaterializer
     /// Prepares the isolated runtime root for the given instance and returns the relative
     /// +css_basepath value, or null when CounterStrikeSharp is not installed in the shared base.
     /// </summary>
-    public static string? MaterializeForInstance(Installation installation, string instanceId) =>
-        MaterializeForInstance(installation, instanceId, filter: null);
-
-    /// <summary>
-    /// Prepares the isolated runtime root for the given instance with an optional plugin exclusion filter.
-    /// Excluded plugins are omitted from runtime NTFS junctions only — physical files and other instances are never altered.
-    /// </summary>
-    public static string? MaterializeForInstance(
-        Installation installation,
-        string instanceId,
-        PluginMaterializationFilter? filter)
+    public static string? MaterializeForInstance(Installation installation, string instanceId)
     {
-        var excluded = filter?.ExcludePluginNames;
-        bool IsExcluded(string name) => excluded is not null && excluded.Count > 0 && excluded.Contains(name);
-
         string sharedCss = GetSharedCssRoot(installation.BaseDirectory);
         string cssDll = Path.Combine(sharedCss, "bin", "win64", "counterstrikesharp.dll");
         if (!Directory.Exists(sharedCss) || !File.Exists(cssDll))
@@ -230,7 +206,6 @@ public static class InstancePluginRuntimeMaterializer
             {
                 string name = Path.GetFileName(dir);
                 if (string.Equals(name, "disabled", StringComparison.OrdinalIgnoreCase)) continue;
-                if (IsExcluded(name)) continue;
                 if (DirectoryJunctionHelper.IsBrokenJunction(dir)) continue;
                 if (!SafeHasAnyPluginDll(dir, name)) continue;
                 DirectoryJunctionHelper.CreateJunction(Path.Combine(runtimePlugins, name), dir);
@@ -243,7 +218,6 @@ public static class InstancePluginRuntimeMaterializer
             {
                 string name = Path.GetFileName(dir);
                 if (string.Equals(name, "disabled", StringComparison.OrdinalIgnoreCase)) continue;
-                if (IsExcluded(name)) continue;
                 if (DirectoryJunctionHelper.IsBrokenJunction(dir)) continue;
                 if (!SafeHasAnyPluginDll(dir, name)) continue;
                 // Instance-assigned copy takes precedence if a directory with the same name somehow exists.
@@ -533,54 +507,6 @@ public static class InstancePluginRuntimeMaterializer
                 instLock.Dispose();
             }
         }
-    }
-
-    public static PluginIsolationCheckResult InspectPluginIsolation(
-        Installation installation,
-        string instanceId,
-        string pluginName)
-    {
-        if (string.IsNullOrWhiteSpace(pluginName))
-        {
-            return new PluginIsolationCheckResult(false, false, false, false, false, "Nome do plugin inválido.");
-        }
-
-        bool rgActive = DirectoryJunctionHelper.IsRedirectionGuardActive();
-        string sharedCss = GetSharedCssRoot(installation.BaseDirectory);
-        string cssDll = Path.Combine(sharedCss, "bin", "win64", "counterstrikesharp.dll");
-        bool cssInstalled = Directory.Exists(sharedCss) && File.Exists(cssDll);
-
-        string safeId = SanitizeInstanceId(instanceId);
-        string instPluginDir = Path.Combine(GetInstancePluginsDirectory(installation.Root, safeId), pluginName.Trim());
-        string sharedPluginDir = Path.Combine(sharedCss, "plugins", pluginName.Trim());
-        bool inInstance = Directory.Exists(instPluginDir) && !DirectoryJunctionHelper.IsBrokenJunction(instPluginDir) && SafeHasAnyPluginDll(instPluginDir, pluginName.Trim());
-        bool inShared = Directory.Exists(sharedPluginDir) && !DirectoryJunctionHelper.IsBrokenJunction(sharedPluginDir) && SafeHasAnyPluginDll(sharedPluginDir, pluginName.Trim());
-
-        if (rgActive)
-        {
-            return new PluginIsolationCheckResult(
-                false, inInstance, inShared, cssInstalled, true,
-                "Windows RedirectionGuard está ativo neste processo e bloqueia o isolamento via junções NTFS (+css_basepath). Feche o gestor e o Worker e abra-o pelo Menu Iniciar.");
-        }
-
-        if (!cssInstalled)
-        {
-            return new PluginIsolationCheckResult(
-                false, inInstance, inShared, false, false,
-                "CounterStrikeSharp não está instalado na base CS2 partilhada.");
-        }
-
-        if (!inInstance && !inShared)
-        {
-            return new PluginIsolationCheckResult(
-                false, false, false, true, false,
-                $"Plugin '{pluginName}' não foi encontrado nem na instância '{safeId}' nem na base partilhada.");
-        }
-
-        string scopeInfo = inInstance
-            ? $"Plugin '{pluginName}' isolado no store da instância '{safeId}' (+css_basepath)."
-            : $"Plugin '{pluginName}' está na base partilhada/legada, mas será isolado em runtime via junções NTFS (+css_basepath) sem alterar outras instâncias nem mover ficheiros físicos.";
-        return new PluginIsolationCheckResult(true, inInstance, inShared, true, false, scopeInfo);
     }
 
     public static void CleanupInstanceRuntime(string baseDirectory, string instanceId)

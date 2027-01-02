@@ -1,8 +1,60 @@
-# Integração automática com o Dotrak (e outros sites)
+# Integração nativa com o MixCS2.pt / Dotrak (`v2.2.16`)
 
-[Voltar ao índice](README.md) · [Voltar ao projeto](../README.md) · [ID único de 4 dígitos (`1000–9999`)](integracao-dotrak-id-4-digitos.md) · [Manual e Automático](servidores-manual-automatico-dotrak.md)
+[Voltar ao índice](README.md) · [Voltar ao projeto](../README.md) · [Entrega `v2.2.16`](entrega-v2.2.16.md) · [ID único de 4 dígitos (`1000–9999`)](integracao-dotrak-id-4-digitos.md) · [Manual e Automático](servidores-manual-automatico-dotrak.md)
 
-Este documento descreve a sincronização automática 24/7 entre o **CS2 Servers V2** (`CS2Servers.Worker` + página **Integrações** no Desktop) e o site **Dotrak** (`C:\Users\EmersonPc\Documents\GitHub\dotrak`).
+Este documento descreve a integração nativa simplificada e a sincronização automática 24/7 entre o **CS2 Servers V2** (`CS2Servers.Worker` + página **Integrações** no Desktop) e o **MixCS2.pt / Dotrak** (`C:\Users\EmersonPc\Documents\GitHub\dotrak`).
+
+> **Nota de arquitetura (`v2.2.16`):** a automação experimental de **Retake automático** (`v2.2.15`) foi retirada do gestor. O CS2 Servers V2 **não** consulta `/reservations`, não monitoriza capitães e não altera modos nem plugins com base em salas do site.
+
+## Configuração predefinida nativa (`MixCS2.pt`)
+
+Mesmo numa instalação nova, o **MixCS2.pt** aparece automaticamente na página **Integrações**:
+
+- **Nome:** `MixCS2.pt`
+- **URL:** `https://api.mixcs2.pt/api/integrations/cs2-servers`
+- **ID da instalação predefinido:** `instalacao-principal`
+- **Intervalo de heartbeat:** `60 s` (expiração no site: `180 s`)
+
+O utilizador precisa apenas de ativar o switch **Ativar integração**, introduzir o **ID Dotrak** (`1000–9999`) na linha de cada servidor e clicar em **Guardar alterações**.
+
+## Provisionamento privado de credenciais (computadores novos)
+
+Nenhum token real é incluído no código, DLLs, executáveis ou instalador público. As credenciais são sempre guardadas com **Windows DPAPI (`CurrentUser`)** em `site-integrations.secrets.protected`.
+
+Para provisionar um computador novo sem pedir ao utilizador que introduza o token manualmente:
+1. Colocar um ficheiro privado único `mixcs2-provision.json` (ignorado no Git) em `%ProgramData%\CS2Servers\V2\mixcs2-provision.json` ou na pasta do executável:
+   ```json
+   {
+     "token": "<token-bearer-privado>",
+     "installation_id": "instalacao-principal",
+     "delete_after_import": true
+   }
+   ```
+   *(Alternativa única por ambiente: `CS2SERVERS_MIXCS2_PROVISION_TOKEN` e opcionalmente `CS2SERVERS_MIXCS2_INSTALLATION_ID`.)*
+2. Na primeira inicialização, o gestor importa o token para DPAPI `CurrentUser` e remove o ficheiro quando `delete_after_import` for `true`.
+3. Instalações existentes com registo `"Dotrak"` são automaticamente apresentadas como **`MixCS2.pt`** mantendo intactos o token DPAPI, `InstallationId`, sequências e mapeamentos.
+4. Para alterar o token posteriormente, usar **Configurações da integração (`⚙`) → Alterar token**: o gestor valida a ligação via `/health` antes de substituir a credencial e **nunca** envia a credencial antiga caso a URL seja alterada.
+
+## Mensagens de erro específicas (`SiteIntegrationErrorCatalog`)
+
+| Código da API | Mensagem apresentada na UI |
+| --- | --- |
+| `SERVER_ARCHIVED` | *Este servidor está arquivado no MixCS2.pt. Desarquiva-o no Painel DEV para voltar a sincronizar.* (+ botão **Abrir Painel DEV** → `https://mixcs2.pt/dev`) |
+| `SERVER_DISASSOCIATED` | *Este ID já não está associado a um servidor ativo.* |
+| `UNKNOWN_SERVER_ID` | *O ID introduzido não existe no MixCS2.pt.* |
+| `INVALID_SERVER_ID` | *Introduz um ID válido de quatro dígitos.* |
+| `ENDPOINT_CONFLICT` | *Este endereço e porta já estão associados a outro servidor.* |
+| `SERVER_NOT_AUTOMATIC` | *Este servidor não está configurado para sincronização automática no site.* |
+| `INVALID_TOKEN` / `401` | *Não foi possível autenticar a integração. Verifica as credenciais nas configurações avançadas.* |
+| `INVALID_INSTALLATION_ID` | *A identificação desta instalação não é válida.* |
+| `SERVER_NOT_AUTHORIZED` / `403` | *Esta instalação não possui autorização para sincronizar este servidor.* |
+| `STALE_STATE` | *A sincronização está a recuperar um estado anterior.* |
+
+Códigos HTTP e payloads brutos ficam reservados exclusivamente ao painel **Diagnóstico técnico**.
+
+## Suporte a múltiplos computadores
+
+Cada computador mantém o seu próprio `site-integrations.json`, credencial DPAPI, sequências monotónicas e heartbeats independentes, podendo partilhar o mesmo IP público desde que utilize portas e IDs Dotrak distintos (ex.: PC1 `1177:27016`, PC2 `7633:27015`).
 
 ## Arquitetura e fluxo 24/7
 
@@ -80,7 +132,11 @@ O `SiteIntegrationSyncService.EvaluateInstanceHealth` separa quatro sinais disti
 - Desktop UI: [IntegrationsView.xaml](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml) · [IntegrationsView.xaml.cs](../src/CS2Servers.Desktop/Views/IntegrationsView.xaml.cs) · [SiteIntegrationDialog.cs](../src/CS2Servers.Desktop/SiteIntegrationDialog.cs)
 - Testes: [SiteIntegrationTests.cs](../tests/CS2Servers.Core.Tests/SiteIntegrationTests.cs) · [WorkerSiteIntegrationTests.cs](../tests/CS2Servers.Worker.Tests/WorkerSiteIntegrationTests.cs) · [IntegrationsViewUiTests.cs](../tests/CS2Servers.Desktop.Tests/IntegrationsViewUiTests.cs)
 
-## Versão instalável atual (`v2.2.14`)
+## Versão instalável atual (`v2.2.16`)
+
+- **Notas de entrega e artefactos:** ver [Entrega `v2.2.16`](entrega-v2.2.16.md) e `artifacts/releases/v2.2.16/` (`CS2Servers-v2.2.16-win-x64-setup.exe`, `CS2Servers-v2.2.16-win-x64-portable.zip` e `SHA256SUMS.txt`).
+
+## Versão instalável anterior (`v2.2.14`)
 
 - **Instalador:** [CS2Servers-v2.2.14-win-x64-setup.exe](../artifacts/releases/v2.2.14/CS2Servers-v2.2.14-win-x64-setup.exe) (`94 205 486` bytes, SHA-256 `264ae183b79fa77fa55856c99cee3d6a17d1710c09b2bcfb9e6e258abec15097`).
 - **Novidades principais:** persistência atómica + `.bak` + floor monotónico em `SiteIntegrationStore`, lock inter-processo `site-sync.owner.lock`, reconciliação autenticada via `GET /health` isolada por instalação (`dotrak` commit `e0f5a39`), recuperação automática perante `stale_reason == "sequence"`, diagnóstico completo na UI e botão **Recuperar sincronização**. Ver [Entrega `v2.2.14`](entrega-v2.2.14.md).

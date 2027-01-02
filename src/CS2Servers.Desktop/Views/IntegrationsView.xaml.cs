@@ -1,6 +1,7 @@
+using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Media;
 using CS2Servers.Contracts;
 using CS2Servers.Core.Integrations;
@@ -9,48 +10,6 @@ using CS2Servers.Desktop.Services;
 using CS2Servers.Desktop.ViewModels;
 
 namespace CS2Servers.Desktop.Views;
-
-public sealed record SiteCardViewModel(
-    SiteIntegrationDto Source,
-    string Name,
-    string ApiHostDisplay,
-    string StateLabel,
-    Brush StateBadgeFg,
-    Brush StateBadgeBg,
-    Brush CardBorderBrush,
-    string LastSyncText,
-    string NextSyncText,
-    string SummaryLine,
-    string PauseButtonLabel,
-    bool HasError,
-    string ErrorText,
-    double CardWidth = 390,
-    string LastSentSequenceText = "—",
-    string LastAcceptedSequenceText = "—");
-
-public sealed record SiteMappingRowViewModel(
-    string InstanceTitle,
-    string MappingSubtitle,
-    string DotrakIdLabel,
-    Brush DotrakIdBadgeFg,
-    Brush DotrakIdBadgeBg,
-    Brush DotrakIdBadgeBorder,
-    string Endpoint,
-    string StatusLabel,
-    Brush StatusFg,
-    Brush StatusBg,
-    string SignalsText,
-    string ErrorText,
-    string ConfirmedText,
-    string ManagerInstanceId = "",
-    int DotrakIntegrationId = 0,
-    bool ShowRetakeStatus = false,
-    string RetakeHeadline = "",
-    string RetakeSubline = "",
-    string RetakeMetaLine = "",
-    Brush? RetakeBadgeFg = null,
-    Brush? RetakeBadgeBg = null,
-    AutomaticRetakeInstanceStatusDto? RetakeStatus = null);
 
 public sealed record SiteHistoryRowViewModel(
     string Action,
@@ -67,12 +26,6 @@ public partial class IntegrationsView : UserControl, IModuleView
     private static readonly SolidColorBrush BrushWarningBg = Freeze(0x1F, 0xFB, 0xBF, 0x24);
     private static readonly SolidColorBrush BrushError = Freeze(0xF8, 0x71, 0x71);
     private static readonly SolidColorBrush BrushErrorBg = Freeze(0x1F, 0xF8, 0x71, 0x71);
-    private static readonly SolidColorBrush BrushInfo = Freeze(0x60, 0xA5, 0xFA);
-    private static readonly SolidColorBrush BrushInfoBg = Freeze(0x1F, 0x60, 0xA5, 0xFA);
-    private static readonly SolidColorBrush BrushOrange = Freeze(0xFB, 0x92, 0x3C);
-    private static readonly SolidColorBrush BrushOrangeBg = Freeze(0x1F, 0xFB, 0x92, 0x3C);
-    private static readonly SolidColorBrush BrushPurple = Freeze(0xC0, 0x84, 0xFC);
-    private static readonly SolidColorBrush BrushPurpleBg = Freeze(0x1F, 0xC0, 0x84, 0xFC);
     private static readonly SolidColorBrush BrushMuted = Freeze(0x94, 0xA3, 0xB8);
     private static readonly SolidColorBrush BrushMutedBg = Freeze(0x1A, 0x94, 0xA3, 0xB8);
     private static readonly SolidColorBrush BrushAccent = Freeze(0x5E, 0xEA, 0xD4);
@@ -100,19 +53,29 @@ public partial class IntegrationsView : UserControl, IModuleView
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync;
-    private readonly Func<CancellationToken, Task<AutomaticRetakeSnapshotDto>>? loadRetakeSnapshotAsync;
-    private readonly Func<SaveAutomaticRetakeConfigRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? saveRetakeConfigAsync;
-    private readonly Func<AutomaticRetakeActionRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? executeRetakeActionAsync;
-    private readonly Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeConfig;
-    private readonly Func<IReadOnlyList<string>>? getAvailableMaps;
+    private readonly Func<string, string, CancellationToken, Task<SiteSyncActionResultDto>>? syncInstanceNowAsync;
+    private readonly Func<string, string, CancellationToken, Task<SiteSyncActionResultDto>>? testInstanceAsync;
+    private readonly Func<ValidateAndUpdateCredentialRequest, CancellationToken, Task<SiteSyncActionResultDto>>? validateAndUpdateCredentialAsync;
 
     private SiteIntegrationsSnapshotDto? currentSnapshot;
-    private AutomaticRetakeSnapshotDto? currentRetakeSnapshot;
-    private string? selectedSiteId;
+    private readonly List<EditableRow> editableRows = [];
     private string lastRenderedHistoryKey = string.Empty;
-    private double currentCardWidth = 390;
+    private bool suppressDirtyTracking;
+    private bool isDirty;
     private bool busy;
     private bool disposed;
+
+    private sealed class EditableRow
+    {
+        public required string InstanceId { get; init; }
+        public required string InstanceName { get; init; }
+        public required int Port { get; init; }
+        public required int OriginalSiteId { get; set; }
+        public required bool OriginalEnabled { get; set; }
+        public required TextBox IdBox { get; init; }
+        public required CheckBox SyncSwitch { get; init; }
+        public required TextBlock RowErrorText { get; init; }
+    }
 
     public IntegrationsView(
         PanelViewModel panel,
@@ -123,11 +86,9 @@ public partial class IntegrationsView : UserControl, IModuleView
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync,
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync,
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync = null,
-        Func<CancellationToken, Task<AutomaticRetakeSnapshotDto>>? loadRetakeSnapshotAsync = null,
-        Func<SaveAutomaticRetakeConfigRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? saveRetakeConfigAsync = null,
-        Func<AutomaticRetakeActionRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? executeRetakeActionAsync = null,
-        Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeConfig = null,
-        Func<IReadOnlyList<string>>? getAvailableMaps = null)
+        Func<string, string, CancellationToken, Task<SiteSyncActionResultDto>>? syncInstanceNowAsync = null,
+        Func<string, string, CancellationToken, Task<SiteSyncActionResultDto>>? testInstanceAsync = null,
+        Func<ValidateAndUpdateCredentialRequest, CancellationToken, Task<SiteSyncActionResultDto>>? validateAndUpdateCredentialAsync = null)
     {
         InitializeComponent();
         this.panel = panel;
@@ -138,31 +99,20 @@ public partial class IntegrationsView : UserControl, IModuleView
         this.testSiteAsync = testSiteAsync;
         this.syncSiteNowAsync = syncSiteNowAsync;
         this.recoverSiteSyncAsync = recoverSiteSyncAsync;
-        this.loadRetakeSnapshotAsync = loadRetakeSnapshotAsync;
-        this.saveRetakeConfigAsync = saveRetakeConfigAsync;
-        this.executeRetakeActionAsync = executeRetakeActionAsync;
-        this.validateRetakeConfig = validateRetakeConfig;
-        this.getAvailableMaps = getAvailableMaps;
+        this.syncInstanceNowAsync = syncInstanceNowAsync;
+        this.testInstanceAsync = testInstanceAsync;
+        this.validateAndUpdateCredentialAsync = validateAndUpdateCredentialAsync;
     }
 
     public bool HasActiveOperation => busy;
-    public string ActiveOperationDescription => "Sincronização com site externo";
+    public string ActiveOperationDescription => "Sincronização com MixCS2.pt";
     public event Action? ActiveOperationCompleted;
 
-    public void TriggerAddSite() => OpenSiteDialog(existing: null, suggestedName: "Dotrak");
+    public void TriggerAddSite() => OpenCustomSiteDialog(existing: null);
     public void CancelActiveOperation() { }
     public void SaveUiState(ModuleUiStateCache cache) { }
     public void RestoreUiState(ModuleUiStateCache cache) { }
-    public void ApplyResponsiveLayout(double centralWidth, double centralHeight)
-    {
-        double target = centralWidth <= 0 ? 390 : Math.Clamp(centralWidth - 40, 290, 390);
-        if (Math.Abs(target - currentCardWidth) < 1)
-            return;
-
-        currentCardWidth = target;
-        if (currentSnapshot is not null && !disposed)
-            ApplySnapshot(currentSnapshot);
-    }
+    public void ApplyResponsiveLayout(double centralWidth, double centralHeight) { }
 
     public void OnNavigatedTo()
     {
@@ -174,14 +124,9 @@ public partial class IntegrationsView : UserControl, IModuleView
 
     public async Task RefreshAsync()
     {
-        if (disposed) return;
+        if (disposed || busy) return;
         try
         {
-            if (loadRetakeSnapshotAsync is not null)
-            {
-                try { currentRetakeSnapshot = await loadRetakeSnapshotAsync(CancellationToken.None); }
-                catch { }
-            }
             var snap = await loadSnapshotAsync(CancellationToken.None);
             if (!disposed)
                 ApplySnapshot(snap);
@@ -189,517 +134,790 @@ public partial class IntegrationsView : UserControl, IModuleView
         catch (Exception ex)
         {
             if (!disposed)
-                ShowFeedback($"Não foi possível carregar integrações: {ex.Message}", isError: true);
+                ShowFeedback($"Não foi possível carregar as integrações: {ex.Message}", isError: true);
         }
     }
 
-    public void ApplyRetakeSnapshot(AutomaticRetakeSnapshotDto retakeSnapshot)
-    {
-        currentRetakeSnapshot = retakeSnapshot;
-        if (currentSnapshot is not null && !disposed)
-            ApplySnapshot(currentSnapshot);
-    }
+    private SiteIntegrationDto? GetMixCs2Site() =>
+        currentSnapshot?.Sites.FirstOrDefault(s =>
+            s.IsBuiltInMixCs2
+            || string.Equals(s.Id, MixCs2Defaults.SiteId, StringComparison.OrdinalIgnoreCase)
+            || MixCs2Defaults.IsMixCs2Record(s.Name, s.ApiUrl))
+        ?? currentSnapshot?.Sites.FirstOrDefault();
 
     public void ApplySnapshot(SiteIntegrationsSnapshotDto snapshot)
     {
         currentSnapshot = snapshot;
 
+        // 1. Worker indicator
         WorkerStatusDot.Fill = snapshot.WorkerOnline ? BrushSuccess : BrushWarning;
-        WorkerStatusText.Text = snapshot.WorkerOnline
-            ? "Worker 24/7: Online (sincroniza mesmo com a janela fechada)"
-            : "Worker 24/7: Offline (sincronização automática parada)";
+        WorkerStatusText.Text = snapshot.WorkerOnline ? "Worker online" : "Worker offline";
 
-        string ipDisplay = snapshot.PublicIp.CurrentIp ?? snapshot.PublicIp.LastValidIp ?? "Indisponível";
-        PublicIpText.Text = ipDisplay;
-        PublicIpNoteText.Text = snapshot.PublicIp.StatusSummary;
-
-        if (snapshot.Sites.Count == 0)
+        var mix = GetMixCs2Site();
+        if (mix is null)
         {
-            EmptyDotrakCard.Visibility = Visibility.Visible;
-            SitesCardsList.ItemsSource = null;
-            SelectedSiteDetailPanel.Visibility = Visibility.Collapsed;
+            MixSiteNameText.Text = MixCs2Defaults.Name;
+            SetMixBadge("Desativado", BrushMuted, BrushMutedBg, BrushBorder);
+            MixEnableSwitch.IsChecked = false;
+            MixLastSyncText.Text = "—";
+            MixNextSyncText.Text = "—";
+            MixAssociatedCountText.Text = "0";
+            MixOnlineCountText.Text = "0";
+            RenderServerRows(null);
+            RenderHistory(null);
+            RenderCustomSites([]);
             return;
         }
 
-        EmptyDotrakCard.Visibility = Visibility.Collapsed;
-        if (string.IsNullOrEmpty(selectedSiteId) || !snapshot.Sites.Any(s => s.Id == selectedSiteId))
-            selectedSiteId = snapshot.Sites[0].Id;
+        // Area 1 — MixCS2.pt card
+        MixSiteNameText.Text = string.IsNullOrWhiteSpace(mix.Name) ? MixCs2Defaults.Name : mix.Name;
+        bool isActiveSetting = mix.Enabled && !mix.IsPaused;
+        MixEnableSwitch.IsChecked = isActiveSetting;
 
-        var cards = snapshot.Sites.Select(s =>
-        {
-            var (fg, bg) = s.ConnectionState switch
+        var (badgeText, badgeFg, badgeBg, borderBrush) = !isActiveSetting
+            ? ("Desativado", BrushMuted, BrushMutedBg, BrushBorder)
+            : mix.ConnectionState switch
             {
-                SiteConnectionState.Active => (BrushSuccess, BrushSuccessBg),
-                SiteConnectionState.Paused => (BrushMuted, BrushMutedBg),
-                SiteConnectionState.Degraded => (BrushWarning, BrushWarningBg),
-                SiteConnectionState.AuthError or SiteConnectionState.Offline => (BrushError, BrushErrorBg),
-                _ => (BrushMuted, BrushMutedBg)
+                SiteConnectionState.Active => ("Conectado", BrushSuccess, BrushSuccessBg, BrushSuccess),
+                SiteConnectionState.Degraded => ("Ligação degradada", BrushWarning, BrushWarningBg, BrushWarning),
+                SiteConnectionState.AuthError or SiteConnectionState.Offline => ("Erro de ligação", BrushError, BrushErrorBg, BrushError),
+                _ => ("Desativado", BrushMuted, BrushMutedBg, BrushBorder)
             };
-            string hostDisplay = Uri.TryCreate(s.ApiUrl, UriKind.Absolute, out var uri) ? uri.Host : s.ApiUrl;
-            bool isSelected = string.Equals(s.Id, selectedSiteId, StringComparison.OrdinalIgnoreCase);
+        SetMixBadge(badgeText, badgeFg, badgeBg, borderBrush);
 
-            DateTimeOffset? confirmedAt = s.LastConfirmedAtUtc ?? s.LastSyncAtUtc;
-            string detailError = !string.IsNullOrWhiteSpace(s.LastFailureDetail)
-                ? s.LastFailureDetail!
-                : (s.LastError ?? string.Empty);
-            string sentSeqText = s.LastSentSequence > 0
-                ? $"#{s.LastSentSequence}"
-                : (s.LastSequence > 0 ? $"#{s.LastSequence}" : "—");
-            string acceptedSeqText = s.LastAcceptedSequence.HasValue && s.LastAcceptedSequence.Value > 0
-                ? $"#{s.LastAcceptedSequence.Value}"
-                : "—";
+        MixLastSyncText.Text = FormatRelativeTime(mix.LastConfirmedAtUtc ?? mix.LastSyncAtUtc);
+        MixNextSyncText.Text = mix.NextSyncAtUtc.HasValue && isActiveSetting
+            ? FormatRelativeCountdown(mix.NextSyncAtUtc.Value)
+            : "—";
 
-            return new SiteCardViewModel(
-                s,
-                s.Name,
-                hostDisplay,
-                s.ConnectionStatusLabel,
-                fg,
-                bg,
-                isSelected ? BrushAccent : BrushBorder,
-                confirmedAt.HasValue ? confirmedAt.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "Nunca",
-                s.NextSyncAtUtc.HasValue ? s.NextSyncAtUtc.Value.LocalDateTime.ToString("HH:mm:ss") : (s.IsPaused ? "Pausado" : "—"),
-                $"{s.PublishedInstancesCount} instância(s) publicada(s) · Heartbeat {s.HeartbeatIntervalSeconds}s · Expiração Dotrak {snapshot.DefaultHeartbeatTimeoutSeconds}s",
-                s.IsPaused ? "Retomar" : "Pausar",
-                !string.IsNullOrWhiteSpace(detailError),
-                detailError,
-                currentCardWidth,
-                sentSeqText,
-                acceptedSeqText);
-        }).ToArray();
+        int assocCount = mix.Mappings.Count(m => m.Enabled && SiteIntegrationIdValidator.IsValid(m.SiteServerId));
+        int onlineCount = mix.Mappings.Count(m => m.Enabled && SiteIntegrationIdValidator.IsValid(m.SiteServerId) && m.LastSentStatus == SitePublishedInstanceStatus.Online);
+        MixAssociatedCountText.Text = assocCount.ToString();
+        MixOnlineCountText.Text = onlineCount.ToString();
 
-        SitesCardsList.ItemsSource = cards;
-
-        var selected = snapshot.Sites.FirstOrDefault(s => s.Id == selectedSiteId);
-        if (selected is null)
+        if (!mix.HasCredential)
         {
-            SelectedSiteDetailPanel.Visibility = Visibility.Collapsed;
-            return;
+            MixAlertBanner.Visibility = Visibility.Visible;
+            MixAlertBanner.Background = (Brush)TryFindResource("StatusWarningSubtle") ?? BrushWarningBg;
+            MixAlertBanner.BorderBrush = BrushWarning;
+            MixAlertText.Foreground = BrushWarning;
+            MixAlertText.Text = "Credencial não configurada. Abre as configurações avançadas (⚙) para configurar o token desta instalação.";
+            MixAlertActionBtn.Visibility = Visibility.Visible;
+        }
+        else if (!string.IsNullOrWhiteSpace(mix.LastError) && isActiveSetting && mix.ConnectionState is SiteConnectionState.AuthError or SiteConnectionState.Offline)
+        {
+            MixAlertBanner.Visibility = Visibility.Visible;
+            MixAlertBanner.Background = (Brush)TryFindResource("StatusErrorSubtle") ?? BrushErrorBg;
+            MixAlertBanner.BorderBrush = BrushError;
+            MixAlertText.Foreground = BrushError;
+            MixAlertText.Text = mix.LastError;
+            MixAlertActionBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            MixAlertBanner.Visibility = Visibility.Collapsed;
         }
 
-        SelectedSiteDetailPanel.Visibility = Visibility.Visible;
-        SelectedSiteHeaderText.Text = $"DETALHES · {selected.Name.ToUpperInvariant()}";
+        // Preserve unsaved inline edits when background refresh ticks arrive.
+        if (!isDirty)
+            RenderServerRows(mix);
 
-        var publishedRows = selected.Mappings
-            .Where(m => m.Enabled && m.SiteServerId > 0)
-            .Select(m =>
+        RenderHistory(mix);
+
+        var customSites = snapshot.Sites.Where(s => s.Id != mix.Id).ToArray();
+        RenderCustomSites(customSites);
+    }
+
+    private void SetMixBadge(string label, Brush fg, Brush bg, Brush border)
+    {
+        MixStateBadgeText.Text = label;
+        MixStateBadgeText.Foreground = fg;
+        MixStateBadge.Background = bg;
+        MixCs2Card.BorderBrush = border;
+    }
+
+    private void RenderServerRows(SiteIntegrationDto? mix)
+    {
+        suppressDirtyTracking = true;
+        try
+        {
+            ServerRowsPanel.Children.Clear();
+            editableRows.Clear();
+            isDirty = false;
+            SaveChangesBtn.Visibility = Visibility.Collapsed;
+            PendingValidationText.Visibility = Visibility.Collapsed;
+
+            // Combine all local instances + any persisted mappings not currently in panel.AllInstances.
+            var byId = new Dictionary<string, (string Id, string Name, int Port)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in panel.AllInstances.Where(x => x.IsProfileMode))
+                byId[v.Data.Id] = (v.Data.Id, v.Data.Name, v.Data.Port);
+
+            if (mix is not null)
             {
-                bool needsMigration = m.RequiresIdMigration || m.SiteServerId is > 0 and < 1000;
-                var (stLabel, stFg, stBg) = needsMigration
-                    ? ("Bloqueado (ID legado)", BrushWarning, BrushWarningBg)
-                    : m.LastSentStatus switch
-                    {
-                        SitePublishedInstanceStatus.Online => ("Online", BrushSuccess, BrushSuccessBg),
-                        SitePublishedInstanceStatus.Starting => ("A iniciar", BrushWarning, BrushWarningBg),
-                        SitePublishedInstanceStatus.Unconfirmed => ("Não confirmado", BrushWarning, BrushWarningBg),
-                        _ => ("Offline", BrushError, BrushErrorBg)
-                    };
-                string portText = m.ManagerInstancePort > 0
-                    ? $"Porta {m.ManagerInstancePort}"
-                    : (m.LastSentPort > 0 ? $"Porta {m.LastSentPort}" : "Porta —");
-                string dotrakIdLabel = needsMigration
-                    ? $"ID legado #{m.SiteServerId} — migrar"
-                    : $"ID Dotrak: {m.SiteServerId}";
-                Brush idFg = needsMigration ? BrushWarning : BrushAccent;
-                Brush idBg = needsMigration ? BrushWarningBg : BrushMutedBg;
-                Brush idBorder = needsMigration ? BrushWarning : BrushBorder;
-                string procTxt = m.LastProcessStarted ? "Processo OK" : "Processo parado";
-                string readyTxt = m.LastCs2Ready ? "CS2 pronto" : "CS2 não pronto";
-                string extTxt = m.LastExternalReachability switch
+                foreach (var m in mix.Mappings)
                 {
-                    ExternalReachabilityState.Confirmed => "Externo confirmado",
-                    ExternalReachabilityState.CgnatLikely => "CGNAT provável",
-                    ExternalReachabilityState.Unverified => "Externo não confirmado",
-                    _ => "Externo indisponível"
-                };
-
-                var retakeStatus = currentRetakeSnapshot?.Instances.FirstOrDefault(r =>
-                    string.Equals(r.InstanceId, m.ManagerInstanceId, StringComparison.OrdinalIgnoreCase));
-                bool showRetake = retakeStatus is not null && (retakeStatus.Enabled || retakeStatus.State != AutomaticRetakeAutomationState.Disabled);
-                var (rtFg, rtBg) = (retakeStatus?.BadgeTone ?? RetakeBadgeTone.Gray) switch
-                {
-                    RetakeBadgeTone.Green => (BrushSuccess, BrushSuccessBg),
-                    RetakeBadgeTone.Blue => (BrushInfo, BrushInfoBg),
-                    RetakeBadgeTone.Yellow => (BrushWarning, BrushWarningBg),
-                    RetakeBadgeTone.Orange => (BrushOrange, BrushOrangeBg),
-                    RetakeBadgeTone.Purple => (BrushPurple, BrushPurpleBg),
-                    RetakeBadgeTone.Red => (BrushError, BrushErrorBg),
-                    _ => (BrushMuted, BrushMutedBg)
-                };
-                string retakeHeadline = retakeStatus is null ? "" : $"{retakeStatus.HeadlineText}";
-                string retakeSubline = retakeStatus?.SublineText ?? "";
-                string retakeMeta = retakeStatus is null
-                    ? ""
-                    : string.Join(" · ", new[]
-                    {
-                        retakeStatus.BricsConfirmedLoaded.HasValue
-                            ? (retakeStatus.BricsConfirmedLoaded.Value ? "Brics OK" : "Brics off")
-                            : null,
-                        retakeStatus.LastCheckedAtUtc.HasValue
-                            ? $"Verif. {retakeStatus.LastCheckedAtUtc.Value.LocalDateTime:HH:mm:ss}"
-                            : null,
-                        retakeStatus.NextCheckAtUtc.HasValue
-                            ? $"Próx. {retakeStatus.NextCheckAtUtc.Value.LocalDateTime:HH:mm:ss}"
-                            : null,
-                        retakeStatus.LastRestartDurationSeconds.HasValue
-                            ? $"Últ. reinício {retakeStatus.LastRestartDurationSeconds.Value:0.0}s"
-                            : null
-                    }.Where(x => !string.IsNullOrEmpty(x)));
-
-                return new SiteMappingRowViewModel(
-                    m.ManagerInstanceName,
-                    $"{m.ManagerInstanceId} · {portText}",
-                    dotrakIdLabel,
-                    idFg,
-                    idBg,
-                    idBorder,
-                    m.LastSentEndpoint,
-                    stLabel,
-                    stFg,
-                    stBg,
-                    $"{procTxt} · {readyTxt} · {extTxt}",
-                    m.LastError ?? string.Empty,
-                    m.LastConfirmedAtUtc.HasValue ? m.LastConfirmedAtUtc.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "—",
-                    m.ManagerInstanceId,
-                    m.SiteServerId,
-                    showRetake,
-                    retakeHeadline,
-                    retakeSubline,
-                    retakeMeta,
-                    rtFg,
-                    rtBg,
-                    retakeStatus);
-            }).ToArray();
-
-        bool hasLegacy = selected.Mappings.Any(m => m.Enabled && (m.RequiresIdMigration || m.SiteServerId is > 0 and < 1000));
-        LegacyMigrationWarningBanner.Visibility = hasLegacy ? Visibility.Visible : Visibility.Collapsed;
-        MappingsList.ItemsSource = publishedRows;
-        NoMappingsText.Visibility = publishedRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        var compactItems = SiteSyncHistorySummarizer.Summarize(
-            selected.History,
-            maxItems: SiteSyncHistorySummarizer.DefaultCompactMaxItems);
-        string historyKey = SiteSyncHistorySummarizer.ComputeDisplayFingerprint(
-            selected.Id,
-            selected.History.Count,
-            compactItems);
-
-        if (!string.Equals(historyKey, lastRenderedHistoryKey, StringComparison.Ordinal))
-        {
-            lastRenderedHistoryKey = historyKey;
-            var historyRows = compactItems
-                .Select(h =>
-                {
-                    var (fg, bg) = !h.Succeeded
-                        ? (BrushError, BrushErrorBg)
-                        : (h.IsWarning ? (BrushWarning, BrushWarningBg) : (BrushSuccess, BrushSuccessBg));
-
-                    string ts = h.GroupedCount > 1
-                        ? h.LatestTimestampUtc.LocalDateTime.ToString("dd/MM HH:mm")
-                        : h.LatestTimestampUtc.LocalDateTime.ToString("dd/MM HH:mm:ss");
-
-                    return new SiteHistoryRowViewModel(h.Action, h.Summary, ts, fg, bg);
-                })
-                .ToArray();
-
-            SyncHistoryList.ItemsSource = historyRows;
-            NoHistoryText.Visibility = historyRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            OpenFullHistoryBtn.IsEnabled = selected.History.Count > 0;
-            HistorySummaryCountText.Text = selected.History.Count == 0
-                ? "Sem registos ainda"
-                : $"A mostrar {historyRows.Length} evento(s) recente(s) · {selected.History.Count} registo(s) no total";
-        }
-    }
-
-    private void OnOpenFullHistoryClick(object sender, RoutedEventArgs e)
-    {
-        if (currentSnapshot is null || string.IsNullOrEmpty(selectedSiteId))
-            return;
-
-        var selected = currentSnapshot.Sites.FirstOrDefault(s => string.Equals(s.Id, selectedSiteId, StringComparison.OrdinalIgnoreCase));
-        if (selected is null)
-            return;
-
-        var dlg = new SiteSyncHistoryDialog(Window.GetWindow(this), selected.Name, selected.History);
-        dlg.ShowDialog();
-    }
-
-    private void ShowFeedback(string message, bool isError)
-    {
-        FeedbackText.Text = message;
-        if (TryFindResource(isError ? "ErrorBannerBorder" : "InfoBannerBorder") is Style st)
-            FeedbackBanner.Style = st;
-        FeedbackBanner.Visibility = Visibility.Visible;
-    }
-
-    private void DismissFeedbackClick(object sender, RoutedEventArgs e) => FeedbackBanner.Visibility = Visibility.Collapsed;
-
-    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
-    private void OnConfigureDotrakClick(object sender, RoutedEventArgs e) => OpenSiteDialog(existing: null, suggestedName: "Dotrak");
-
-    private void OnSiteCardClick(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: SiteCardViewModel vm } && currentSnapshot is not null)
-        {
-            selectedSiteId = vm.Source.Id;
-            ApplySnapshot(currentSnapshot);
-        }
-    }
-
-    private void OpenSiteDialog(SiteIntegrationDto? existing, string? suggestedName = null)
-    {
-        var options = panel.AllInstances
-            .Where(i => i.IsProfileMode)
-            .Select(i => new IntegrationInstanceOption(i.Data.Id, i.Data.Name, i.Data.Port))
-            .ToArray();
-
-        var maps = getAvailableMaps?.Invoke();
-        var dlg = new SiteIntegrationDialog(
-            Window.GetWindow(this),
-            options,
-            existing,
-            suggestedName,
-            suggestedUrl: null,
-            existingRetakeConfigs: currentRetakeSnapshot?.Configs,
-            availableMaps: maps,
-            validateRetakeCallback: validateRetakeConfig);
-        if (dlg.ShowDialog() != true || dlg.ResultRequest is not { } req)
-            return;
-
-        var retakeConfigs = dlg.ResultRetakeConfigs;
-        _ = RunActionAsync(async () =>
-        {
-            var res = await saveSiteAsync(req, CancellationToken.None);
-            if (res.Succeeded && saveRetakeConfigAsync is not null && retakeConfigs.Count > 0)
-            {
-                var failedRetakeMsgs = new List<string>();
-                foreach (var rc in retakeConfigs)
-                {
-                    var rtRes = await saveRetakeConfigAsync(new SaveAutomaticRetakeConfigRequest(rc), CancellationToken.None);
-                    if (rtRes.Snapshot is not null)
-                        currentRetakeSnapshot = rtRes.Snapshot;
-                    if (!rtRes.Succeeded)
-                        failedRetakeMsgs.Add($"{rc.InstanceId}: {rtRes.Message}");
+                    if (!byId.ContainsKey(m.ManagerInstanceId))
+                        byId[m.ManagerInstanceId] = (m.ManagerInstanceId, m.ManagerInstanceName, m.ManagerInstancePort > 0 ? m.ManagerInstancePort : m.LastSentPort);
                 }
-                if (failedRetakeMsgs.Count > 0)
-                    ShowFeedback($"Integração guardada, mas Retake automático tem avisos: {string.Join(" | ", failedRetakeMsgs)}", isError: true);
             }
-            return res;
-        });
+
+            if (byId.Count == 0)
+            {
+                NoInstancesPanel.Visibility = Visibility.Visible;
+                return;
+            }
+            NoInstancesPanel.Visibility = Visibility.Collapsed;
+
+            var mapByInst = mix?.Mappings.ToDictionary(m => m.ManagerInstanceId, StringComparer.OrdinalIgnoreCase)
+                ?? new Dictionary<string, SiteInstanceMappingDto>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var inst in byId.Values.OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                mapByInst.TryGetValue(inst.Id, out var mapping);
+                int curSiteId = mapping?.SiteServerId ?? 0;
+                bool curEnabled = mapping?.Enabled == true && SiteIntegrationIdValidator.IsValid(curSiteId);
+
+                var rowGrid = new Grid();
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.65, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.5, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                // Col 0: Servidor
+                var serverStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+                serverStack.Children.Add(new TextBlock
+                {
+                    Text = inst.Name,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Res("TextPrimary", Brushes.White),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                serverStack.Children.Add(new TextBlock
+                {
+                    Text = inst.Id,
+                    FontSize = 10.5,
+                    FontFamily = new FontFamily("Consolas"),
+                    Foreground = Res("TextTertiary", BrushMuted),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                Grid.SetColumn(serverStack, 0);
+                rowGrid.Children.Add(serverStack);
+
+                // Col 1: Porta
+                var portText = new TextBlock
+                {
+                    Text = inst.Port > 0 ? inst.Port.ToString() : "—",
+                    FontSize = 12,
+                    FontFamily = new FontFamily("Consolas"),
+                    Foreground = Res("TextSecondary", BrushMuted),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                Grid.SetColumn(portText, 1);
+                rowGrid.Children.Add(portText);
+
+                // Col 2: ID Dotrak inline
+                var idBox = new TextBox
+                {
+                    Text = curSiteId > 0 ? curSiteId.ToString() : string.Empty,
+                    Width = 86,
+                    Padding = new Thickness(8, 4, 8, 4),
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 12,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "ID numérico de 4 dígitos (1000–9999)"
+                };
+                AutomationProperties.SetAutomationId(idBox, $"IntRowIdBox_{inst.Id}");
+                Grid.SetColumn(idBox, 2);
+                rowGrid.Children.Add(idBox);
+
+                // Col 3: Sincronização (Switch)
+                var syncSwitch = new CheckBox
+                {
+                    IsChecked = curEnabled,
+                    Content = curEnabled ? "Ativada" : "Desativada",
+                    FontSize = 11.5,
+                    Foreground = Res("TextSecondary", BrushMuted),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (TryFindResource("ToggleSwitchStyle") is Style swStyle)
+                    syncSwitch.Style = swStyle;
+                AutomationProperties.SetAutomationId(syncSwitch, $"IntRowSwitch_{inst.Id}");
+                Grid.SetColumn(syncSwitch, 3);
+                rowGrid.Children.Add(syncSwitch);
+
+                // Col 4: Estado + mensagem amigável + botão Abrir Painel DEV (se SERVER_ARCHIVED)
+                var statusStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 8, 0) };
+                bool hasErr = !string.IsNullOrWhiteSpace(mapping?.LastError);
+                bool isArchived = SiteIntegrationErrorCatalog.IsArchivedError(mapping?.LastErrorCode, mapping?.LastError);
+
+                var (stLabel, stFg, stBg) = mapping is null || !mapping.Enabled
+                    ? ("Não associado", BrushMuted, BrushMutedBg)
+                    : hasErr
+                        ? (isArchived ? "Arquivado" : "Erro", BrushError, BrushErrorBg)
+                        : mapping.LastSentStatus switch
+                        {
+                            SitePublishedInstanceStatus.Online => ("Online", BrushSuccess, BrushSuccessBg),
+                            SitePublishedInstanceStatus.Starting => ("A iniciar", BrushWarning, BrushWarningBg),
+                            SitePublishedInstanceStatus.Unconfirmed => ("Por confirmar", BrushWarning, BrushWarningBg),
+                            _ => ("Offline", BrushMuted, BrushMutedBg)
+                        };
+
+                statusStack.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Background = stBg,
+                    Child = new TextBlock { Text = stLabel, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = stFg }
+                });
+
+                if (hasErr && mapping is not null)
+                {
+                    var friendly = SiteIntegrationErrorCatalog.Resolve(mapping.LastErrorCode, fallbackMessage: mapping.LastError);
+                    statusStack.Children.Add(new TextBlock
+                    {
+                        Text = friendly.UserMessage,
+                        FontSize = 10.5,
+                        Foreground = BrushError,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 3, 0, 0)
+                    });
+                    if (friendly.ShowDevPanelAction)
+                    {
+                        var devBtn = new Button
+                        {
+                            Content = "Abrir Painel DEV",
+                            Padding = new Thickness(8, 2, 8, 2),
+                            FontSize = 10.5,
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            Margin = new Thickness(0, 4, 0, 0)
+                        };
+                        AutomationProperties.SetAutomationId(devBtn, $"OpenDevPanelBtn_{inst.Id}");
+                        devBtn.Click += (_, _) => OpenUrlSafely(MixCs2Defaults.DevPanelUrl);
+                        statusStack.Children.Add(devBtn);
+                    }
+                }
+                Grid.SetColumn(statusStack, 4);
+                rowGrid.Children.Add(statusStack);
+
+                // Col 5: Última confirmação
+                var confText = new TextBlock
+                {
+                    Text = FormatRelativeTime(mapping?.LastConfirmedAtUtc),
+                    FontSize = 11.5,
+                    Foreground = Res("TextSecondary", BrushMuted),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                Grid.SetColumn(confText, 5);
+                rowGrid.Children.Add(confText);
+
+                // Col 6: Ações (menu ⋮ compacto)
+                var menuBtn = new Button
+                {
+                    Content = "⋮",
+                    Width = 30,
+                    Height = 28,
+                    Padding = new Thickness(0),
+                    FontSize = 15,
+                    FontWeight = FontWeights.Bold,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "Ações deste servidor"
+                };
+                if (TryFindResource("GhostButton") is Style gb)
+                    menuBtn.Style = gb;
+                menuBtn.Click += (_, _) => OpenRowContextMenu(menuBtn, mix, inst.Id, inst.Name, mapping);
+                Grid.SetColumn(menuBtn, 6);
+                rowGrid.Children.Add(menuBtn);
+
+                var rowErr = new TextBlock
+                {
+                    FontSize = 11,
+                    Foreground = BrushError,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    TextWrapping = TextWrapping.Wrap,
+                    Visibility = Visibility.Collapsed
+                };
+
+                var outerStack = new StackPanel();
+                outerStack.Children.Add(rowGrid);
+                outerStack.Children.Add(rowErr);
+
+                var rowBorder = new Border
+                {
+                    Background = Res("BgInput", BrushMutedBg),
+                    BorderBrush = hasErr ? BrushError : Res("BorderSubtle", BrushBorder),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(12, 9, 12, 9),
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Child = outerStack
+                };
+
+                var entry = new EditableRow
+                {
+                    InstanceId = inst.Id,
+                    InstanceName = inst.Name,
+                    Port = inst.Port,
+                    OriginalSiteId = curSiteId,
+                    OriginalEnabled = curEnabled,
+                    IdBox = idBox,
+                    SyncSwitch = syncSwitch,
+                    RowErrorText = rowErr
+                };
+                editableRows.Add(entry);
+
+                idBox.TextChanged += (_, _) => OnRowFieldEdited(entry);
+                syncSwitch.Checked += (_, _) =>
+                {
+                    syncSwitch.Content = "Ativada";
+                    OnRowFieldEdited(entry);
+                };
+                syncSwitch.Unchecked += (_, _) =>
+                {
+                    syncSwitch.Content = "Desativada";
+                    OnRowFieldEdited(entry);
+                };
+
+                ServerRowsPanel.Children.Add(rowBorder);
+            }
+        }
+        finally
+        {
+            suppressDirtyTracking = false;
+        }
     }
 
-    private void OnMappingActionsMenuClick(object sender, RoutedEventArgs e)
+    private void OnRowFieldEdited(EditableRow _)
     {
-        if (sender is not Button { Tag: SiteMappingRowViewModel row } btn)
-            return;
-
-        e.Handled = true;
-        var menu = new ContextMenu { PlacementTarget = btn };
-        var status = row.RetakeStatus;
-        bool isPaused = status?.IsPaused == true;
-        bool isMatchActive = status?.MatchActive == true;
-
-        void AddItem(string header, Action action, bool enabled = true)
+        if (suppressDirtyTracking) return;
+        bool dirty = false;
+        foreach (var r in editableRows)
         {
-            var item = new MenuItem { Header = header, IsEnabled = enabled };
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
+            int.TryParse(r.IdBox.Text.Trim(), out int parsed);
+            bool swOn = r.SyncSwitch.IsChecked == true;
+            if (parsed != r.OriginalSiteId || swOn != r.OriginalEnabled)
+            {
+                dirty = true;
+                break;
+            }
         }
 
-        AddItem("Verificar reserva agora", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.CheckNow, confirmRestart: false));
-        AddItem(isPaused ? "Retomar automação" : "Pausar automação",
-            () => _ = RunRetakeActionAsync(row, isPaused ? RetakeManualActionKind.Resume : RetakeManualActionKind.Pause, confirmRestart: false));
-        menu.Items.Add(new Separator());
-        AddItem("Iniciar Retake", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.StartRetake, confirmRestart: true, warnActiveMatch: isMatchActive));
-        AddItem("Restaurar modo Casual", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.RestoreCasual, confirmRestart: true));
-        AddItem("Restaurar configuração original", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.RestoreOriginal, confirmRestart: true, warnActiveMatch: isMatchActive));
-        menu.Items.Add(new Separator());
-        AddItem("Ver histórico", () => OpenRetakeHistoryFor(row));
-        AddItem("Abrir configurações", () => OpenRetakeConfigFor(row));
+        isDirty = dirty;
+        SaveChangesBtn.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        ValidateRowsInline(showErrors: false);
+    }
 
-        btn.ContextMenu = menu;
+    private bool ValidateRowsInline(bool showErrors)
+    {
+        var seenIds = new Dictionary<int, string>();
+        bool allValid = true;
+        string? firstErr = null;
+
+        foreach (var r in editableRows)
+        {
+            r.RowErrorText.Visibility = Visibility.Collapsed;
+            r.RowErrorText.Text = string.Empty;
+
+            bool enabled = r.SyncSwitch.IsChecked == true;
+            string raw = r.IdBox.Text.Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                if (enabled)
+                {
+                    allValid = false;
+                    string msg = SiteIntegrationErrorCatalog.Resolve(SiteIntegrationErrorCatalog.InvalidServerId).UserMessage;
+                    if (showErrors) { r.RowErrorText.Text = msg; r.RowErrorText.Visibility = Visibility.Visible; }
+                    firstErr ??= $"{r.InstanceName}: {msg}";
+                }
+                continue;
+            }
+
+            if (!int.TryParse(raw, out int parsed) || !SiteIntegrationIdValidator.IsValid(parsed))
+            {
+                allValid = false;
+                string msg = SiteIntegrationErrorCatalog.Resolve(SiteIntegrationErrorCatalog.InvalidServerId).UserMessage;
+                if (showErrors) { r.RowErrorText.Text = msg; r.RowErrorText.Visibility = Visibility.Visible; }
+                firstErr ??= $"{r.InstanceName}: {msg}";
+                continue;
+            }
+
+            if (enabled)
+            {
+                if (seenIds.TryGetValue(parsed, out string? other))
+                {
+                    allValid = false;
+                    string msg = $"ID {parsed} duplicado (já usado por '{other}').";
+                    if (showErrors) { r.RowErrorText.Text = msg; r.RowErrorText.Visibility = Visibility.Visible; }
+                    firstErr ??= msg;
+                }
+                else
+                {
+                    seenIds[parsed] = r.InstanceName;
+                }
+            }
+        }
+
+        if (showErrors && firstErr is not null)
+        {
+            PendingValidationText.Text = firstErr;
+            PendingValidationText.Visibility = Visibility.Visible;
+        }
+        else if (allValid)
+        {
+            PendingValidationText.Visibility = Visibility.Collapsed;
+        }
+
+        return allValid;
+    }
+
+    private void OpenRowContextMenu(Button anchor, SiteIntegrationDto? mix, string instanceId, string instanceName, SiteInstanceMappingDto? mapping)
+    {
+        var menu = new ContextMenu();
+        if (TryFindResource(typeof(ContextMenu)) is Style cmStyle) menu.Style = cmStyle;
+
+        void AddItem(string header, bool enabled, Action onClick)
+        {
+            var mi = new MenuItem { Header = header, IsEnabled = enabled };
+            if (TryFindResource(typeof(MenuItem)) is Style miStyle) mi.Style = miStyle;
+            mi.Click += (_, _) => onClick();
+            menu.Items.Add(mi);
+        }
+
+        bool canCall = mix is not null && mapping is { Enabled: true } && SiteIntegrationIdValidator.IsValid(mapping.SiteServerId);
+        AddItem("Testar associação", canCall, () =>
+        {
+            if (mix is null) return;
+            _ = RunBusyAsync(async () => testInstanceAsync is not null
+                ? await testInstanceAsync(mix.Id, instanceId, CancellationToken.None)
+                : await testSiteAsync(mix.Id, CancellationToken.None));
+        });
+        AddItem("Sincronizar servidor", canCall, () =>
+        {
+            if (mix is null) return;
+            _ = RunBusyAsync(async () => syncInstanceNowAsync is not null
+                ? await syncInstanceNowAsync(mix.Id, instanceId, CancellationToken.None)
+                : await syncSiteNowAsync(mix.Id, CancellationToken.None));
+        });
+        AddItem("Recuperar sincronização", mix is not null && recoverSiteSyncAsync is not null, () =>
+        {
+            if (mix is null || recoverSiteSyncAsync is null) return;
+            _ = RunBusyAsync(() => recoverSiteSyncAsync(mix.Id, CancellationToken.None));
+        });
+        menu.Items.Add(new Separator());
+        AddItem("Consultar diagnóstico", mapping is not null, () => ShowInstanceDiagnosticDialog(instanceName, mapping));
+
+        if (mapping is not null && SiteIntegrationErrorCatalog.IsArchivedError(mapping.LastErrorCode, mapping.LastError))
+            AddItem("Abrir Painel DEV", true, () => OpenUrlSafely(MixCs2Defaults.DevPanelUrl));
+
+        anchor.ContextMenu = menu;
+        menu.PlacementTarget = anchor;
         menu.IsOpen = true;
     }
 
-    private async Task RunRetakeActionAsync(SiteMappingRowViewModel row, RetakeManualActionKind action, bool confirmRestart, bool warnActiveMatch = false)
+    private void ShowInstanceDiagnosticDialog(string instanceName, SiteInstanceMappingDto? mapping)
     {
-        if (executeRetakeActionAsync is null)
+        if (mapping is null) return;
+        var win = new Window
         {
-            ShowFeedback("Serviço de Retake automático indisponível.", isError: true);
+            Owner = Window.GetWindow(this),
+            Title = $"Diagnóstico de sincronização · {instanceName}",
+            Width = 540,
+            Height = 320,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = Res("BgPrimary", BrushMutedBg),
+            Foreground = Res("TextPrimary", Brushes.White),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        ModalWindowHelper.ApplyStandardModalBehavior(win);
+
+        string details =
+            $"Instância: {instanceName} ({mapping.ManagerInstanceId})\n" +
+            $"ID Dotrak: {(mapping.SiteServerId > 0 ? mapping.SiteServerId.ToString() : "Não associado")}\n" +
+            $"Estado publicado: {mapping.LastSentStatus}\n" +
+            $"Último IP:porta: {mapping.LastSentEndpoint}\n" +
+            $"Última sequência aceite: {(mapping.LastAcceptedSequence?.ToString() ?? "—")}\n" +
+            $"Última confirmação: {FormatRelativeTime(mapping.LastConfirmedAtUtc)}\n" +
+            $"Código do erro: {mapping.LastErrorCode ?? "—"}\n" +
+            $"Detalhe técnico: {mapping.LastTechnicalDetail ?? mapping.LastReason ?? "Sem falhas técnicas registadas."}";
+
+        var closeBtn = new Button { Content = "Fechar", Padding = new Thickness(14, 6, 14, 6), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0), IsCancel = true };
+        closeBtn.Click += (_, _) => win.Close();
+
+        var stack = new StackPanel { Margin = new Thickness(16) };
+        stack.Children.Add(new TextBox
+        {
+            Text = details,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5,
+            Height = 200,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        stack.Children.Add(closeBtn);
+        win.Content = stack;
+        win.ShowDialog();
+    }
+
+    private void RenderHistory(SiteIntegrationDto? site)
+    {
+        if (site is null || site.History.Count == 0)
+        {
+            HistorySummaryHeaderText.Text = "Histórico de sincronização";
+            HistoryCaptionText.Text = "Sem eventos registados.";
+            HistoryList.ItemsSource = Array.Empty<SiteHistoryRowViewModel>();
+            lastRenderedHistoryKey = string.Empty;
             return;
         }
 
-        if (warnActiveMatch)
+        string key = $"{site.Id}:{site.History.Count}:{site.History[0].TimestampUtc.UtcTicks}:{site.History[0].Succeeded}:{site.History[0].Action}";
+        if (key == lastRenderedHistoryKey) return;
+        lastRenderedHistoryKey = key;
+
+        var rows = SiteSyncHistorySummarizer.Summarize(site.History, 5);
+        HistorySummaryHeaderText.Text = $"Histórico de sincronização ({site.History.Count})";
+        HistoryCaptionText.Text = $"A mostrar os {rows.Count} eventos mais recentes (heartbeats consecutivos agrupados).";
+        HistoryList.ItemsSource = rows.Select(h => new SiteHistoryRowViewModel(
+            h.Action,
+            h.Summary,
+            h.LatestTimestampUtc.LocalDateTime.ToString("dd/MM HH:mm:ss"),
+            h.IsWarning ? BrushWarning : (h.Succeeded ? BrushSuccess : BrushError),
+            h.IsWarning ? BrushWarningBg : (h.Succeeded ? BrushSuccessBg : BrushErrorBg))).ToArray();
+    }
+
+    private void RenderCustomSites(IReadOnlyList<SiteIntegrationDto> customSites)
+    {
+        CustomSitesPanel.Children.Clear();
+        CustomSitesHeader.Visibility = customSites.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var site in customSites)
         {
-            MessageBox.Show(Window.GetWindow(this),
-                $"A instância '{row.InstanceTitle}' tem uma partida ativa ou em recuperação.\nPor segurança, não é permitido interrompê-la por esta ação.",
-                "Partida ativa protegida",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            var dock = new DockPanel { LastChildFill = true };
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(btns, Dock.Right);
+
+            var testBtn = new Button { Content = "Testar", Padding = new Thickness(9, 4, 9, 4), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 0) };
+            testBtn.Click += (_, _) => _ = RunBusyAsync(() => testSiteAsync(site.Id, CancellationToken.None));
+            var editBtn = new Button { Content = "Editar", Padding = new Thickness(9, 4, 9, 4), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 0) };
+            editBtn.Click += (_, _) => OpenCustomSiteDialog(site);
+            var delBtn = new Button { Content = "Remover", Padding = new Thickness(9, 4, 9, 4), FontSize = 11.5 };
+            if (TryFindResource("DangerButton") is Style db) delBtn.Style = db;
+            delBtn.Click += (_, _) =>
+            {
+                if (MessageBox.Show(Window.GetWindow(this), $"Remover a integração '{site.Name}'?", "Confirmar remoção", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                    _ = RunBusyAsync(() => deleteSiteAsync(site.Id, CancellationToken.None));
+            };
+            btns.Children.Add(testBtn);
+            btns.Children.Add(editBtn);
+            btns.Children.Add(delBtn);
+            dock.Children.Add(btns);
+
+            var info = new StackPanel();
+            info.Children.Add(new TextBlock { Text = $"{site.Name} · {site.ConnectionStatusLabel}", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimary", Brushes.White) });
+            info.Children.Add(new TextBlock { Text = $"{site.PublishedInstancesCount} servidor(es) · Última: {FormatRelativeTime(site.LastSyncAtUtc)}", FontSize = 11, Foreground = Res("TextSecondary", BrushMuted) });
+            dock.Children.Add(info);
+
+            CustomSitesPanel.Children.Add(new Border
+            {
+                Background = Res("BgCard", BrushMutedBg),
+                BorderBrush = Res("BorderDefault", BrushBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 6),
+                Child = dock
+            });
+        }
+    }
+
+    private void OnMixEnableSwitchClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is null) return;
+        bool wantEnabled = MixEnableSwitch.IsChecked == true;
+        if (wantEnabled && !mix.HasCredential)
+        {
+            MixEnableSwitch.IsChecked = false;
+            ShowFeedback("Configure a credencial nas configurações avançadas (⚙) antes de ativar a integração.", isError: true);
+            OnMixAdvancedClick(sender, e);
             return;
         }
 
-        if (confirmRestart)
+        var req = new SaveSiteIntegrationRequest(
+            mix.Id,
+            mix.Name,
+            mix.ApiUrl,
+            mix.InstallationId,
+            NewCredential: null,
+            Enabled: wantEnabled,
+            IsPaused: !wantEnabled,
+            mix.HealthRule,
+            mix.HeartbeatIntervalSeconds,
+            mix.Mappings.Select(m => new SiteInstanceMappingInput(m.ManagerInstanceId, m.SiteServerId, m.Enabled)).ToArray());
+
+        _ = RunBusyAsync(() => saveSiteAsync(req, CancellationToken.None));
+    }
+
+    private void OnMixAdvancedClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is null) return;
+
+        var dlg = new SiteIntegrationAdvancedDialog(
+            Window.GetWindow(this),
+            mix,
+            currentSnapshot?.DefaultHeartbeatTimeoutSeconds ?? MixCs2Defaults.HeartbeatTimeoutSeconds,
+            validateAndUpdateCredentialAsync,
+            recoverSiteSyncAsync);
+        bool? saved = dlg.ShowDialog();
+        if (saved == true && dlg.ResultSaveRequest is { } req)
+            _ = RunBusyAsync(() => saveSiteAsync(req, CancellationToken.None));
+        else if (dlg.SettingsChangedExternally)
+            _ = RefreshAsync();
+    }
+
+    private void OnMixTestClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is not null)
+            _ = RunBusyAsync(() => testSiteAsync(mix.Id, CancellationToken.None));
+    }
+
+    private void OnMixSyncClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is not null)
+            _ = RunBusyAsync(() => syncSiteNowAsync(mix.Id, CancellationToken.None));
+    }
+
+    private void OnSaveChangesClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is null) return;
+        if (!ValidateRowsInline(showErrors: true)) return;
+
+        var mappings = new List<SiteInstanceMappingInput>();
+        foreach (var r in editableRows)
         {
-            string currentState = row.RetakeStatus is null ? "Desconhecido" : $"{row.RetakeStatus.HeadlineText} ({row.RetakeStatus.ActiveProfileSummary})";
-            if (MessageBox.Show(Window.GetWindow(this),
-                    $"Confirmar ação '{action}' em '{row.InstanceTitle}'?\nEstado atual: {currentState}\n\nO servidor CS2 desta instância será reiniciado de forma controlada.",
-                    "Confirmar reinício controlado",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Question) != MessageBoxResult.Yes)
-                return;
+            int.TryParse(r.IdBox.Text.Trim(), out int siteId);
+            bool en = r.SyncSwitch.IsChecked == true && SiteIntegrationIdValidator.IsValid(siteId);
+            mappings.Add(new SiteInstanceMappingInput(r.InstanceId, siteId, en));
         }
 
+        var req = new SaveSiteIntegrationRequest(
+            mix.Id,
+            mix.Name,
+            mix.ApiUrl,
+            mix.InstallationId,
+            NewCredential: null,
+            mix.Enabled,
+            mix.IsPaused,
+            mix.HealthRule,
+            mix.HeartbeatIntervalSeconds,
+            mappings);
+
+        isDirty = false;
+        SaveChangesBtn.Visibility = Visibility.Collapsed;
+        _ = RunBusyAsync(() => saveSiteAsync(req, CancellationToken.None));
+    }
+
+    private void OnViewFullHistoryClick(object sender, RoutedEventArgs e)
+    {
+        var mix = GetMixCs2Site();
+        if (mix is null) return;
+        var dlg = new SiteSyncHistoryDialog(Window.GetWindow(this), mix.Name, mix.History);
+        dlg.ShowDialog();
+    }
+
+    private void OnAddCustomSiteClick(object sender, RoutedEventArgs e) => OpenCustomSiteDialog(null);
+
+    private void OpenCustomSiteDialog(SiteIntegrationDto? existing)
+    {
+        var opts = panel.AllInstances.Where(i => i.IsProfileMode)
+            .Select(i => new IntegrationInstanceOption(i.Data.Id, i.Data.Name, i.Data.Port)).ToArray();
+        var dlg = new SiteIntegrationDialog(Window.GetWindow(this), opts, existing, suggestedName: existing?.Name ?? "Site personalizado", suggestedUrl: existing?.ApiUrl ?? "https://");
+        if (dlg.ShowDialog() == true && dlg.ResultRequest is { } req)
+            _ = RunBusyAsync(() => saveSiteAsync(req, CancellationToken.None));
+    }
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private void DismissFeedbackClick(object sender, RoutedEventArgs e) => FeedbackBanner.Visibility = Visibility.Collapsed;
+
+    private async Task RunBusyAsync(Func<Task<SiteSyncActionResultDto>> action)
+    {
+        if (busy || disposed) return;
+        busy = true;
         try
         {
-            var result = await executeRetakeActionAsync(new AutomaticRetakeActionRequest(row.ManagerInstanceId, action), CancellationToken.None);
-            if (result.Snapshot is not null)
-                ApplyRetakeSnapshot(result.Snapshot);
-            ShowFeedback(result.Message, isError: !result.Succeeded);
-        }
-        catch (Exception ex)
-        {
-            ShowFeedback($"Falha ao executar ação de Retake automático: {ex.Message}", isError: true);
-        }
-    }
-
-    private void OpenRetakeHistoryFor(SiteMappingRowViewModel row)
-    {
-        var entries = (currentRetakeSnapshot?.History ?? [])
-            .Where(h => string.Equals(h.InstanceId, row.ManagerInstanceId, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        new RetakeHistoryDialog(Window.GetWindow(this), row.InstanceTitle, entries).ShowDialog();
-    }
-
-    private void OpenRetakeConfigFor(SiteMappingRowViewModel row)
-    {
-        var curCfg = currentRetakeSnapshot?.Configs.FirstOrDefault(c =>
-                string.Equals(c.InstanceId, row.ManagerInstanceId, StringComparison.OrdinalIgnoreCase))
-            ?? AutomaticRetakeInstanceConfigDto.DefaultFor(row.ManagerInstanceId);
-
-        var dlg = new RetakeInstanceConfigDialog(
-            Window.GetWindow(this),
-            row.ManagerInstanceId,
-            row.InstanceTitle,
-            row.DotrakIntegrationId,
-            curCfg,
-            getAvailableMaps?.Invoke(),
-            validateRetakeConfig is null ? null : c => validateRetakeConfig(c, row.DotrakIntegrationId));
-
-        if (dlg.ShowDialog() != true || dlg.ResultConfig is not { } updated || saveRetakeConfigAsync is null)
-            return;
-
-        _ = Task.Run(async () =>
-        {
-            var res = await saveRetakeConfigAsync(new SaveAutomaticRetakeConfigRequest(updated), CancellationToken.None);
-            await Dispatcher.InvokeAsync(() =>
+            var res = await action();
+            if (!disposed)
             {
                 if (res.Snapshot is not null)
-                    ApplyRetakeSnapshot(res.Snapshot);
+                    ApplySnapshot(res.Snapshot);
                 ShowFeedback(res.Message, isError: !res.Succeeded);
-            });
-        });
-    }
-
-    private async void OnTestSiteClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            selectedSiteId = vm.Source.Id;
-            await RunActionAsync(() => testSiteAsync(vm.Source.Id, CancellationToken.None));
-        }
-    }
-
-    private async void OnSyncSiteClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            selectedSiteId = vm.Source.Id;
-            await RunActionAsync(() => syncSiteNowAsync(vm.Source.Id, CancellationToken.None));
-        }
-    }
-
-    private async void OnRecoverSiteSyncClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            selectedSiteId = vm.Source.Id;
-            var action = recoverSiteSyncAsync ?? syncSiteNowAsync;
-            await RunActionAsync(() => action(vm.Source.Id, CancellationToken.None));
-        }
-    }
-
-    private async void OnTogglePauseSiteClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            selectedSiteId = vm.Source.Id;
-            await RunActionAsync(() => setPausedAsync(vm.Source.Id, !vm.Source.IsPaused, CancellationToken.None));
-        }
-    }
-
-    private void OnEditSiteClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            selectedSiteId = vm.Source.Id;
-            OpenSiteDialog(vm.Source);
-        }
-    }
-
-    private async void OnDeleteSiteClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: SiteCardViewModel vm })
-        {
-            e.Handled = true;
-            if (MessageBox.Show(Window.GetWindow(this),
-                    $"Remover a integração '{vm.Name}' e a respetiva credencial DPAPI?",
-                    "Remover integração",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                return;
-
-            await RunActionAsync(() => deleteSiteAsync(vm.Source.Id, CancellationToken.None));
-        }
-    }
-
-    private async Task RunActionAsync(Func<Task<SiteSyncActionResultDto>> action)
-    {
-        if (busy) return;
-        busy = true;
-        RefreshBtn.IsEnabled = false;
-        try
-        {
-            var result = await action();
-            if (result.Snapshot is not null)
-                ApplySnapshot(result.Snapshot);
-            ShowFeedback(result.Message, isError: !result.Succeeded);
+            }
         }
         catch (Exception ex)
         {
-            ShowFeedback($"Erro na operação de integração: {ex.Message}", isError: true);
+            if (!disposed)
+                ShowFeedback($"Falha na operação: {ex.Message}", isError: true);
         }
         finally
         {
             busy = false;
-            RefreshBtn.IsEnabled = true;
             ActiveOperationCompleted?.Invoke();
         }
     }
 
+    private void ShowFeedback(string text, bool isError)
+    {
+        FeedbackText.Text = text;
+        FeedbackBanner.BorderBrush = isError ? BrushError : BrushSuccess;
+        FeedbackBanner.Background = isError ? BrushErrorBg : BrushSuccessBg;
+        FeedbackBanner.Visibility = Visibility.Visible;
+    }
+
+    private static string FormatRelativeTime(DateTimeOffset? utc)
+    {
+        if (!utc.HasValue) return "—";
+        var diff = DateTimeOffset.UtcNow - utc.Value;
+        if (diff.TotalSeconds < 5) return "Agora mesmo";
+        if (diff.TotalSeconds < 60) return $"Há {(int)diff.TotalSeconds}s";
+        if (diff.TotalMinutes < 60) return $"Há {(int)diff.TotalMinutes} min";
+        if (diff.TotalHours < 24) return $"Há {(int)diff.TotalHours} h";
+        return utc.Value.LocalDateTime.ToString("dd/MM HH:mm");
+    }
+
+    private static string FormatRelativeCountdown(DateTimeOffset targetUtc)
+    {
+        var diff = targetUtc - DateTimeOffset.UtcNow;
+        if (diff.TotalSeconds <= 1) return "Em breve";
+        if (diff.TotalSeconds < 60) return $"Em {(int)diff.TotalSeconds}s";
+        return $"Em {(int)diff.TotalMinutes} min";
+    }
+
+    private static void OpenUrlSafely(string url)
+    {
+        try
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private Brush Res(string key, Brush fallback) => TryFindResource(key) as Brush ?? fallback;
+
     public void Dispose()
     {
-        if (disposed) return;
         disposed = true;
-        SitesCardsList.ItemsSource = null;
-        MappingsList.ItemsSource = null;
-        SyncHistoryList.ItemsSource = null;
-        lastRenderedHistoryKey = string.Empty;
-        ActiveOperationCompleted = null;
     }
 }

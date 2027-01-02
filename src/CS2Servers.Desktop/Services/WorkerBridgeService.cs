@@ -256,17 +256,14 @@ public sealed class WorkerBridgeService : IAsyncDisposable
     public Task<SiteSyncActionResultDto> RecoverSiteIntegrationSyncAsync(string siteId, CancellationToken token = default) =>
         client.SendAsync<SiteSyncActionResultDto>(IpcCommands.RecoverSiteIntegrationSync, new SiteIntegrationActionRequest(siteId), IpcProtocol.LongOperationTimeoutMs, token);
 
-    public Task<AutomaticRetakeSnapshotDto> GetAutomaticRetakeSnapshotAsync(CancellationToken token = default) =>
-        client.SendAsync<AutomaticRetakeSnapshotDto>(IpcCommands.GetAutomaticRetakeSnapshot, null, IpcProtocol.DefaultRequestTimeoutMs, token);
+    public Task<SiteSyncActionResultDto> SyncSiteInstanceNowAsync(string siteId, string instanceId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.SyncSiteInstanceNow, new SiteIntegrationActionRequest(siteId, InstanceId: instanceId), IpcProtocol.LongOperationTimeoutMs, token);
 
-    public Task<AutomaticRetakeActionResultDto> SaveAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default) =>
-        client.SendAsync<AutomaticRetakeActionResultDto>(IpcCommands.SaveAutomaticRetakeConfig, request, IpcProtocol.DefaultRequestTimeoutMs, token);
+    public Task<SiteSyncActionResultDto> TestSiteInstanceAsync(string siteId, string instanceId, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.TestSiteInstance, new SiteIntegrationActionRequest(siteId, InstanceId: instanceId), IpcProtocol.LongOperationTimeoutMs, token);
 
-    public Task<RetakeValidationResultDto> ValidateAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default) =>
-        client.SendAsync<RetakeValidationResultDto>(IpcCommands.ValidateAutomaticRetakeConfig, request, IpcProtocol.DefaultRequestTimeoutMs, token);
-
-    public Task<AutomaticRetakeActionResultDto> ExecuteAutomaticRetakeActionAsync(AutomaticRetakeActionRequest request, CancellationToken token = default) =>
-        client.SendAsync<AutomaticRetakeActionResultDto>(IpcCommands.ExecuteAutomaticRetakeAction, request, IpcProtocol.LongOperationTimeoutMs, token);
+    public Task<SiteSyncActionResultDto> ValidateAndUpdateSiteCredentialAsync(ValidateAndUpdateCredentialRequest request, CancellationToken token = default) =>
+        client.SendAsync<SiteSyncActionResultDto>(IpcCommands.ValidateAndUpdateSiteCredential, request, IpcProtocol.LongOperationTimeoutMs, token);
 
     public async Task<bool> StartOrRestartWorkerProcessAsync(bool restartIfRunning, CancellationToken token = default)
     {

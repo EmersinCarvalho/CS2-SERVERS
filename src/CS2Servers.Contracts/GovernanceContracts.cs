@@ -44,7 +44,8 @@ public enum NotificationSource
     Backups,
     Maintenance,
     Updater,
-    Security
+    Security,
+    Integrations
 }
 
 public enum AlertResolutionState
@@ -70,7 +71,10 @@ public sealed record NotificationItemDto(
     bool IsArchived,
     AlertResolutionState ResolutionState,
     DateTimeOffset? ResolvedAtUtc,
-    string? TargetModule);
+    string? TargetModule,
+    string? ErrorCode = null,
+    string? DisplaySourceName = null,
+    string? IntegrationId = null);
 
 public sealed record NotificationRetentionSettingsDto(
     int MaxRetainedNotifications = 500,
@@ -84,7 +88,8 @@ public sealed record NotificationQueryRequest(
     bool IncludeArchived = false,
     string? SearchText = null,
     int Page = 1,
-    int PageSize = 50);
+    int PageSize = 50,
+    string? StatusFilter = null);
 
 public sealed record NotificationQueryResponse(
     IReadOnlyList<NotificationItemDto> Items,
@@ -95,7 +100,8 @@ public sealed record NotificationQueryResponse(
     int ActiveWarningCount,
     int Page,
     int PageSize,
-    int TotalPages);
+    int TotalPages,
+    int ActiveProblemsCount = 0);
 
 public sealed record NotificationActionRequest(
     string Action,
@@ -132,14 +138,16 @@ public sealed record UnifiedHistoryQueryRequest(
     string? Version = null,
     string? SearchText = null,
     int Page = 1,
-    int PageSize = 50);
+    int PageSize = 50,
+    string? StatusFilter = null);
 
 public sealed record UnifiedHistoryQueryResponse(
     IReadOnlyList<UnifiedHistoryItemDto> Items,
     int TotalCount,
     int Page,
     int PageSize,
-    int TotalPages);
+    int TotalPages,
+    int ActiveProblemsCount = 0);
 
 public sealed record HistoryExportRequest(
     string Format,

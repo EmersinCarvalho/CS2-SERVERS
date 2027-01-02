@@ -19,7 +19,6 @@ using CS2Servers.Core.Maps;
 using CS2Servers.Core.Notifications;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
-using CS2Servers.Core.Retake;
 using CS2Servers.Core.SelfUpdate;
 using CS2Servers.Core.Updates;
 
@@ -40,9 +39,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private readonly IRconClient? customRconClient;
     private readonly HttpMessageHandler? customHttpHandler;
     private readonly QueryValveBuildDelegate? customRemoteBuildQuery;
-    private readonly PublicIpDiscoveryService? customPublicIpDiscovery;
-    private readonly IDotrakReservationProvider? customReservationProvider;
-    private readonly bool allowLoopbackSiteSync;
+        private readonly PublicIpDiscoveryService? customPublicIpDiscovery;
+        private readonly bool allowLoopbackSiteSync;
     private readonly TimeProvider timeProvider;
 
     private readonly ProfileStore profileStore;
@@ -86,7 +84,6 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private SelfUpdateCoordinatorService? selfUpdateCoordinator;
     private GovernanceManagerService? governanceManager;
     private SiteIntegrationSyncService? siteIntegrationSync;
-    private AutomaticRetakeService? automaticRetakeService;
     private IExternalAlertChannel? externalAlertChannel;
     private Timer? observationTimer;
 
@@ -124,8 +121,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         string? installDirectoryOverride = null,
         IProcessRunner? customAutostartRunner = null,
         PublicIpDiscoveryService? customPublicIpDiscovery = null,
-        bool allowLoopbackSiteSync = false,
-        IDotrakReservationProvider? customReservationProvider = null)
+        bool allowLoopbackSiteSync = false)
     {
         profileDirectory = Path.GetFullPath(profileDirectoryOverride ?? AppMetadata.GetProfileDirectory());
         installDirectory = Path.GetFullPath(installDirectoryOverride ?? AppContext.BaseDirectory);
@@ -136,7 +132,6 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         this.customHttpHandler = customHttpHandler;
         this.customRemoteBuildQuery = customRemoteBuildQuery;
         this.customPublicIpDiscovery = customPublicIpDiscovery;
-        this.customReservationProvider = customReservationProvider;
         this.allowLoopbackSiteSync = allowLoopbackSiteSync;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.customSelfUpdateKeyRing = customSelfUpdateKeyRing;
@@ -337,43 +332,74 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             if (disposed != 0) return;
             EmitEvent(IpcEventKind.SiteIntegrationsChanged, null, null);
         };
+        siteIntegrationSync.SyncIncidentChanged += evt =>
+        {
+            if (disposed != 0) return;
+            string dedupKey = string.IsNullOrWhiteSpace(evt.InstanceId)
+                ? $"site-sync:{evt.SiteId}"
+                : $"site-sync:{evt.SiteId}:{evt.InstanceId}:{evt.ErrorCode}";
+
+            if (evt.IsResolved)
+            {
+                if (string.IsNullOrWhiteSpace(evt.InstanceId))
+                {
+                    _ = notificationCenter.ResolveByKeyAsync($"site-sync:{evt.SiteId}", evt.FriendlyMessage, CancellationToken.None);
+                    _ = notificationCenter.ResolveByPrefixAsync($"site-sync:{evt.SiteId}:", evt.FriendlyMessage, CancellationToken.None);
+                }
+                else
+                {
+                    _ = notificationCenter.ResolveByPrefixAsync($"site-sync:{evt.SiteId}:{evt.InstanceId}:", evt.FriendlyMessage, CancellationToken.None);
+                }
+
+                string recoveryKey = string.IsNullOrWhiteSpace(evt.InstanceId)
+                    ? $"site-sync-recovered:{evt.SiteId}"
+                    : $"site-sync-recovered:{evt.SiteId}:{evt.InstanceId}";
+                _ = notificationCenter.RecordOrUpdateAsync(
+                    "Sincronização restabelecida com sucesso",
+                    evt.FriendlyMessage,
+                    NotificationSource.Integrations,
+                    NotificationCategory.Success,
+                    recoveryKey,
+                    instanceOrComponentId: evt.InstanceId ?? evt.SiteId,
+                    targetModule: "Integrations",
+                    errorCode: "RECOVERED",
+                    displaySourceName: evt.InstanceName ?? evt.SiteName,
+                    integrationId: evt.SiteId);
+            }
+            else
+            {
+                string title = evt.ErrorCode == SiteIntegrationErrorCatalog.ServerArchived
+                    ? "Servidor arquivado no MixCS2.pt"
+                    : evt.IsAuthError
+                        ? "Falha de autenticação na integração"
+                        : "Falha na sincronização";
+                _ = notificationCenter.RecordOrUpdateAsync(
+                    title,
+                    evt.FriendlyMessage,
+                    NotificationSource.Integrations,
+                    evt.IsAuthError ? NotificationCategory.Critical : NotificationCategory.Error,
+                    dedupKey,
+                    isResolvableAlert: true,
+                    instanceOrComponentId: evt.InstanceId ?? evt.SiteId,
+                    targetModule: "Integrations",
+                    errorCode: evt.ErrorCode,
+                    displaySourceName: evt.InstanceName ?? evt.SiteName,
+                    integrationId: evt.SiteId);
+            }
+        };
         siteIntegrationSync.AlertRaised += (siteName, message, isAuth) =>
         {
             if (disposed != 0) return;
             _ = notificationCenter.RecordOrUpdateAsync(
-                isAuth ? $"Integração '{siteName}': credencial recusada" : $"Integração '{siteName}': site inacessível",
+                isAuth ? "Falha de autenticação na integração" : "Falha na sincronização",
                 message,
-                NotificationSource.Worker,
+                NotificationSource.Integrations,
                 isAuth ? NotificationCategory.Critical : NotificationCategory.Warning,
-                $"site-sync-{siteName.ToLowerInvariant()}",
+                $"site-sync-legacy:{siteName.ToLowerInvariant()}",
                 isResolvableAlert: true,
                 instanceOrComponentId: siteName,
-                targetModule: "Integrations");
-        };
-
-        automaticRetakeService = new AutomaticRetakeService(
-            profileDirectory,
-            lifecycle,
-            autoRecovery,
-            rconService,
-            ResolveProfiles,
-            ResolveInstallation,
-            reservationProvider: customReservationProvider,
-            resolveIntent: id =>
-            {
-                var d = intentStore.LoadAsync().GetAwaiter().GetResult();
-                return d.Intents.TryGetValue(id, out var rec) ? rec.Intent : ServerOperationalIntent.ShouldRun;
-            },
-            isMaintenanceBlocked: id => maintenanceOrchestrator?.IsInstanceStartBlocked(id) == true,
-            resolveConnectedPlayers: id => observation?.GetObservation(id).Players.Count,
-            isWorkerOnline: () => disposed == 0,
-            notifySiteSync: () => siteIntegrationSync?.NotifyInstanceStateChanged(),
-            timeProvider: timeProvider);
-        lifecycle.SetLaunchOverlayResolver(id => automaticRetakeService?.GetActiveLaunchOverlay(id));
-        automaticRetakeService.StateChanged += () =>
-        {
-            if (disposed != 0) return;
-            EmitEvent(IpcEventKind.AutomaticRetakeChanged, null, null);
+                targetModule: "Integrations",
+                displaySourceName: siteName);
         };
 
         SubscribeCoreEvents();
@@ -384,8 +410,17 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         await centralUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await selfUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await governanceManager.InitializeAsync(token).ConfigureAwait(false);
+        // One-shot v2.2.15 -> v2.2.16 legacy Retake cleanup (creates backup, never stops running CS2 processes).
+        var runningIds = cachedProfiles
+            .Select(p => lifecycle.GetSnapshot(p.Instance.Id))
+            .Where(s => s.State is InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Ready)
+            .Select(s => s.InstanceId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var legacyCleanup = await LegacyRetakeCleanupService.RunIfNeededAsync(profileDirectory, runningIds, notificationCenter, timeProvider, token).ConfigureAwait(false);
+        if (legacyCleanup.Migrated)
+            logger.LogWorker("INFO", "Migration", legacyCleanup.Summary);
+
         await siteIntegrationSync.InitializeAsync(startBackgroundLoop: true, token).ConfigureAwait(false);
-        await automaticRetakeService.InitializeAsync(startBackgroundLoop: true, token).ConfigureAwait(false);
 
         // Validate base CS2 ownership before scheduler ticks or automatic writes
         var baseSafety = BasePathSafetyValidator.Assess(activeInstallationRoot);
@@ -555,7 +590,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             $"Worker v{AppMetadata.Version} (sessão {SessionRunId}) iniciado com {profiles.Count} instância(s).",
             NotificationSource.Worker,
             NotificationCategory.Info,
-            $"worker-startup-{SessionRunId}",
+            $"worker-startup",
             targetModule: "Settings",
             token: token).ConfigureAwait(false);
         RecordActivity("Worker autónomo 24/7 pronto.");
@@ -1393,28 +1428,25 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         return await siteIntegrationSync!.RecoverSyncAsync(siteId, token).ConfigureAwait(false);
     }
 
-    public async Task<AutomaticRetakeSnapshotDto> GetAutomaticRetakeSnapshotAsync(CancellationToken token = default)
+    public async Task<SiteSyncActionResultDto> SyncSiteInstanceNowAsync(string siteId, string instanceId, CancellationToken token = default)
     {
         EnsureStarted();
-        return await automaticRetakeService!.GetSnapshotAsync(token).ConfigureAwait(false);
+        return await siteIntegrationSync!.SyncSingleInstanceAsync(siteId, instanceId, token).ConfigureAwait(false);
     }
 
-    public async Task<AutomaticRetakeActionResultDto> SaveAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default)
+    public async Task<SiteSyncActionResultDto> TestSiteInstanceAsync(string siteId, string instanceId, CancellationToken token = default)
     {
         EnsureStarted();
-        return await automaticRetakeService!.SaveConfigAsync(request, token).ConfigureAwait(false);
+        return await siteIntegrationSync!.TestSingleInstanceAsync(siteId, instanceId, token).ConfigureAwait(false);
     }
 
-    public async Task<RetakeValidationResultDto> ValidateAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default)
+    public async Task<SiteSyncActionResultDto> ValidateAndUpdateSiteCredentialAsync(ValidateAndUpdateCredentialRequest request, CancellationToken token = default)
     {
         EnsureStarted();
-        return await automaticRetakeService!.ValidateConfigWithStoreAsync(request.Config, token: token).ConfigureAwait(false);
-    }
-
-    public async Task<AutomaticRetakeActionResultDto> ExecuteAutomaticRetakeActionAsync(AutomaticRetakeActionRequest request, CancellationToken token = default)
-    {
-        EnsureStarted();
-        return await automaticRetakeService!.ExecuteActionAsync(request, token).ConfigureAwait(false);
+        var res = await siteIntegrationSync!.ValidateAndUpdateCredentialAsync(request, token).ConfigureAwait(false);
+        if (res.Succeeded)
+            RecordActivity("Credencial da integração validada e atualizada.");
+        return res;
     }
 
     internal CentralDiagnosticsReportDto GetCentralDiagnostics()
@@ -1460,6 +1492,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             if (snap.State == InstanceLifecycleState.Ready)
             {
                 await notificationCenter.ResolveByKeyAsync($"server-fail:{snap.InstanceId}", $"{displayName} voltou ao estado operacional", CancellationToken.None).ConfigureAwait(false);
+                await notificationCenter.ResolveByKeyAsync($"{LegacyRetakeCleanupService.NotificationKeyPrefix}{snap.InstanceId}", $"{displayName} reiniciado com a configuração original", CancellationToken.None).ConfigureAwait(false);
                 await notificationCenter.RecordOrUpdateAsync(
                     $"Servidor '{displayName}' operacional",
                     $"Instância '{snap.InstanceId}' pronta na porta {snap.ConfirmedPort ?? 0} (PID {snap.ProcessId}).",
@@ -1472,6 +1505,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
             }
             else if (snap.State == InstanceLifecycleState.Stopped && prev is InstanceLifecycleState.Ready or InstanceLifecycleState.ProcessCreated or InstanceLifecycleState.Stopping)
             {
+                await notificationCenter.ResolveByKeyAsync($"{LegacyRetakeCleanupService.NotificationKeyPrefix}{snap.InstanceId}", $"{displayName} parado; configuração original pronta para o próximo arranque", CancellationToken.None).ConfigureAwait(false);
                 await notificationCenter.RecordOrUpdateAsync(
                     $"Servidor '{displayName}' parado",
                     snap.Message,
@@ -1858,7 +1892,6 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         }
         if (centralUpdateCoordinator is not null) await centralUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
         if (selfUpdateCoordinator is not null) await selfUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
-        if (automaticRetakeService is not null) await automaticRetakeService.DisposeAsync().ConfigureAwait(false);
         if (siteIntegrationSync is not null) await siteIntegrationSync.DisposeAsync().ConfigureAwait(false);
         externalAlertChannel?.Dispose();
         if (pluginAutoUpdate is not null) await pluginAutoUpdate.DisposeAsync().ConfigureAwait(false);

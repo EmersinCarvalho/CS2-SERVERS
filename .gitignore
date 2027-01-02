@@ -15,3 +15,6 @@ TestResults/
 *.user
 *.suo
 *.sln.docstates
+
+# Provisionamento privado de credenciais
+mixcs2-provision.json

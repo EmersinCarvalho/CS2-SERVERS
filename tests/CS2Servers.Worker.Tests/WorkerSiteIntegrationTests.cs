@@ -267,7 +267,7 @@ public sealed class WorkerSiteIntegrationTests : IDisposable
 
         var del = await engine.DeleteSiteIntegrationAsync(siteId);
         Assert.True(del.Succeeded);
-        Assert.Empty((await engine.GetSiteIntegrationsAsync()).Sites);
+        Assert.DoesNotContain((await engine.GetSiteIntegrationsAsync()).Sites, s => s.Id == siteId);
 
         static bool testOkOrInfo(SiteSyncActionResultDto r) => r.Succeeded;
     }
