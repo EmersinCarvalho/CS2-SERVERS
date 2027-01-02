@@ -156,6 +156,10 @@ public sealed class ExtensionComponentItem
         ServerLoadLabel = MapServerLoadLabel(framework.ServerLoadState);
         ServerLoadBrush = MapServerLoadBrush(framework.ServerLoadState);
         ServerLoadDetail = framework.ServerLoadDetail;
+        CardServerStatusText = MapCardServerStatusText(framework.ServerLoadState);
+        CardServerStatusBrush = MapServerLoadBrush(framework.ServerLoadState);
+        CardServerStatusBackground = MapServerLoadBg(framework.ServerLoadState);
+        CardServerErrorText = ResolveCardServerError(framework.ServerLoadState, framework.ServerLoadDetail);
         ShortRconTag = MapShortRconTag(framework.ServerLoadState);
         HasRconIndicator = !string.IsNullOrEmpty(ShortRconTag);
 
@@ -334,7 +338,11 @@ public sealed class ExtensionComponentItem
         ServerLoadState = ResolveGroupServerLoadState(PluginInstances);
         ServerLoadLabel = MapServerLoadLabel(ServerLoadState);
         ServerLoadBrush = MapServerLoadBrush(ServerLoadState);
-        ServerLoadDetail = representative.ServerLoadDetail;
+        ServerLoadDetail = ResolveGroupServerLoadDetail(PluginInstances, ServerLoadState, representative.ServerLoadDetail);
+        CardServerStatusText = MapCardServerStatusText(ServerLoadState);
+        CardServerStatusBrush = MapServerLoadBrush(ServerLoadState);
+        CardServerStatusBackground = MapServerLoadBg(ServerLoadState);
+        CardServerErrorText = ResolveCardServerError(ServerLoadState, ServerLoadDetail);
         ShortRconTag = MapShortRconTag(ServerLoadState);
         HasRconIndicator = !string.IsNullOrEmpty(ShortRconTag);
 
@@ -489,6 +497,14 @@ public sealed class ExtensionComponentItem
     public string ServerLoadLabel { get; }
     public Brush ServerLoadBrush { get; }
     public string ServerLoadDetail { get; }
+    public bool ShowCardServerStatus => IsInstalled;
+    public string CardServerStatusText { get; }
+    public Brush CardServerStatusBrush { get; }
+    public Brush CardServerStatusBackground { get; }
+    public string? CardServerErrorText { get; }
+    public bool ShowCardServerError => !string.IsNullOrWhiteSpace(CardServerErrorText);
+    public string InstallStateTooltip =>
+        "Estado da versão no disco. Não confirma por si só que o componente carregou e funciona dentro do CS2.";
     public string ShortRconTag { get; }
     public bool HasRconIndicator { get; }
 
@@ -647,6 +663,37 @@ public sealed class ExtensionComponentItem
         PluginServerLoadState.FailedToLoad => "Falha no servidor",
         _ => "RCON não verificado"
     };
+
+    private static string MapCardServerStatusText(PluginServerLoadState state) => state switch
+    {
+        PluginServerLoadState.ConfirmedLoaded => "Servidor: Carregado",
+        PluginServerLoadState.Loading => "Servidor: A carregar",
+        PluginServerLoadState.ConfirmedNotLoaded => "Servidor: Não carregado",
+        PluginServerLoadState.FailedToLoad => "Servidor: Falha ao carregar",
+        _ => "Servidor: Não verificado"
+    };
+
+    private static Brush MapServerLoadBg(PluginServerLoadState state) => state switch
+    {
+        PluginServerLoadState.ConfirmedLoaded => BrushSuccessBg,
+        PluginServerLoadState.Loading or PluginServerLoadState.ConfirmedNotLoaded => BrushWarningBg,
+        PluginServerLoadState.FailedToLoad => BrushErrorBg,
+        _ => BrushMutedBg
+    };
+
+    private static string? ResolveCardServerError(PluginServerLoadState state, string detail) =>
+        state is PluginServerLoadState.FailedToLoad or PluginServerLoadState.ConfirmedNotLoaded && !string.IsNullOrWhiteSpace(detail)
+            ? detail
+            : null;
+
+    private static string ResolveGroupServerLoadDetail(
+        IReadOnlyList<InstalledPluginInfo> group,
+        PluginServerLoadState state,
+        string fallback)
+    {
+        var match = group.FirstOrDefault(p => p.ServerLoadState == state && !string.IsNullOrWhiteSpace(p.ServerLoadDetail));
+        return match?.ServerLoadDetail ?? fallback;
+    }
 
     private static string MapShortRconTag(PluginServerLoadState state) => state switch
     {

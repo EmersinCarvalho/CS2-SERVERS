@@ -332,14 +332,33 @@ public sealed record InstalledPluginInfo(
         _ => "Legado (por migrar)"
     };
 
-    public bool AppliesToInstance(string instanceId) => Scope switch
+    public bool AppliesToInstance(string instanceId)
     {
-        PluginScopeKind.Global => true,
-        PluginScopeKind.LegacyShared => true,
-        PluginScopeKind.PerInstance => !string.IsNullOrWhiteSpace(TargetInstanceId)
-            && string.Equals(TargetInstanceId, instanceId, StringComparison.OrdinalIgnoreCase),
-        _ => false
-    };
+        switch (Scope)
+        {
+            case PluginScopeKind.Global:
+            case PluginScopeKind.LegacyShared:
+                return true;
+            case PluginScopeKind.PerInstance:
+                if (string.IsNullOrWhiteSpace(TargetInstanceId) || string.IsNullOrWhiteSpace(instanceId))
+                    return false;
+                if (string.Equals(TargetInstanceId, instanceId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                try
+                {
+                    return string.Equals(
+                        InstancePluginRuntimeMaterializer.SanitizeInstanceId(TargetInstanceId),
+                        InstancePluginRuntimeMaterializer.SanitizeInstanceId(instanceId),
+                        StringComparison.OrdinalIgnoreCase);
+                }
+                catch (ArgumentException)
+                {
+                    return false;
+                }
+            default:
+                return false;
+        }
+    }
 
     public string DisplayVersion
     {

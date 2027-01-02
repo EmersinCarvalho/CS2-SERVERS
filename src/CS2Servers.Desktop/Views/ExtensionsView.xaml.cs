@@ -65,7 +65,10 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private readonly PanelViewModel panel;
     private readonly Func<Installation?> resolveInstallation;
+    private readonly Func<string?>? resolveInstallationError;
+    private readonly Action? onOpenCs2Base;
     private readonly RconService? rconService;
+    private readonly Func<string, int, string, CancellationToken, Task<IReadOnlyList<string>>>? sendRconCommand;
     private readonly Func<bool> hasActiveInstances;
     private readonly Func<string, BackupComponents, Task>? createRecoveryPoint;
     private readonly Action onExtensionsChanged;
@@ -79,6 +82,8 @@ public partial class ExtensionsView : UserControl, IModuleView
     private string? activeViewInstanceId;
     private string? lastRconQueriedInstanceId;
     private bool suppressInstanceSwitcherEvent;
+    private bool showingLayoutFeedback;
+    private PluginLayoutDiagnosticReport? lastLayoutReport;
 
     private Dictionary<FrameworkKind, FrameworkReleaseInfo> latestReleases = new();
     private IReadOnlyList<FrameworkStatus> frameworkStatuses = [];
@@ -129,12 +134,18 @@ public partial class ExtensionsView : UserControl, IModuleView
         PluginManagerService? sharedPluginService = null,
         FrameworkManagerService? sharedFrameworkService = null,
         PluginAutoUpdateService? autoUpdateService = null,
-        MaintenanceOrchestratorService? maintenanceOrchestrator = null)
+        MaintenanceOrchestratorService? maintenanceOrchestrator = null,
+        Func<string, int, string, CancellationToken, Task<IReadOnlyList<string>>>? sendRconCommand = null,
+        Func<string?>? resolveInstallationError = null,
+        Action? onOpenCs2Base = null)
     {
         InitializeComponent();
         this.panel = panel;
         this.resolveInstallation = resolveInstallation;
+        this.resolveInstallationError = resolveInstallationError;
+        this.onOpenCs2Base = onOpenCs2Base;
         this.rconService = rconService;
+        this.sendRconCommand = sendRconCommand;
         this.hasActiveInstances = hasActiveInstances;
         this.createRecoveryPoint = createRecoveryPoint;
         this.onExtensionsChanged = onExtensionsChanged;
@@ -207,7 +218,7 @@ public partial class ExtensionsView : UserControl, IModuleView
             SelectedTabIndex: (int)activeTab,
             SearchQuery: ComponentSearchBox.Text,
             FilterIndex: StateFilterBox.SelectedIndex,
-            SelectedInstanceId: (ExtInstanceSwitcher.SelectedItem as InstanceViewModel)?.Data.Id,
+            SelectedInstanceId: (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.InstanceId ?? activeViewInstanceId,
             SecondarySearchQuery: selectedComponentId ?? string.Empty));
     }
 
@@ -268,14 +279,32 @@ public partial class ExtensionsView : UserControl, IModuleView
         public override string ToString() => Label;
     }
 
+    public void OnInstancesOrWorkerStateChanged()
+    {
+        if (disposed || lifetimeCts.IsCancellationRequested) return;
+        SyncInstanceSwitcher();
+        _ = RefreshAllAsync();
+    }
+
     private void SyncInstanceSwitcher()
     {
         suppressInstanceSwitcherEvent = true;
         try
         {
+            var all = panel.AllInstances.ToArray();
+            var nameCounts = all
+                .GroupBy(i => i.Data.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
             var items = new List<ServerViewItem> { new(null, "Todas as instâncias", null) };
-            foreach (var inst in panel.AllInstances)
-                items.Add(new ServerViewItem(inst.Data.Id, inst.Data.Name, inst));
+            foreach (var inst in all)
+            {
+                bool duplicated = nameCounts.TryGetValue(inst.Data.Name, out int c) && c > 1;
+                string label = duplicated
+                    ? $"{inst.Data.Name} (:{inst.Data.Port} · {inst.Data.Id})"
+                    : $"{inst.Data.Name} (:{inst.Data.Port})";
+                items.Add(new ServerViewItem(inst.Data.Id, label, inst));
+            }
 
             ExtInstanceSwitcher.ItemsSource = items;
             var match = !string.IsNullOrEmpty(activeViewInstanceId)
@@ -292,7 +321,18 @@ public partial class ExtensionsView : UserControl, IModuleView
     private void OnInstanceViewChanged(object sender, SelectionChangedEventArgs e)
     {
         if (suppressInstanceSwitcherEvent) return;
-        activeViewInstanceId = (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.InstanceId;
+        string? nextId = (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.InstanceId;
+        if (!string.Equals(nextId, activeViewInstanceId, StringComparison.OrdinalIgnoreCase))
+        {
+            activeViewInstanceId = nextId;
+            if (!string.IsNullOrEmpty(nextId) && !string.Equals(nextId, lastRconQueriedInstanceId, StringComparison.OrdinalIgnoreCase))
+            {
+                lastRconQueriedInstanceId = null;
+                lastMetaVersionLines = null;
+                lastMetaListLines = null;
+                lastCssPluginsLines = null;
+            }
+        }
         if (IsLoaded)
             ApplyActiveTabAndFilters();
     }
@@ -300,8 +340,19 @@ public partial class ExtensionsView : UserControl, IModuleView
     public void SelectServerViewForTesting(string? instanceId)
     {
         activeViewInstanceId = instanceId;
+        if (!string.IsNullOrEmpty(instanceId) && !string.Equals(instanceId, lastRconQueriedInstanceId, StringComparison.OrdinalIgnoreCase))
+        {
+            lastRconQueriedInstanceId = null;
+            lastMetaVersionLines = null;
+            lastMetaListLines = null;
+            lastCssPluginsLines = null;
+        }
         ApplyActiveTabAndFilters();
     }
+
+    public void SyncInstanceSwitcherForTesting() => SyncInstanceSwitcher();
+
+    public PluginLayoutDiagnosticReport? LastLayoutReport => lastLayoutReport;
 
     private InstanceViewModel? TargetRconInstance =>
         (ExtInstanceSwitcher.SelectedItem as ServerViewItem)?.Instance
@@ -394,48 +445,168 @@ public partial class ExtensionsView : UserControl, IModuleView
     public async Task RefreshAllAsync()
     {
         if (disposed || lifetimeCts.IsCancellationRequested) return;
-        var installation = resolveInstallation();
-        var serverStates = (lastMetaVersionLines is null && lastMetaListLines is null && lastCssPluginsLines is null)
-            ? null
-            : PluginManagerService.ParseServerLoadStates(lastMetaVersionLines, lastMetaListLines, lastCssPluginsLines);
+        try
+        {
+            var installation = resolveInstallation();
+            var serverStates = (lastMetaVersionLines is null && lastMetaListLines is null && lastCssPluginsLines is null)
+                ? null
+                : PluginManagerService.ParseServerLoadStates(lastMetaVersionLines, lastMetaListLines, lastCssPluginsLines);
 
-        frameworkStatuses = await frameworkService.InspectAsync(installation, available: null, serverStates, lifetimeCts.Token);
-        if (disposed || lifetimeCts.IsCancellationRequested) return;
+            frameworkStatuses = await frameworkService.InspectAsync(installation, available: null, serverStates, lifetimeCts.Token);
+            if (disposed || lifetimeCts.IsCancellationRequested) return;
 
-        var scanned = await pluginService.ScanPluginsAsync(
-            installation,
-            frameworkStatuses,
-            lastMetaListLines,
-            lastCssPluginsLines,
-            lifetimeCts.Token,
-            rconInstanceId: lastRconQueriedInstanceId);
-        allPlugins = autoUpdateService is not null ? autoUpdateService.AnnotatePlugins(scanned) : scanned;
-        if (disposed || lifetimeCts.IsCancellationRequested) return;
+            var scanned = await pluginService.ScanPluginsAsync(
+                installation,
+                frameworkStatuses,
+                lastMetaListLines,
+                lastCssPluginsLines,
+                lifetimeCts.Token,
+                rconInstanceId: lastRconQueriedInstanceId);
 
-        string instancesText = BuildAssociatedInstancesText();
-        allComponents = BuildUnifiedList(
-            frameworkStatuses,
-            allPlugins,
-            instancesText,
-            fw => BuildFrameworkConfigSummary(installation, fw),
-            p => BuildPluginConfigSummary(installation, p),
-            groupPerInstanceByName: true);
+            if (autoUpdateService is not null)
+            {
+                await autoUpdateService.ReloadSnapshotFromDiskAsync(lifetimeCts.Token);
+                if (disposed || lifetimeCts.IsCancellationRequested) return;
+                allPlugins = autoUpdateService.AnnotatePlugins(scanned);
+            }
+            else
+            {
+                allPlugins = scanned;
+            }
+            if (disposed || lifetimeCts.IsCancellationRequested) return;
 
-        hasCheckedRemoteThisSession = frameworkStatuses.Any(f => f.CheckOutcome != ExtensionCheckOutcome.NotChecked)
-            || allPlugins.Any(p => p.CheckOutcome != ExtensionCheckOutcome.NotChecked || p.LastCheckedUtc.HasValue);
+            lastLayoutReport = InstancePluginRuntimeMaterializer.InspectHealth(installation, GetAllProfileInstanceIds());
 
-        allHistory = installation is not null
-            ? await historyStore.LoadAsync(installation.Root, lifetimeCts.Token)
-            : [];
-        allUnifiedHistory = BuildUnifiedHistoryRows(allHistory, autoUpdateService?.GetSnapshot());
+            string instancesText = BuildAssociatedInstancesText();
+            allComponents = BuildUnifiedList(
+                frameworkStatuses,
+                allPlugins,
+                instancesText,
+                fw => BuildFrameworkConfigSummary(installation, fw),
+                p => BuildPluginConfigSummary(installation, p),
+                groupPerInstanceByName: true);
 
-        if (autoUpdateService?.GetSnapshot().Settings.PriorityAlert is { Length: > 0 } alert && !HasActiveOperation)
+            hasCheckedRemoteThisSession = frameworkStatuses.Any(f => f.CheckOutcome != ExtensionCheckOutcome.NotChecked)
+                || allPlugins.Any(p => p.CheckOutcome != ExtensionCheckOutcome.NotChecked || p.LastCheckedUtc.HasValue);
+
+            allHistory = installation is not null
+                ? await historyStore.LoadAsync(installation.Root, lifetimeCts.Token)
+                : [];
+            allUnifiedHistory = BuildUnifiedHistoryRows(allHistory, autoUpdateService?.GetSnapshot());
+
+            if (!HasActiveOperation)
+                ApplyDiagnosticOrAlertBanner(installation, lastLayoutReport);
+
+            UpdateFrameworkStrip();
+            ApplyActiveTabAndFilters();
+            RefreshOpenDetailsDialog();
+        }
+        catch (OperationCanceledException) when (lifetimeCts.IsCancellationRequested)
+        {
+            // View disposed during refresh.
+        }
+        catch (Exception ex)
+        {
+            if (!disposed)
+            {
+                showingLayoutFeedback = false;
+                ShowFeedbackBanner($"Falha ao ler plugins e extensões: {ex.Message}", isError: true);
+            }
+        }
+    }
+
+    private void ApplyDiagnosticOrAlertBanner(Installation? installation, PluginLayoutDiagnosticReport report)
+    {
+        if (autoUpdateService?.GetSnapshot().Settings.PriorityAlert is { Length: > 0 } alert)
+        {
+            showingLayoutFeedback = false;
             ShowFeedbackBanner($"Alerta: {alert}", isError: true, actionLabel: "Abrir fila", action: () => OpenUpdateQueueInternal());
+            return;
+        }
 
-        UpdateFrameworkStrip();
-        UpdateTabHeaders();
-        ApplyActiveTabAndFilters();
-        RefreshOpenDetailsDialog();
+        if (installation is null)
+        {
+            string? explicitErr = resolveInstallationError?.Invoke();
+            if (!string.IsNullOrWhiteSpace(explicitErr) || onOpenCs2Base is not null)
+            {
+                string msg = !string.IsNullOrWhiteSpace(explicitErr)
+                    ? $"Caminho da base CS2 inválido: {explicitErr}"
+                    : "Configure primeiro a instalação V2 em 'Base CS2' para reconhecer frameworks e plugins.";
+                showingLayoutFeedback = true;
+                ShowFeedbackBanner(
+                    msg,
+                    isError: !string.IsNullOrWhiteSpace(explicitErr),
+                    actionLabel: onOpenCs2Base is not null ? "Abrir Base CS2" : null,
+                    action: onOpenCs2Base);
+            }
+            return;
+        }
+
+        var relevantIssues = report.Issues
+            .Where(i => i.Kind != PluginLayoutIssueKind.MissingFrameworks)
+            .ToArray();
+
+        if (relevantIssues.Length > 0)
+        {
+            showingLayoutFeedback = true;
+            string msg = relevantIssues.Length == 1
+                ? relevantIssues[0].Message
+                : $"{relevantIssues.Length} problema(s) na estrutura de plugins/junções: {relevantIssues[0].Message}";
+
+            bool canRepair = relevantIssues.Any(i => i.CanAutoRepair);
+            bool pathProblem = relevantIssues.Any(i => i.Kind is PluginLayoutIssueKind.InvalidInstallation or PluginLayoutIssueKind.MissingCs2Base);
+            bool redirectionGuardBlocked = relevantIssues.Any(i => i.Kind == PluginLayoutIssueKind.RedirectionGuardBlocked);
+
+            if (redirectionGuardBlocked)
+                ShowFeedbackBanner(relevantIssues.First(i => i.Kind == PluginLayoutIssueKind.RedirectionGuardBlocked).Message, isError: true);
+            else if (canRepair)
+                ShowFeedbackBanner(msg, isError: false, actionLabel: "Reparar junções", action: () => _ = RepairRuntimeJunctionsInternalAsync());
+            else if (pathProblem && onOpenCs2Base is not null)
+                ShowFeedbackBanner(msg, isError: true, actionLabel: "Abrir Base CS2", action: onOpenCs2Base);
+            else
+                ShowFeedbackBanner(msg, isError: true);
+            return;
+        }
+
+        if (showingLayoutFeedback)
+        {
+            showingLayoutFeedback = false;
+            FeedbackBanner.Visibility = Visibility.Collapsed;
+            pendingFeedbackAction = null;
+        }
+    }
+
+    private async Task RepairRuntimeJunctionsInternalAsync()
+    {
+        var installation = resolveInstallation();
+        if (installation is null)
+        {
+            ShowFeedbackBanner("Configure primeiro a instalação V2 em 'Base CS2'.", isError: true, actionLabel: onOpenCs2Base is not null ? "Abrir Base CS2" : null, action: onOpenCs2Base);
+            return;
+        }
+
+        PluginLayoutRepairResult? repairResult = null;
+        await RunBusyAsync("A reparar junções NTFS de plugins…", async token =>
+        {
+            var knownIds = GetAllProfileInstanceIds();
+            var activeSet = GetActiveProfileInstanceIds().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            repairResult = await Task.Run(() => InstancePluginRuntimeMaterializer.RepairRuntimeJunctions(installation, knownIds, activeSet), token);
+            await historyStore.AppendAsync(installation.Root, new ExtensionHistoryEntry(
+                DateTimeOffset.UtcNow,
+                "Reparação de junções",
+                "Runtime de plugins",
+                repairResult.Warnings.Count > 0 ? "Concluída com avisos" : "Concluída",
+                repairResult.Summary + (repairResult.Warnings.Count > 0 ? " " + string.Join(" | ", repairResult.Warnings) : string.Empty)), token);
+        });
+
+        if (!disposed && repairResult is not null)
+        {
+            showingLayoutFeedback = false;
+            string detail = repairResult.Warnings.Count > 0
+                ? $"{repairResult.Summary} {string.Join(" | ", repairResult.Warnings)}"
+                : repairResult.Summary;
+            ShowFeedbackBanner(detail, isError: false);
+        }
     }
 
     public void LoadSnapshotForPresentation(
@@ -542,11 +713,26 @@ public partial class ExtensionsView : UserControl, IModuleView
         chipButton.ToolTip = $"{item.Name} · {item.InstallStateLabel}\nRCON: {item.ServerLoadLabel}\n{item.ConfigSummaryText}\nClique para abrir o cartão e detalhes.";
     }
 
-    private void UpdateTabHeaders()
+    private IReadOnlyList<ExtensionComponentItem> GetEffectiveSourceComponents(Installation? installation)
     {
-        int installedCount = allComponents.Count(c => c.BelongsToInstalledTab);
-        int availableCount = allComponents.Count(c => c.BelongsToAvailableTab);
-        int updatesCount = allComponents.Count(c => c.BelongsToUpdatesTab);
+        if (string.IsNullOrEmpty(activeViewInstanceId))
+            return allComponents;
+
+        return BuildUnifiedList(
+            frameworkStatuses,
+            allPlugins.Where(p => p.AppliesToInstance(activeViewInstanceId)).ToArray(),
+            BuildAssociatedInstancesText(),
+            fw => BuildFrameworkConfigSummary(installation, fw),
+            p => BuildPluginConfigSummary(installation, p),
+            groupPerInstanceByName: false);
+    }
+
+    private void UpdateTabHeaders(IReadOnlyList<ExtensionComponentItem>? effectiveComponents = null)
+    {
+        var source = effectiveComponents ?? GetEffectiveSourceComponents(resolveInstallation());
+        int installedCount = source.Count(c => c.BelongsToInstalledTab);
+        int availableCount = source.Count(c => c.BelongsToAvailableTab);
+        int updatesCount = source.Count(c => c.BelongsToUpdatesTab);
         int historyCount = allUnifiedHistory.Count;
 
         TabInstalledBtn.Content = FormatConditionalTabLabel("Instalados", installedCount);
@@ -601,6 +787,9 @@ public partial class ExtensionsView : UserControl, IModuleView
             || (isHistory && HistoryFilterBox.SelectedIndex > 0);
         ClearFiltersBtn.Visibility = hasAnyFilter ? Visibility.Visible : Visibility.Collapsed;
 
+        var sourceComponents = GetEffectiveSourceComponents(resolveInstallation());
+        UpdateTabHeaders(sourceComponents);
+
         if (isHistory)
         {
             ComponentsList.Visibility = Visibility.Collapsed;
@@ -645,15 +834,6 @@ public partial class ExtensionsView : UserControl, IModuleView
         }
 
         HistoryList.Visibility = Visibility.Collapsed;
-
-        string? effectiveInstance = activeViewInstanceId;
-        var sourceComponents = string.IsNullOrEmpty(effectiveInstance)
-            ? allComponents
-            : BuildUnifiedList(
-                frameworkStatuses,
-                allPlugins.Where(p => p.AppliesToInstance(effectiveInstance)).ToArray(),
-                BuildAssociatedInstancesText(),
-                groupPerInstanceByName: false);
 
         IEnumerable<ExtensionComponentItem> baseSet = activeTab switch
         {
@@ -1814,29 +1994,77 @@ public partial class ExtensionsView : UserControl, IModuleView
 
     private async void CheckServerPluginsClick(object sender, RoutedEventArgs e) => await ExecuteCheckRconAsync();
 
+    public Task CheckServerPluginsForTestingAsync() => ExecuteCheckRconAsync();
+
     private async Task ExecuteCheckRconAsync()
     {
         var selectedInstance = TargetRconInstance;
-        if (selectedInstance is null || rconService is null || !selectedInstance.IsProfileMode || !selectedInstance.IsRconAvailable)
+        Func<string, int, string, CancellationToken, Task<IReadOnlyList<string>>>? rconInvoker =
+            sendRconCommand ?? (rconService is not null
+                ? (id, port, cmd, ct) => rconService.SendCommandAsync(id, port, cmd, ct)
+                : null);
+
+        if (selectedInstance is null || rconInvoker is null || !selectedInstance.IsProfileMode || !selectedInstance.IsRconAvailable)
         {
             ShowFeedbackBanner("Selecione uma instância ativa com RCON disponível no Perfil V2 para confirmar o carregamento no servidor.", isError: false);
             return;
         }
 
-        await RunBusyAsync($"A consultar carregamento em '{selectedInstance.Data.Name}' via RCON…", async _ =>
+        await RunBusyAsync($"A consultar carregamento em '{selectedInstance.Data.Name}' via RCON…", async token =>
         {
             lastRconQueriedInstanceId = selectedInstance.Data.Id;
-            lastMetaVersionLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta version");
-            lastMetaListLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta list");
+            lastMetaVersionLines = null;
+            lastMetaListLines = null;
+            lastCssPluginsLines = null;
+
+            lastMetaVersionLines = await rconInvoker(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta version", token);
+            lastMetaListLines = await rconInvoker(selectedInstance.Data.Id, selectedInstance.Data.Port, "meta list", token);
             try
             {
-                lastCssPluginsLines = await rconService.SendCommandAsync(selectedInstance.Data.Id, selectedInstance.Data.Port, "css_plugins list");
+                lastCssPluginsLines = await rconInvoker(selectedInstance.Data.Id, selectedInstance.Data.Port, "css_plugins list", token);
             }
-            catch
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                lastCssPluginsLines = [];
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastCssPluginsLines = [$"ERROR: Falha ao consultar 'css_plugins list' via RCON: {ex.Message}"];
             }
         });
+
+        if (disposed) return;
+
+        var cssStatus = frameworkStatuses.FirstOrDefault(f => f.Kind == FrameworkKind.CounterStrikeSharp);
+        if (cssStatus is { ServerLoadState: PluginServerLoadState.FailedToLoad })
+        {
+            showingLayoutFeedback = false;
+            ShowFeedbackBanner(cssStatus.ServerLoadDetail, isError: true);
+            return;
+        }
+
+        var assignedPlugins = allPlugins
+            .Where(p => p.IsEnabled && p.AppliesToInstance(selectedInstance.Data.Id))
+            .ToArray();
+        var failedPlugins = assignedPlugins
+            .Where(p => p.ServerLoadState is PluginServerLoadState.FailedToLoad or PluginServerLoadState.ConfirmedNotLoaded)
+            .ToArray();
+
+        if (failedPlugins.Length > 0)
+        {
+            string names = string.Join(", ", failedPlugins.Select(p => p.Name));
+            showingLayoutFeedback = false;
+            ShowFeedbackBanner(
+                $"Verificação RCON em '{selectedInstance.Data.Name}': plugin(s) não carregado(s) no servidor: {names}. {failedPlugins[0].ServerLoadDetail}",
+                isError: true);
+            return;
+        }
+
+        int loadedCount = assignedPlugins.Count(p => p.ServerLoadState == PluginServerLoadState.ConfirmedLoaded);
+        showingLayoutFeedback = false;
+        ShowFeedbackBanner(
+            $"RCON verificado em '{selectedInstance.Data.Name}': Metamod, CounterStrikeSharp e {loadedCount} plugin(s) confirmados no servidor.",
+            isError: false);
     }
 
     private void OpenConfigEditorFor(

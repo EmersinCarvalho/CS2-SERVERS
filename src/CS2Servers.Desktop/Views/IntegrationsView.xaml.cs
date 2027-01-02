@@ -41,7 +41,16 @@ public sealed record SiteMappingRowViewModel(
     Brush StatusBg,
     string SignalsText,
     string ErrorText,
-    string ConfirmedText);
+    string ConfirmedText,
+    string ManagerInstanceId = "",
+    int DotrakIntegrationId = 0,
+    bool ShowRetakeStatus = false,
+    string RetakeHeadline = "",
+    string RetakeSubline = "",
+    string RetakeMetaLine = "",
+    Brush? RetakeBadgeFg = null,
+    Brush? RetakeBadgeBg = null,
+    AutomaticRetakeInstanceStatusDto? RetakeStatus = null);
 
 public sealed record SiteHistoryRowViewModel(
     string Action,
@@ -58,6 +67,12 @@ public partial class IntegrationsView : UserControl, IModuleView
     private static readonly SolidColorBrush BrushWarningBg = Freeze(0x1F, 0xFB, 0xBF, 0x24);
     private static readonly SolidColorBrush BrushError = Freeze(0xF8, 0x71, 0x71);
     private static readonly SolidColorBrush BrushErrorBg = Freeze(0x1F, 0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush BrushInfo = Freeze(0x60, 0xA5, 0xFA);
+    private static readonly SolidColorBrush BrushInfoBg = Freeze(0x1F, 0x60, 0xA5, 0xFA);
+    private static readonly SolidColorBrush BrushOrange = Freeze(0xFB, 0x92, 0x3C);
+    private static readonly SolidColorBrush BrushOrangeBg = Freeze(0x1F, 0xFB, 0x92, 0x3C);
+    private static readonly SolidColorBrush BrushPurple = Freeze(0xC0, 0x84, 0xFC);
+    private static readonly SolidColorBrush BrushPurpleBg = Freeze(0x1F, 0xC0, 0x84, 0xFC);
     private static readonly SolidColorBrush BrushMuted = Freeze(0x94, 0xA3, 0xB8);
     private static readonly SolidColorBrush BrushMutedBg = Freeze(0x1A, 0x94, 0xA3, 0xB8);
     private static readonly SolidColorBrush BrushAccent = Freeze(0x5E, 0xEA, 0xD4);
@@ -85,8 +100,14 @@ public partial class IntegrationsView : UserControl, IModuleView
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync;
     private readonly Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync;
+    private readonly Func<CancellationToken, Task<AutomaticRetakeSnapshotDto>>? loadRetakeSnapshotAsync;
+    private readonly Func<SaveAutomaticRetakeConfigRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? saveRetakeConfigAsync;
+    private readonly Func<AutomaticRetakeActionRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? executeRetakeActionAsync;
+    private readonly Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeConfig;
+    private readonly Func<IReadOnlyList<string>>? getAvailableMaps;
 
     private SiteIntegrationsSnapshotDto? currentSnapshot;
+    private AutomaticRetakeSnapshotDto? currentRetakeSnapshot;
     private string? selectedSiteId;
     private string lastRenderedHistoryKey = string.Empty;
     private double currentCardWidth = 390;
@@ -101,7 +122,12 @@ public partial class IntegrationsView : UserControl, IModuleView
         Func<string, bool, CancellationToken, Task<SiteSyncActionResultDto>> setPausedAsync,
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> testSiteAsync,
         Func<string, CancellationToken, Task<SiteSyncActionResultDto>> syncSiteNowAsync,
-        Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync = null)
+        Func<string, CancellationToken, Task<SiteSyncActionResultDto>>? recoverSiteSyncAsync = null,
+        Func<CancellationToken, Task<AutomaticRetakeSnapshotDto>>? loadRetakeSnapshotAsync = null,
+        Func<SaveAutomaticRetakeConfigRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? saveRetakeConfigAsync = null,
+        Func<AutomaticRetakeActionRequest, CancellationToken, Task<AutomaticRetakeActionResultDto>>? executeRetakeActionAsync = null,
+        Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeConfig = null,
+        Func<IReadOnlyList<string>>? getAvailableMaps = null)
     {
         InitializeComponent();
         this.panel = panel;
@@ -112,6 +138,11 @@ public partial class IntegrationsView : UserControl, IModuleView
         this.testSiteAsync = testSiteAsync;
         this.syncSiteNowAsync = syncSiteNowAsync;
         this.recoverSiteSyncAsync = recoverSiteSyncAsync;
+        this.loadRetakeSnapshotAsync = loadRetakeSnapshotAsync;
+        this.saveRetakeConfigAsync = saveRetakeConfigAsync;
+        this.executeRetakeActionAsync = executeRetakeActionAsync;
+        this.validateRetakeConfig = validateRetakeConfig;
+        this.getAvailableMaps = getAvailableMaps;
     }
 
     public bool HasActiveOperation => busy;
@@ -146,6 +177,11 @@ public partial class IntegrationsView : UserControl, IModuleView
         if (disposed) return;
         try
         {
+            if (loadRetakeSnapshotAsync is not null)
+            {
+                try { currentRetakeSnapshot = await loadRetakeSnapshotAsync(CancellationToken.None); }
+                catch { }
+            }
             var snap = await loadSnapshotAsync(CancellationToken.None);
             if (!disposed)
                 ApplySnapshot(snap);
@@ -155,6 +191,13 @@ public partial class IntegrationsView : UserControl, IModuleView
             if (!disposed)
                 ShowFeedback($"Não foi possível carregar integrações: {ex.Message}", isError: true);
         }
+    }
+
+    public void ApplyRetakeSnapshot(AutomaticRetakeSnapshotDto retakeSnapshot)
+    {
+        currentRetakeSnapshot = retakeSnapshot;
+        if (currentSnapshot is not null && !disposed)
+            ApplySnapshot(currentSnapshot);
     }
 
     public void ApplySnapshot(SiteIntegrationsSnapshotDto snapshot)
@@ -270,6 +313,39 @@ public partial class IntegrationsView : UserControl, IModuleView
                     _ => "Externo indisponível"
                 };
 
+                var retakeStatus = currentRetakeSnapshot?.Instances.FirstOrDefault(r =>
+                    string.Equals(r.InstanceId, m.ManagerInstanceId, StringComparison.OrdinalIgnoreCase));
+                bool showRetake = retakeStatus is not null && (retakeStatus.Enabled || retakeStatus.State != AutomaticRetakeAutomationState.Disabled);
+                var (rtFg, rtBg) = (retakeStatus?.BadgeTone ?? RetakeBadgeTone.Gray) switch
+                {
+                    RetakeBadgeTone.Green => (BrushSuccess, BrushSuccessBg),
+                    RetakeBadgeTone.Blue => (BrushInfo, BrushInfoBg),
+                    RetakeBadgeTone.Yellow => (BrushWarning, BrushWarningBg),
+                    RetakeBadgeTone.Orange => (BrushOrange, BrushOrangeBg),
+                    RetakeBadgeTone.Purple => (BrushPurple, BrushPurpleBg),
+                    RetakeBadgeTone.Red => (BrushError, BrushErrorBg),
+                    _ => (BrushMuted, BrushMutedBg)
+                };
+                string retakeHeadline = retakeStatus is null ? "" : $"{retakeStatus.HeadlineText}";
+                string retakeSubline = retakeStatus?.SublineText ?? "";
+                string retakeMeta = retakeStatus is null
+                    ? ""
+                    : string.Join(" · ", new[]
+                    {
+                        retakeStatus.BricsConfirmedLoaded.HasValue
+                            ? (retakeStatus.BricsConfirmedLoaded.Value ? "Brics OK" : "Brics off")
+                            : null,
+                        retakeStatus.LastCheckedAtUtc.HasValue
+                            ? $"Verif. {retakeStatus.LastCheckedAtUtc.Value.LocalDateTime:HH:mm:ss}"
+                            : null,
+                        retakeStatus.NextCheckAtUtc.HasValue
+                            ? $"Próx. {retakeStatus.NextCheckAtUtc.Value.LocalDateTime:HH:mm:ss}"
+                            : null,
+                        retakeStatus.LastRestartDurationSeconds.HasValue
+                            ? $"Últ. reinício {retakeStatus.LastRestartDurationSeconds.Value:0.0}s"
+                            : null
+                    }.Where(x => !string.IsNullOrEmpty(x)));
+
                 return new SiteMappingRowViewModel(
                     m.ManagerInstanceName,
                     $"{m.ManagerInstanceId} · {portText}",
@@ -283,7 +359,16 @@ public partial class IntegrationsView : UserControl, IModuleView
                     stBg,
                     $"{procTxt} · {readyTxt} · {extTxt}",
                     m.LastError ?? string.Empty,
-                    m.LastConfirmedAtUtc.HasValue ? m.LastConfirmedAtUtc.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "—");
+                    m.LastConfirmedAtUtc.HasValue ? m.LastConfirmedAtUtc.Value.LocalDateTime.ToString("dd/MM HH:mm:ss") : "—",
+                    m.ManagerInstanceId,
+                    m.SiteServerId,
+                    showRetake,
+                    retakeHeadline,
+                    retakeSubline,
+                    retakeMeta,
+                    rtFg,
+                    rtBg,
+                    retakeStatus);
             }).ToArray();
 
         bool hasLegacy = selected.Mappings.Any(m => m.Enabled && (m.RequiresIdMigration || m.SiteServerId is > 0 and < 1000));
@@ -368,11 +453,152 @@ public partial class IntegrationsView : UserControl, IModuleView
             .Select(i => new IntegrationInstanceOption(i.Data.Id, i.Data.Name, i.Data.Port))
             .ToArray();
 
-        var dlg = new SiteIntegrationDialog(Window.GetWindow(this), options, existing, suggestedName);
+        var maps = getAvailableMaps?.Invoke();
+        var dlg = new SiteIntegrationDialog(
+            Window.GetWindow(this),
+            options,
+            existing,
+            suggestedName,
+            suggestedUrl: null,
+            existingRetakeConfigs: currentRetakeSnapshot?.Configs,
+            availableMaps: maps,
+            validateRetakeCallback: validateRetakeConfig);
         if (dlg.ShowDialog() != true || dlg.ResultRequest is not { } req)
             return;
 
-        _ = RunActionAsync(() => saveSiteAsync(req, CancellationToken.None));
+        var retakeConfigs = dlg.ResultRetakeConfigs;
+        _ = RunActionAsync(async () =>
+        {
+            var res = await saveSiteAsync(req, CancellationToken.None);
+            if (res.Succeeded && saveRetakeConfigAsync is not null && retakeConfigs.Count > 0)
+            {
+                var failedRetakeMsgs = new List<string>();
+                foreach (var rc in retakeConfigs)
+                {
+                    var rtRes = await saveRetakeConfigAsync(new SaveAutomaticRetakeConfigRequest(rc), CancellationToken.None);
+                    if (rtRes.Snapshot is not null)
+                        currentRetakeSnapshot = rtRes.Snapshot;
+                    if (!rtRes.Succeeded)
+                        failedRetakeMsgs.Add($"{rc.InstanceId}: {rtRes.Message}");
+                }
+                if (failedRetakeMsgs.Count > 0)
+                    ShowFeedback($"Integração guardada, mas Retake automático tem avisos: {string.Join(" | ", failedRetakeMsgs)}", isError: true);
+            }
+            return res;
+        });
+    }
+
+    private void OnMappingActionsMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: SiteMappingRowViewModel row } btn)
+            return;
+
+        e.Handled = true;
+        var menu = new ContextMenu { PlacementTarget = btn };
+        var status = row.RetakeStatus;
+        bool isPaused = status?.IsPaused == true;
+        bool isMatchActive = status?.MatchActive == true;
+
+        void AddItem(string header, Action action, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = enabled };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+
+        AddItem("Verificar reserva agora", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.CheckNow, confirmRestart: false));
+        AddItem(isPaused ? "Retomar automação" : "Pausar automação",
+            () => _ = RunRetakeActionAsync(row, isPaused ? RetakeManualActionKind.Resume : RetakeManualActionKind.Pause, confirmRestart: false));
+        menu.Items.Add(new Separator());
+        AddItem("Iniciar Retake", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.StartRetake, confirmRestart: true, warnActiveMatch: isMatchActive));
+        AddItem("Restaurar modo Casual", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.RestoreCasual, confirmRestart: true));
+        AddItem("Restaurar configuração original", () => _ = RunRetakeActionAsync(row, RetakeManualActionKind.RestoreOriginal, confirmRestart: true, warnActiveMatch: isMatchActive));
+        menu.Items.Add(new Separator());
+        AddItem("Ver histórico", () => OpenRetakeHistoryFor(row));
+        AddItem("Abrir configurações", () => OpenRetakeConfigFor(row));
+
+        btn.ContextMenu = menu;
+        menu.IsOpen = true;
+    }
+
+    private async Task RunRetakeActionAsync(SiteMappingRowViewModel row, RetakeManualActionKind action, bool confirmRestart, bool warnActiveMatch = false)
+    {
+        if (executeRetakeActionAsync is null)
+        {
+            ShowFeedback("Serviço de Retake automático indisponível.", isError: true);
+            return;
+        }
+
+        if (warnActiveMatch)
+        {
+            MessageBox.Show(Window.GetWindow(this),
+                $"A instância '{row.InstanceTitle}' tem uma partida ativa ou em recuperação.\nPor segurança, não é permitido interrompê-la por esta ação.",
+                "Partida ativa protegida",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (confirmRestart)
+        {
+            string currentState = row.RetakeStatus is null ? "Desconhecido" : $"{row.RetakeStatus.HeadlineText} ({row.RetakeStatus.ActiveProfileSummary})";
+            if (MessageBox.Show(Window.GetWindow(this),
+                    $"Confirmar ação '{action}' em '{row.InstanceTitle}'?\nEstado atual: {currentState}\n\nO servidor CS2 desta instância será reiniciado de forma controlada.",
+                    "Confirmar reinício controlado",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+        }
+
+        try
+        {
+            var result = await executeRetakeActionAsync(new AutomaticRetakeActionRequest(row.ManagerInstanceId, action), CancellationToken.None);
+            if (result.Snapshot is not null)
+                ApplyRetakeSnapshot(result.Snapshot);
+            ShowFeedback(result.Message, isError: !result.Succeeded);
+        }
+        catch (Exception ex)
+        {
+            ShowFeedback($"Falha ao executar ação de Retake automático: {ex.Message}", isError: true);
+        }
+    }
+
+    private void OpenRetakeHistoryFor(SiteMappingRowViewModel row)
+    {
+        var entries = (currentRetakeSnapshot?.History ?? [])
+            .Where(h => string.Equals(h.InstanceId, row.ManagerInstanceId, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        new RetakeHistoryDialog(Window.GetWindow(this), row.InstanceTitle, entries).ShowDialog();
+    }
+
+    private void OpenRetakeConfigFor(SiteMappingRowViewModel row)
+    {
+        var curCfg = currentRetakeSnapshot?.Configs.FirstOrDefault(c =>
+                string.Equals(c.InstanceId, row.ManagerInstanceId, StringComparison.OrdinalIgnoreCase))
+            ?? AutomaticRetakeInstanceConfigDto.DefaultFor(row.ManagerInstanceId);
+
+        var dlg = new RetakeInstanceConfigDialog(
+            Window.GetWindow(this),
+            row.ManagerInstanceId,
+            row.InstanceTitle,
+            row.DotrakIntegrationId,
+            curCfg,
+            getAvailableMaps?.Invoke(),
+            validateRetakeConfig is null ? null : c => validateRetakeConfig(c, row.DotrakIntegrationId));
+
+        if (dlg.ShowDialog() != true || dlg.ResultConfig is not { } updated || saveRetakeConfigAsync is null)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            var res = await saveRetakeConfigAsync(new SaveAutomaticRetakeConfigRequest(updated), CancellationToken.None);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (res.Snapshot is not null)
+                    ApplyRetakeSnapshot(res.Snapshot);
+                ShowFeedback(res.Message, isError: !res.Succeeded);
+            });
+        });
     }
 
     private async void OnTestSiteClick(object sender, RoutedEventArgs e)

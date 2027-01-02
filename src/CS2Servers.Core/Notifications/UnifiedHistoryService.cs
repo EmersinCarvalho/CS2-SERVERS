@@ -8,6 +8,7 @@ using CS2Servers.Core.Backups;
 using CS2Servers.Core.Extensions;
 using CS2Servers.Core.Governance;
 using CS2Servers.Core.Maintenance;
+using CS2Servers.Core.Retake;
 using CS2Servers.Core.SelfUpdate;
 
 namespace CS2Servers.Core.Notifications;
@@ -29,6 +30,7 @@ public sealed class UnifiedHistoryService
     private readonly BackupMetadataStore backupMetadataStore;
     private readonly SelfUpdateSettingsStore selfUpdateSettingsStore;
     private readonly OperationDecisionStore operationDecisionStore;
+    private readonly AutomaticRetakeStore automaticRetakeStore;
 
     public UnifiedHistoryService(
         string profileDirectory,
@@ -44,6 +46,7 @@ public sealed class UnifiedHistoryService
         backupMetadataStore = new BackupMetadataStore(this.profileDirectory);
         selfUpdateSettingsStore = new SelfUpdateSettingsStore(this.profileDirectory);
         operationDecisionStore = new OperationDecisionStore(this.profileDirectory);
+        automaticRetakeStore = new AutomaticRetakeStore(this.profileDirectory);
     }
 
     public async Task<UnifiedHistoryQueryResponse> QueryAsync(UnifiedHistoryQueryRequest request, CancellationToken token = default)
@@ -281,7 +284,33 @@ public sealed class UnifiedHistoryService
         }
         catch { }
 
-        // 7. Lifecycle, Security, Workshop and Worker operational notifications
+        // 7. Automatic Retake transition & reservation history
+        try
+        {
+            var retakeDoc = await automaticRetakeStore.LoadAsync(token).ConfigureAwait(false);
+            foreach (var r in retakeDoc.History)
+            {
+                list.Add(new UnifiedHistoryItemDto(
+                    $"retake-{r.Id}",
+                    r.TimestampUtc,
+                    r.EventKind,
+                    "Automática",
+                    "Retake automático",
+                    r.InstanceId,
+                    r.PreviousProfile.ToString(),
+                    r.NextProfile.ToString(),
+                    r.DurationSeconds,
+                    r.Outcome,
+                    !r.Succeeded ? SensitiveDataSanitizer.SanitizeText(r.Reason) : null,
+                    r.RoomId.HasValue ? $"sala-{r.RoomId.Value}" : r.Id,
+                    AutomaticRetakeStore.FileName,
+                    SensitiveDataSanitizer.SanitizeText(
+                        $"{r.InstanceName} (ID {r.IntegrationId}{(r.RoomId.HasValue ? $" · Sala #{r.RoomId}" : "")}): {r.Reason}")));
+            }
+        }
+        catch { }
+
+        // 8. Lifecycle, Security, Workshop and Worker operational notifications
         if (notificationCenter is not null)
         {
             foreach (var n in notificationCenter.GetAllSnapshot())

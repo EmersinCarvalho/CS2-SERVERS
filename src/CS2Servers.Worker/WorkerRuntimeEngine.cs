@@ -19,6 +19,7 @@ using CS2Servers.Core.Maps;
 using CS2Servers.Core.Notifications;
 using CS2Servers.Core.Observation;
 using CS2Servers.Core.Operations;
+using CS2Servers.Core.Retake;
 using CS2Servers.Core.SelfUpdate;
 using CS2Servers.Core.Updates;
 
@@ -40,6 +41,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private readonly HttpMessageHandler? customHttpHandler;
     private readonly QueryValveBuildDelegate? customRemoteBuildQuery;
     private readonly PublicIpDiscoveryService? customPublicIpDiscovery;
+    private readonly IDotrakReservationProvider? customReservationProvider;
     private readonly bool allowLoopbackSiteSync;
     private readonly TimeProvider timeProvider;
 
@@ -84,6 +86,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
     private SelfUpdateCoordinatorService? selfUpdateCoordinator;
     private GovernanceManagerService? governanceManager;
     private SiteIntegrationSyncService? siteIntegrationSync;
+    private AutomaticRetakeService? automaticRetakeService;
     private IExternalAlertChannel? externalAlertChannel;
     private Timer? observationTimer;
 
@@ -121,7 +124,8 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         string? installDirectoryOverride = null,
         IProcessRunner? customAutostartRunner = null,
         PublicIpDiscoveryService? customPublicIpDiscovery = null,
-        bool allowLoopbackSiteSync = false)
+        bool allowLoopbackSiteSync = false,
+        IDotrakReservationProvider? customReservationProvider = null)
     {
         profileDirectory = Path.GetFullPath(profileDirectoryOverride ?? AppMetadata.GetProfileDirectory());
         installDirectory = Path.GetFullPath(installDirectoryOverride ?? AppContext.BaseDirectory);
@@ -132,6 +136,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         this.customHttpHandler = customHttpHandler;
         this.customRemoteBuildQuery = customRemoteBuildQuery;
         this.customPublicIpDiscovery = customPublicIpDiscovery;
+        this.customReservationProvider = customReservationProvider;
         this.allowLoopbackSiteSync = allowLoopbackSiteSync;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.customSelfUpdateKeyRing = customSelfUpdateKeyRing;
@@ -346,6 +351,31 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
                 targetModule: "Integrations");
         };
 
+        automaticRetakeService = new AutomaticRetakeService(
+            profileDirectory,
+            lifecycle,
+            autoRecovery,
+            rconService,
+            ResolveProfiles,
+            ResolveInstallation,
+            reservationProvider: customReservationProvider,
+            resolveIntent: id =>
+            {
+                var d = intentStore.LoadAsync().GetAwaiter().GetResult();
+                return d.Intents.TryGetValue(id, out var rec) ? rec.Intent : ServerOperationalIntent.ShouldRun;
+            },
+            isMaintenanceBlocked: id => maintenanceOrchestrator?.IsInstanceStartBlocked(id) == true,
+            resolveConnectedPlayers: id => observation?.GetObservation(id).Players.Count,
+            isWorkerOnline: () => disposed == 0,
+            notifySiteSync: () => siteIntegrationSync?.NotifyInstanceStateChanged(),
+            timeProvider: timeProvider);
+        lifecycle.SetLaunchOverlayResolver(id => automaticRetakeService?.GetActiveLaunchOverlay(id));
+        automaticRetakeService.StateChanged += () =>
+        {
+            if (disposed != 0) return;
+            EmitEvent(IpcEventKind.AutomaticRetakeChanged, null, null);
+        };
+
         SubscribeCoreEvents();
 
         // 4. Initialize recovery & persistent queues
@@ -355,6 +385,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         await selfUpdateCoordinator.InitializeAsync(token).ConfigureAwait(false);
         await governanceManager.InitializeAsync(token).ConfigureAwait(false);
         await siteIntegrationSync.InitializeAsync(startBackgroundLoop: true, token).ConfigureAwait(false);
+        await automaticRetakeService.InitializeAsync(startBackgroundLoop: true, token).ConfigureAwait(false);
 
         // Validate base CS2 ownership before scheduler ticks or automatic writes
         var baseSafety = BasePathSafetyValidator.Assess(activeInstallationRoot);
@@ -1362,6 +1393,30 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         return await siteIntegrationSync!.RecoverSyncAsync(siteId, token).ConfigureAwait(false);
     }
 
+    public async Task<AutomaticRetakeSnapshotDto> GetAutomaticRetakeSnapshotAsync(CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await automaticRetakeService!.GetSnapshotAsync(token).ConfigureAwait(false);
+    }
+
+    public async Task<AutomaticRetakeActionResultDto> SaveAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await automaticRetakeService!.SaveConfigAsync(request, token).ConfigureAwait(false);
+    }
+
+    public async Task<RetakeValidationResultDto> ValidateAutomaticRetakeConfigAsync(SaveAutomaticRetakeConfigRequest request, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await automaticRetakeService!.ValidateConfigWithStoreAsync(request.Config, token: token).ConfigureAwait(false);
+    }
+
+    public async Task<AutomaticRetakeActionResultDto> ExecuteAutomaticRetakeActionAsync(AutomaticRetakeActionRequest request, CancellationToken token = default)
+    {
+        EnsureStarted();
+        return await automaticRetakeService!.ExecuteActionAsync(request, token).ConfigureAwait(false);
+    }
+
     internal CentralDiagnosticsReportDto GetCentralDiagnostics()
     {
         EnsureStarted();
@@ -1803,6 +1858,7 @@ public sealed class WorkerRuntimeEngine : IAsyncDisposable
         }
         if (centralUpdateCoordinator is not null) await centralUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
         if (selfUpdateCoordinator is not null) await selfUpdateCoordinator.DisposeAsync().ConfigureAwait(false);
+        if (automaticRetakeService is not null) await automaticRetakeService.DisposeAsync().ConfigureAwait(false);
         if (siteIntegrationSync is not null) await siteIntegrationSync.DisposeAsync().ConfigureAwait(false);
         externalAlertChannel?.Dispose();
         if (pluginAutoUpdate is not null) await pluginAutoUpdate.DisposeAsync().ConfigureAwait(false);

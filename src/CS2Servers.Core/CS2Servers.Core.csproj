@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CS2Servers.Contracts\CS2Servers.Contracts.csproj" />
+    <InternalsVisibleTo Include="CS2Servers.Core.Tests" />
   </ItemGroup>
 
 </Project>

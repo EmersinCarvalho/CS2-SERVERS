@@ -752,6 +752,11 @@ public sealed partial class PluginManagerService
             gate.Release();
         }
 
+        if (plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId))
+            InstancePluginRuntimeMaterializer.TryRefreshIdleInstanceRuntimes(installation, [plugin.TargetInstanceId]);
+        else
+            InstancePluginRuntimeMaterializer.TryRefreshAllIdleExistingRuntimes(installation);
+
         var refreshed = await ScanPluginsAsync(installation, frameworks, token: token);
         return refreshed.First(p => p.Id.Equals(plugin.Id, StringComparison.OrdinalIgnoreCase));
     }
@@ -801,6 +806,11 @@ public sealed partial class PluginManagerService
         {
             gate.Release();
         }
+
+        if (plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId))
+            InstancePluginRuntimeMaterializer.TryRefreshIdleInstanceRuntimes(installation, [plugin.TargetInstanceId]);
+        else
+            InstancePluginRuntimeMaterializer.TryRefreshAllIdleExistingRuntimes(installation);
     }
 
     public async Task RemovePluginAsync(Installation installation, InstalledPluginInfo plugin, CancellationToken token = default)
@@ -844,6 +854,11 @@ public sealed partial class PluginManagerService
         {
             gate.Release();
         }
+
+        if (plugin.Scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(plugin.TargetInstanceId))
+            InstancePluginRuntimeMaterializer.TryRefreshIdleInstanceRuntimes(installation, [plugin.TargetInstanceId]);
+        else
+            InstancePluginRuntimeMaterializer.TryRefreshAllIdleExistingRuntimes(installation);
     }
 
     public async Task<IReadOnlyList<InstalledPluginInfo>> MigrateOrChangeScopeAsync(
@@ -869,6 +884,9 @@ public sealed partial class PluginManagerService
         string backupGroupDir = Path.Combine(backupsRoot, $"{stamp}-scope-{sourcePlugin.Name}");
         var createdDirs = new List<string>();
         var backedUpRemovedDirs = new List<(string OriginalPath, string BackupPath)>();
+        var refreshInstanceIds = new List<string>();
+        bool refreshAllIdle = false;
+        bool migrationSucceeded = false;
         bool sharedRemoved = false;
         string? sharedPluginBackup = null;
         string? sharedCfgBackup = null;
@@ -1004,6 +1022,7 @@ public sealed partial class PluginManagerService
                     $"{pluginName} migrado para '{targetLabel}'. Cópia partilhada removida com backup em '{Path.GetFileName(backupGroupDir)}'.",
                     ScopeLabel: targetLabel,
                     AffectedInstanceIds: targetSelection.TargetInstanceIds), token);
+                refreshAllIdle = true;
             }
             // Case 3: PerInstance -> Global
             else if (sourcePlugin.Scope == PluginScopeKind.PerInstance && targetSelection.Scope == PluginScopeKind.Global)
@@ -1079,6 +1098,7 @@ public sealed partial class PluginManagerService
                     $"{pluginName} promovido de '{FormatScopeLabel(sourcePlugin.Scope, sourcePlugin.TargetInstanceId)}' para 'Global'.",
                     ScopeLabel: "Global",
                     AffectedInstanceIds: existingPerInstKeys), token);
+                refreshAllIdle = true;
             }
             // Case 4: PerInstance -> PerInstance (assign new instances and/or unassign removed ones, keeping unchanged instances untouched!)
             else if (sourcePlugin.Scope == PluginScopeKind.PerInstance && targetSelection.Scope == PluginScopeKind.PerInstance)
@@ -1173,7 +1193,10 @@ public sealed partial class PluginManagerService
                     $"{pluginName}: adicionadas [{(toAdd.Length == 0 ? "nenhuma" : string.Join(", ", toAdd))}], removidas [{(toRemove.Length == 0 ? "nenhuma" : string.Join(", ", toRemove))}]. Instâncias mantidas não foram alteradas.",
                     ScopeLabel: targetSelection.ToDisplayLabel(),
                     AffectedInstanceIds: toAdd.Concat(toRemove).ToArray()), token);
+                refreshInstanceIds.AddRange(toAdd);
+                refreshInstanceIds.AddRange(toRemove);
             }
+            migrationSucceeded = true;
         }
         catch (Exception ex)
         {
@@ -1211,6 +1234,14 @@ public sealed partial class PluginManagerService
             foreach (var l in acquiredLocks)
                 l.Dispose();
             gate.Release();
+        }
+
+        if (migrationSucceeded)
+        {
+            if (refreshAllIdle)
+                InstancePluginRuntimeMaterializer.TryRefreshAllIdleExistingRuntimes(installation);
+            else if (refreshInstanceIds.Count > 0)
+                InstancePluginRuntimeMaterializer.TryRefreshIdleInstanceRuntimes(installation, refreshInstanceIds);
         }
 
         var refreshed = await ScanPluginsAsync(installation, frameworks, token: token);
@@ -1317,6 +1348,7 @@ public sealed partial class PluginManagerService
         string targetName = "plugin";
         string scopeLabel = FormatScopeLabel(scope, targetInstanceId);
         string[] affectedIds = ResolveScopeAffectedInstances(scope, targetInstanceId);
+        bool installSucceeded = false;
         try
         {
             installation.PrepareRoot();
@@ -1485,6 +1517,7 @@ public sealed partial class PluginManagerService
                     $"{payload.PluginName} ({primaryVer}) [{scopeLabel}] importado de {sourceReference} [SHA-256: {packageSha256[..12]}…].",
                     ScopeLabel: scopeLabel,
                     AffectedInstanceIds: affectedIds), CancellationToken.None);
+                installSucceeded = true;
 
                 return new InstalledPluginInfo(
                     id,
@@ -1568,6 +1601,13 @@ public sealed partial class PluginManagerService
             if (staging is not null && Directory.Exists(staging))
                 try { Directory.Delete(staging, true); } catch { }
             gate.Release();
+            if (installSucceeded)
+            {
+                if (scope == PluginScopeKind.PerInstance && !string.IsNullOrWhiteSpace(targetInstanceId))
+                    InstancePluginRuntimeMaterializer.TryRefreshIdleInstanceRuntimes(installation, [targetInstanceId]);
+                else
+                    InstancePluginRuntimeMaterializer.TryRefreshAllIdleExistingRuntimes(installation);
+            }
         }
     }
 
@@ -1706,13 +1746,33 @@ public sealed partial class PluginManagerService
         string? targetInstanceId,
         string? rconInstanceId)
     {
-        string normalizedRoot = Path.GetFullPath(installation.Root.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        foreach (string dir in Directory.EnumerateDirectories(folder))
+        string normalizedRoot = SafeNormalizePath(installation.Root) ?? installation.Root.Trim();
+        string[] subDirectories;
+        try
+        {
+            subDirectories = Directory.EnumerateDirectories(folder).ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            return;
+        }
+
+        foreach (string dir in subDirectories)
         {
             string name = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(name)) continue;
             if (enabled && string.Equals(name, "disabled", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!File.Exists(Path.Combine(dir, name + ".dll")) && !Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly).Any())
+            if (DirectoryJunctionHelper.IsBrokenJunction(dir)) continue;
+
+            try
+            {
+                if (!File.Exists(Path.Combine(dir, name + ".dll")) && !Directory.EnumerateFiles(dir, "*.dll", SearchOption.TopDirectoryOnly).Any())
+                    continue;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+            {
                 continue;
+            }
 
             string id = BuildPluginId(name, defaultScope, targetInstanceId);
             stored.TryGetValue(id, out var rawMeta);
@@ -1720,9 +1780,10 @@ public sealed partial class PluginManagerService
             var (manifestVer, dllVer, dllAuthor, dllDesc, dllDeps, _) = PluginPackageValidator.ReadManifestDepsAndDll(dir, name);
 
             // IMPORTANT: Existing shared plugins without explicit Scope remain LegacyShared ("por migrar")!
+            // If metadata on a shared folder inconsistently claims PerInstance, treat it as LegacyShared (never hide it and never migrate silently to Global).
             PluginScopeKind effectiveScope = defaultScope == PluginScopeKind.PerInstance
                 ? PluginScopeKind.PerInstance
-                : (meta?.Scope ?? PluginScopeKind.LegacyShared);
+                : (meta?.Scope == PluginScopeKind.Global ? PluginScopeKind.Global : PluginScopeKind.LegacyShared);
             string? effectiveTargetInstanceId = effectiveScope == PluginScopeKind.PerInstance ? targetInstanceId : null;
             string configDir = ResolveCanonicalConfigDirectory(installation, name, effectiveScope, effectiveTargetInstanceId);
 
@@ -1749,14 +1810,15 @@ public sealed partial class PluginManagerService
             bool hasServerReport = serverStates.Count > 0;
             bool appliesToQueriedServer = string.IsNullOrWhiteSpace(rconInstanceId)
                 || effectiveScope is PluginScopeKind.Global or PluginScopeKind.LegacyShared
-                || string.Equals(effectiveTargetInstanceId, rconInstanceId, StringComparison.OrdinalIgnoreCase);
+                || InstanceIdsMatch(effectiveTargetInstanceId, rconInstanceId);
 
             var (loadState, loadDetail) = hasServerReport && !appliesToQueriedServer
                 ? (PluginServerLoadState.Unknown, $"Não atribuído à instância consultada ({rconInstanceId}).")
                 : ResolveServerState(name, serverStates, hasServerReport);
 
+            string? checkedRootNormalized = SafeNormalizePath(meta?.CheckedBaseRoot);
             bool checkRootValid = string.IsNullOrWhiteSpace(meta?.CheckedBaseRoot)
-                || string.Equals(Path.GetFullPath(meta.CheckedBaseRoot.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedRoot, StringComparison.OrdinalIgnoreCase);
+                || (checkedRootNormalized is not null && string.Equals(checkedRootNormalized, normalizedRoot, StringComparison.OrdinalIgnoreCase));
             bool checkVersionValid = string.IsNullOrWhiteSpace(meta?.CheckedInstalledVersion)
                 || string.Equals(meta.CheckedInstalledVersion.Trim(), version.Trim(), StringComparison.OrdinalIgnoreCase);
             bool isCheckValid = meta is not null && checkRootValid && checkVersionValid;
@@ -1933,6 +1995,38 @@ public sealed partial class PluginManagerService
 
         if (cssPluginsLines is not null)
         {
+            bool cssCmdUnknown = cssPluginsLines.Any(l =>
+                l.Contains("Unknown command", StringComparison.OrdinalIgnoreCase));
+            string? cssCmdErrorLine = cssPluginsLines.FirstOrDefault(l =>
+                l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+
+            if (cssCmdUnknown)
+            {
+                if (map.TryGetValue("counterstrikesharp", out var existingCss)
+                    && existingCss.Item1 == PluginServerLoadState.ConfirmedLoaded)
+                {
+                    map["counterstrikesharp"] = (
+                        PluginServerLoadState.FailedToLoad,
+                        "CounterStrikeSharp aparece no Metamod, mas o comando 'css_plugins' não existe (falha provável ao inicializar o runtime .NET / hostfxr.dll). Verifique o server.log.");
+                }
+                else if (!map.ContainsKey("counterstrikesharp"))
+                {
+                    map["counterstrikesharp"] = (
+                        PluginServerLoadState.FailedToLoad,
+                        "Comando 'css_plugins' indisponível no servidor (CounterStrikeSharp não carregou ou falhou ao inicializar o runtime .NET).");
+                }
+
+                map["__css_runtime_failed__"] = (
+                    PluginServerLoadState.FailedToLoad,
+                    "Não carregado no servidor: CounterStrikeSharp não inicializou o runtime .NET ('css_plugins' indisponível).");
+            }
+            else if (!string.IsNullOrWhiteSpace(cssCmdErrorLine))
+            {
+                map["__css_runtime_failed__"] = (
+                    PluginServerLoadState.FailedToLoad,
+                    cssCmdErrorLine.Trim());
+            }
+
             foreach (string line in cssPluginsLines)
             {
                 if (!map.ContainsKey("counterstrikesharp") &&
@@ -1984,6 +2078,9 @@ public sealed partial class PluginManagerService
     {
         if (serverStates.TryGetValue(pluginName, out var found))
             return found;
+        if (!string.Equals(pluginName, "cs2fixes", StringComparison.OrdinalIgnoreCase)
+            && serverStates.TryGetValue("__css_runtime_failed__", out var cssRuntimeErr))
+            return cssRuntimeErr;
         if (hasServerReport)
             return (PluginServerLoadState.ConfirmedNotLoaded, "Não listado na resposta atual do servidor.");
         return (PluginServerLoadState.Unknown, "Não confirmado (consulte o servidor em execução).");
@@ -1992,16 +2089,57 @@ public sealed partial class PluginManagerService
     public static string GetCssPluginsDirectory(string baseDirectory) =>
         Path.Combine(baseDirectory, "game", "csgo", "addons", "counterstrikesharp", "plugins");
 
+    private static bool InstanceIdsMatch(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+            return true;
+        try
+        {
+            return string.Equals(
+                InstancePluginRuntimeMaterializer.SanitizeInstanceId(a),
+                InstancePluginRuntimeMaterializer.SanitizeInstanceId(b),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static string? SafeNormalizePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            return Path.GetFullPath(path.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<Dictionary<string, StoredPluginMetadata>> LoadMetadataAsync(string root, CancellationToken token)
     {
+        var map = new Dictionary<string, StoredPluginMetadata>(StringComparer.OrdinalIgnoreCase);
         string path = Path.Combine(root, "plugins-metadata.json");
-        if (!File.Exists(path)) return new(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(path)) return map;
         try
         {
             var list = JsonSerializer.Deserialize<List<StoredPluginMetadata>>(await File.ReadAllTextAsync(path, token)) ?? [];
-            return list.Select(MigrateLegacyMetadata).ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in list)
+            {
+                if (raw is null || string.IsNullOrWhiteSpace(raw.Id))
+                    continue;
+                var migrated = MigrateLegacyMetadata(raw);
+                map[migrated.Id] = migrated;
+            }
+            return map;
         }
-        catch { return new(StringComparer.OrdinalIgnoreCase); }
+        catch { return map; }
     }
 
     private static async Task SaveMetadataAsync(string root, Dictionary<string, StoredPluginMetadata> data, CancellationToken token)

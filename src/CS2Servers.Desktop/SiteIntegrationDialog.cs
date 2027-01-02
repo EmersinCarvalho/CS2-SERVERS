@@ -39,28 +39,42 @@ public sealed class SiteIntegrationDialog : Window
     private readonly ComboBox healthRuleBox;
     private readonly TextBox intervalBox;
     private readonly CheckBox enabledCheck;
-    private readonly List<(IntegrationInstanceOption Option, CheckBox PublishCheck, TextBox SiteIdBox, TextBlock ErrorText)> mappingRows = [];
+    private readonly List<(IntegrationInstanceOption Option, CheckBox PublishCheck, TextBox SiteIdBox, CheckBox RetakeSwitch, TextBlock RetakeDesc, TextBlock ErrorText)> mappingRows = [];
+    private readonly Dictionary<string, AutomaticRetakeInstanceConfigDto> retakeDraftConfigs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IReadOnlyList<string>? availableMaps;
+    private readonly Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeCallback;
     private readonly TextBlock validationText;
 
     public SaveSiteIntegrationRequest? ResultRequest { get; private set; }
+    public IReadOnlyList<AutomaticRetakeInstanceConfigDto> ResultRetakeConfigs { get; private set; } = [];
 
     public SiteIntegrationDialog(
         Window? owner,
         IReadOnlyList<IntegrationInstanceOption> availableInstances,
         SiteIntegrationDto? existing = null,
         string? suggestedName = null,
-        string? suggestedUrl = null)
+        string? suggestedUrl = null,
+        IReadOnlyList<AutomaticRetakeInstanceConfigDto>? existingRetakeConfigs = null,
+        IReadOnlyList<string>? availableMaps = null,
+        Func<AutomaticRetakeInstanceConfigDto, int, RetakeValidationResultDto>? validateRetakeCallback = null)
     {
         this.existing = existing;
+        this.availableMaps = availableMaps;
+        this.validateRetakeCallback = validateRetakeCallback;
+        if (existingRetakeConfigs is not null)
+        {
+            foreach (var c in existingRetakeConfigs)
+                retakeDraftConfigs[c.InstanceId] = c;
+        }
         if (owner is not null) Owner = owner;
         Title = existing is null
             ? $"Adicionar integração · {suggestedName ?? "Dotrak"}"
             : $"Editar integração · {existing.Name}";
 
         var workArea = SystemParameters.WorkArea;
-        Width = Math.Max(580, Math.Min(700, workArea.Width - 48));
-        Height = Math.Max(520, Math.Min(680, workArea.Height - 48));
-        MinWidth = 520;
+        Width = Math.Max(660, Math.Min(790, workArea.Width - 48));
+        Height = Math.Max(540, Math.Min(700, workArea.Height - 48));
+        MinWidth = 560;
         MinHeight = 440;
         WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         Background = Res("BgPrimary", FallbackBg);
@@ -160,20 +174,30 @@ public sealed class SiteIntegrationDialog : Window
 
             var hdr = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-            hdr.Children.Add(new TextBlock { Text = "Instância (Nome · ID interno · Porta)", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary", FallbackSecondary) });
-            var rightHdr = new TextBlock { Text = "ID Dotrak (1000–9999)", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary", FallbackSecondary) };
-            Grid.SetColumn(rightHdr, 1);
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(178) });
+            hdr.Children.Add(new TextBlock { Text = "INSTÂNCIA", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary", FallbackSecondary) });
+            var midHdr = new TextBlock { Text = "ID DOTRAK", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary", FallbackSecondary), HorizontalAlignment = HorizontalAlignment.Left };
+            Grid.SetColumn(midHdr, 1);
+            hdr.Children.Add(midHdr);
+            var rightHdr = new TextBlock { Text = "RETAKE AUTOMÁTICO", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary", FallbackSecondary), HorizontalAlignment = HorizontalAlignment.Left };
+            Grid.SetColumn(rightHdr, 2);
             hdr.Children.Add(rightHdr);
             mapStack.Children.Add(hdr);
 
             foreach (var inst in availableInstances)
             {
                 existingMaps.TryGetValue(inst.InstanceId, out var prev);
-                var rowContainer = new StackPanel { Margin = new Thickness(0, 4, 0, 6) };
+                var retakeCfg = retakeDraftConfigs.TryGetValue(inst.InstanceId, out var existingRc)
+                    ? existingRc
+                    : AutomaticRetakeInstanceConfigDto.DefaultFor(inst.InstanceId);
+                retakeDraftConfigs[inst.InstanceId] = retakeCfg;
+
+                var rowContainer = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
                 var row = new Grid();
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(178) });
 
                 var labelStack = new StackPanel();
                 labelStack.Children.Add(new TextBlock
@@ -200,9 +224,9 @@ public sealed class SiteIntegrationDialog : Window
                 };
                 AutomationProperties.SetAutomationId(cb, $"SiteDlgEnable_{inst.InstanceId}");
 
-                var idPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+                var idPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
                 var idBox = CreateTextBox(prev is not null && prev.SiteServerId > 0 ? prev.SiteServerId.ToString() : string.Empty, $"SiteDlgMap_{inst.InstanceId}");
-                idBox.Width = 84;
+                idBox.Width = 76;
                 idBox.MaxLength = 4;
                 idBox.FontFamily = new FontFamily("Consolas");
                 idBox.FontWeight = FontWeights.SemiBold;
@@ -216,9 +240,50 @@ public sealed class SiteIntegrationDialog : Window
                     FontSize = 10,
                     Foreground = Res("TextSecondary", FallbackSecondary),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0)
+                    Margin = new Thickness(5, 0, 0, 0)
                 });
                 Grid.SetColumn(idPanel, 1);
+
+                var retakePanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+                var retakeSwitch = new CheckBox
+                {
+                    IsChecked = retakeCfg.Enabled,
+                    Content = retakeCfg.Enabled ? "Ativado" : "Desativado",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "O servidor permanece em Retake até que os dois capitães sejam escolhidos numa sala do Dotrak."
+                };
+                if (TryFindResource("ToggleSwitchStyle") is Style swStyle)
+                    retakeSwitch.Style = swStyle;
+                AutomationProperties.SetAutomationId(retakeSwitch, $"SiteDlgRetakeSwitch_{inst.InstanceId}");
+
+                var gearBtn = new Button
+                {
+                    Content = "⚙",
+                    Width = 28,
+                    Height = 28,
+                    Padding = new Thickness(0),
+                    FontSize = 13,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = $"Configurações avançadas de Retake automático ({inst.InstanceName})"
+                };
+                if (TryFindResource("GhostButton") is Style ghostStyle)
+                    gearBtn.Style = ghostStyle;
+                AutomationProperties.SetAutomationId(gearBtn, $"SiteDlgRetakeConfigBtn_{inst.InstanceId}");
+
+                retakePanel.Children.Add(retakeSwitch);
+                retakePanel.Children.Add(gearBtn);
+                Grid.SetColumn(retakePanel, 2);
+
+                var retakeDesc = new TextBlock
+                {
+                    Text = "O servidor permanece em Retake até que os dois capitães sejam escolhidos numa sala do Dotrak.",
+                    Foreground = Res("TextSecondary", FallbackSecondary),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(24, 3, 0, 0),
+                    Visibility = retakeCfg.Enabled ? Visibility.Visible : Visibility.Collapsed
+                };
 
                 var errText = new TextBlock
                 {
@@ -230,16 +295,50 @@ public sealed class SiteIntegrationDialog : Window
                 };
                 AutomationProperties.SetAutomationId(errText, $"SiteDlgMapError_{inst.InstanceId}");
 
+                void SyncRetakeSwitchState()
+                {
+                    bool on = retakeSwitch.IsChecked == true;
+                    retakeSwitch.Content = on ? "Ativado" : "Desativado";
+                    retakeDesc.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                    var current = retakeDraftConfigs[inst.InstanceId];
+                    retakeDraftConfigs[inst.InstanceId] = current with { Enabled = on };
+                }
+
+                retakeSwitch.Checked += (_, _) => SyncRetakeSwitchState();
+                retakeSwitch.Unchecked += (_, _) => SyncRetakeSwitchState();
+
+                gearBtn.Click += (_, _) =>
+                {
+                    int.TryParse(idBox.Text.Trim(), out int curDotrakId);
+                    var curCfg = retakeDraftConfigs[inst.InstanceId];
+                    var cfgDlg = new RetakeInstanceConfigDialog(
+                        this,
+                        inst.InstanceId,
+                        inst.InstanceName,
+                        curDotrakId,
+                        curCfg,
+                        availableMaps,
+                        validateRetakeCallback is null ? null : c => validateRetakeCallback(c, curDotrakId));
+                    if (cfgDlg.ShowDialog() == true && cfgDlg.ResultConfig is { } updated)
+                    {
+                        retakeDraftConfigs[inst.InstanceId] = updated;
+                        retakeSwitch.IsChecked = updated.Enabled;
+                        SyncRetakeSwitchState();
+                    }
+                };
+
                 cb.Checked += (_, _) => { idBox.IsEnabled = true; ValidateMappingsInline(); };
                 cb.Unchecked += (_, _) => { idBox.IsEnabled = false; ValidateMappingsInline(); };
                 idBox.TextChanged += (_, _) => ValidateMappingsInline();
 
                 row.Children.Add(cb);
                 row.Children.Add(idPanel);
+                row.Children.Add(retakePanel);
                 rowContainer.Children.Add(row);
+                rowContainer.Children.Add(retakeDesc);
                 rowContainer.Children.Add(errText);
                 mapStack.Children.Add(rowContainer);
-                mappingRows.Add((inst, cb, idBox, errText));
+                mappingRows.Add((inst, cb, idBox, retakeSwitch, retakeDesc, errText));
             }
         }
 
@@ -343,7 +442,7 @@ public sealed class SiteIntegrationDialog : Window
         var enabledById = new Dictionary<int, List<string>>();
         var allValidById = new Dictionary<int, List<string>>();
 
-        foreach (var (opt, cb, idBox, _) in mappingRows)
+        foreach (var (opt, cb, idBox, _, _, _) in mappingRows)
         {
             bool enabled = cb.IsChecked == true;
             string raw = idBox.Text.Trim();
@@ -402,7 +501,7 @@ public sealed class SiteIntegrationDialog : Window
         var errorBorder = Res("StatusError", FallbackError);
         var defaultBorder = Res("BorderDefault", FallbackBorder);
 
-        foreach (var (opt, _, idBox, errText) in mappingRows)
+        foreach (var (opt, _, idBox, _, _, errText) in mappingRows)
         {
             if (rowErrors.TryGetValue(opt.InstanceId, out string? msg))
             {
@@ -460,7 +559,8 @@ public sealed class SiteIntegrationDialog : Window
         }
 
         var mappings = new List<SiteInstanceMappingInput>();
-        foreach (var (opt, cb, idBox, _) in mappingRows)
+        var retakeOut = new List<AutomaticRetakeInstanceConfigDto>();
+        foreach (var (opt, cb, idBox, retakeSwitch, _, _) in mappingRows)
         {
             bool enabled = cb.IsChecked == true;
             int siteId = 0;
@@ -469,6 +569,9 @@ public sealed class SiteIntegrationDialog : Window
             else if (int.TryParse(idBox.Text.Trim(), out int rawParsed) && rawParsed > 0)
                 siteId = rawParsed;
             mappings.Add(new SiteInstanceMappingInput(opt.InstanceId, siteId, enabled));
+
+            if (retakeDraftConfigs.TryGetValue(opt.InstanceId, out var draft))
+                retakeOut.Add(draft with { Enabled = retakeSwitch.IsChecked == true });
         }
 
         var rule = (healthRuleBox.SelectedItem as ComboBoxItem)?.Tag is SitePublishHealthRule r
@@ -476,6 +579,7 @@ public sealed class SiteIntegrationDialog : Window
             : SitePublishHealthRule.RequireCs2ReadyAndPublicIp;
         bool active = enabledCheck.IsChecked == true;
 
+        ResultRetakeConfigs = retakeOut;
         ResultRequest = new SaveSiteIntegrationRequest(
             existing?.Id,
             name,

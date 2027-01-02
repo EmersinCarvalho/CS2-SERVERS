@@ -9,8 +9,8 @@ public sealed class Stage14MetadataTests
     public void AppMetadata_ExposesV2VersionAndProductIdentity()
     {
         Assert.Equal("CS2 Servers V2", AppMetadata.ProductName);
-        Assert.Equal("2.2.14", AppMetadata.Version);
-        Assert.Equal("2.2.14", BackupService.ManagerVersion);
+        Assert.Equal("2.2.15", AppMetadata.Version);
+        Assert.Equal("2.2.15", BackupService.ManagerVersion);
         Assert.Equal("Windows x64", AppMetadata.Platform);
     }
 

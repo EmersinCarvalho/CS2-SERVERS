@@ -59,6 +59,7 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     private readonly TimeSpan reconciledPollInterval;
     private readonly Func<string, Task<InstanceMapRotation?>>? resolveRotation;
     private Func<string, bool>? isStartBlockedByMaintenance;
+    private Func<string, InstanceRuntimeLaunchOverlay?>? resolveLaunchOverlay;
     private readonly ConcurrentDictionary<string, ManagedRuntime> runtimes = new(StringComparer.Ordinal);
     private bool disposed;
 
@@ -88,6 +89,8 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
     }
 
     public void SetMaintenanceStartGuard(Func<string, bool>? guard) => isStartBlockedByMaintenance = guard;
+
+    public void SetLaunchOverlayResolver(Func<string, InstanceRuntimeLaunchOverlay?>? resolver) => resolveLaunchOverlay = resolver;
 
     public InstanceRuntimeSnapshot GetSnapshot(string instanceId) =>
         runtimes.TryGetValue(instanceId, out var runtime) ? ReadSnapshot(runtime) : InstanceRuntimeSnapshot.Initial(instanceId);
@@ -481,13 +484,38 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
             }
 
             string rconPassword = await ServerConfigGenerator.GetOrCreateRconPasswordAsync(installation.Root, id, startCts.Token);
+            InstanceRuntimeLaunchOverlay? launchOverlay = resolveLaunchOverlay?.Invoke(id);
+            InstanceLaunchProfile effectiveProfile = ServerConfigGenerator.ApplyOverlay(profile, launchOverlay);
             InstanceMapRotation? rotation = resolveRotation is not null ? await resolveRotation(id) : null;
-            await ServerConfigGenerator.WriteServerCfgAsync(installation.BaseDirectory, installation.Root, profile, rconPassword, startCts.Token, rotation);
+            bool preferOverlayMap = !string.IsNullOrWhiteSpace(launchOverlay?.Map);
+            InstanceMapRotation? effectiveRotation = preferOverlayMap ? null : rotation;
+            await ServerConfigGenerator.WriteServerCfgAsync(installation.BaseDirectory, installation.Root, effectiveProfile, rconPassword, startCts.Token, effectiveRotation);
 
-            string? cssBasePathRelative = InstancePluginRuntimeMaterializer.MaterializeForInstance(installation, id);
-            var args = ServerConfigGenerator.BuildLaunchArguments(profile.Instance, rconPassword, rotation, cssBasePathRelative);
+            var pluginFilter = launchOverlay?.ExcludePluginNames is { Count: > 0 }
+                ? new PluginMaterializationFilter(launchOverlay.ExcludePluginNames)
+                : null;
+            string? cssBasePathRelative = InstancePluginRuntimeMaterializer.MaterializeForInstance(installation, id, pluginFilter);
+            var args = ServerConfigGenerator.BuildLaunchArguments(
+                effectiveProfile.Instance,
+                rconPassword,
+                effectiveRotation,
+                cssBasePathRelative,
+                launchOverlay?.GameAlias,
+                preferOverlayMap);
+            if (launchOverlay is not null)
+                OutputReceived?.Invoke(id, $"Perfil de arranque aplicado (overlay): {launchOverlay.ProfileLabel}" +
+                    (launchOverlay.ExcludePluginNames is { Count: > 0 } ? $" | plugins excluídos: {string.Join(", ", launchOverlay.ExcludePluginNames)}" : ""), false);
             if (!string.IsNullOrWhiteSpace(cssBasePathRelative))
+            {
                 OutputReceived?.Invoke(id, $"Plugins isolados materializados em: {cssBasePathRelative}", false);
+                if (DirectoryJunctionHelper.IsRedirectionGuardActive())
+                {
+                    OutputReceived?.Invoke(
+                        id,
+                        "[AVISO] Windows RedirectionGuard (ProcessRedirectionTrustPolicy) está ativo neste processo Worker/CS2. O Windows bloqueará junções NTFS em +css_basepath e impedirá o CounterStrikeSharp de carregar hostfxr.dll e plugins. Feche o gestor e o Worker completamente e abra o CS2 Servers V2 pelo Menu Iniciar ou atalho.",
+                        true);
+                }
+            }
             OutputReceived?.Invoke(id, $"A iniciar servidor na porta {profile.Instance.Port}: {installation.Executable} {ServerConfigGenerator.MaskSensitiveArguments(args)}", false);
 
             startCts.Token.ThrowIfCancellationRequested();
@@ -514,9 +542,9 @@ public sealed partial class InstanceLifecycleManager : IAsyncDisposable
                 instanceLease = null;
                 runtime.ExitTcs = exitTcs;
                 runtime.ReadinessCts = readinessCts;
-                runtime.ActiveRotation = rotation;
+                runtime.ActiveRotation = effectiveRotation;
                 runtime.ActiveRconPassword = rconPassword;
-                runtime.CurrentMap = rotation?.InitialMap ?? profile.Instance.Map;
+                runtime.CurrentMap = effectiveRotation?.InitialMap ?? effectiveProfile.Instance.Map;
                 runtime.PendingAddonId = null;
                 runtime.IntermissionAdvanceScheduled = false;
             }

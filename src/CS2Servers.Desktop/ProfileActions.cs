@@ -495,6 +495,7 @@ public partial class MainWindow
     private bool workerModeActive;
     private bool workerSyncStarted;
     private CS2Servers.Core.Integrations.SiteIntegrationSyncService? localSiteIntegrationSync;
+    private CS2Servers.Core.Retake.AutomaticRetakeStore? localRetakeStore;
 
     private IReadOnlyList<InstanceLaunchProfile> GetAllLaunchProfiles()
     {
@@ -1172,6 +1173,8 @@ public partial class MainWindow
                 _ = RefreshGovernanceAndNotificationsAsync();
                 RefreshSelectedLogView();
                 RefreshSelectedConsole(panel.Selected?.Data.Id);
+                if (ExtensionsHost.Content is Views.ExtensionsView extSync)
+                    extSync.OnInstancesOrWorkerStateChanged();
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1230,6 +1233,8 @@ public partial class MainWindow
                 var sum = WorkerBridgeService.DeserializePayload<DashboardUpdateSummary>(evt.PayloadJson);
                 if (sum is not null)
                     panel.ApplyUpdateSummary(sum);
+                if (ExtensionsHost.Content is Views.ExtensionsView extUpd)
+                    extUpd.OnInstancesOrWorkerStateChanged();
                 break;
             }
 
@@ -1261,6 +1266,7 @@ public partial class MainWindow
             }
 
             case IpcEventKind.SiteIntegrationsChanged:
+            case IpcEventKind.AutomaticRetakeChanged:
                 if (IntegrationsHost.Content is Views.IntegrationsView integView)
                     _ = integView.RefreshAsync();
                 break;
@@ -1629,6 +1635,8 @@ public partial class MainWindow
             id => customOptionsLookupMap.GetValueOrDefault(id));
 
         panel.Selected = panel.VisibleInstances.FirstOrDefault(e => e.Data.Id == selected) ?? panel.VisibleInstances.FirstOrDefault();
+        if (ExtensionsHost.Content is Views.ExtensionsView extProf)
+            extProf.OnInstancesOrWorkerStateChanged();
 
         if (workerModeActive)
         {
@@ -2564,7 +2572,65 @@ public partial class MainWindow
             : await (await EnsureLocalSiteIntegrationSyncAsync(token)).SyncNowAsync(id, token: token),
         async (id, token) => workerModeActive && workerBridge is not null
             ? await workerBridge.RecoverSiteIntegrationSyncAsync(id, token)
-            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).RecoverSyncAsync(id, token));
+            : await (await EnsureLocalSiteIntegrationSyncAsync(token)).RecoverSyncAsync(id, token),
+        loadRetakeSnapshotAsync: async token =>
+        {
+            if (workerModeActive && workerBridge is not null)
+                return await workerBridge.GetAutomaticRetakeSnapshotAsync(token);
+            localRetakeStore ??= new CS2Servers.Core.Retake.AutomaticRetakeStore(AppMetadata.GetProfileDirectory());
+            var doc = await localRetakeStore.LoadAsync(token);
+            var instances = panel.AllInstances.Where(v => v.IsProfileMode).Select(v =>
+            {
+                var cfg = doc.Configs.FirstOrDefault(c => string.Equals(c.InstanceId, v.Data.Id, StringComparison.OrdinalIgnoreCase))
+                    ?? CS2Servers.Contracts.AutomaticRetakeInstanceConfigDto.DefaultFor(v.Data.Id);
+                var st = doc.States.FirstOrDefault(s => string.Equals(s.InstanceId, v.Data.Id, StringComparison.OrdinalIgnoreCase))
+                    ?? new CS2Servers.Core.Retake.PersistedRetakeInstanceState { InstanceId = v.Data.Id };
+                var (badge, tone, headline, subline) = CS2Servers.Core.Retake.AutomaticRetakeService.FormatPresentation(cfg, st);
+                return new CS2Servers.Contracts.AutomaticRetakeInstanceStatusDto(
+                    v.Data.Id, v.Data.Name, null, st.IntegrationId, cfg.Enabled, st.IsPaused, st.State,
+                    st.CurrentProfile, st.DesiredProfile, st.BricsConfirmedLoaded, st.ActiveRoomId,
+                    st.PlayersInRoom, st.MaxRoomPlayers, st.CaptainsCount, st.CaptainsSelected, st.RoomPhase,
+                    st.MatchActive, st.ServerReleased, st.ApiEndpointSupported, st.LastCheckedAtUtc,
+                    st.NextCheckAtUtc, st.LastTransitionAtUtc, st.LastRestartDurationSeconds,
+                    st.ConsecutiveReleaseConfirmations, st.RecoveryAttempts, st.LastError,
+                    st.CurrentProfile.ToString(), badge, tone, headline, subline);
+            }).ToArray();
+            return new CS2Servers.Contracts.AutomaticRetakeSnapshotDto(false, true, "Modo local (inicie o Worker 24/7 para automação contínua).", doc.Configs, instances, doc.History, DateTimeOffset.UtcNow);
+        },
+        saveRetakeConfigAsync: async (req, token) =>
+        {
+            if (workerModeActive && workerBridge is not null)
+                return await workerBridge.SaveAutomaticRetakeConfigAsync(req, token);
+            localRetakeStore ??= new CS2Servers.Core.Retake.AutomaticRetakeStore(AppMetadata.GetProfileDirectory());
+            var doc = await localRetakeStore.LoadAsync(token);
+            var norm = CS2Servers.Core.Retake.AutomaticRetakeSettingsNormalizer.Normalize(req.Config);
+            doc.Configs.RemoveAll(c => string.Equals(c.InstanceId, norm.InstanceId, StringComparison.OrdinalIgnoreCase));
+            doc.Configs.Add(norm);
+            await localRetakeStore.SaveAsync(doc, token);
+            return new CS2Servers.Contracts.AutomaticRetakeActionResultDto(true, "Configuração guardada (inicie o Worker 24/7 para ativar a monitorização).");
+        },
+        executeRetakeActionAsync: async (req, token) =>
+        {
+            if (workerModeActive && workerBridge is not null)
+                return await workerBridge.ExecuteAutomaticRetakeActionAsync(req, token);
+            return new CS2Servers.Contracts.AutomaticRetakeActionResultDto(false, "Inicie o Worker 24/7 para executar ações de Retake automático.");
+        },
+        validateRetakeConfig: (cfg, dotrakId) =>
+        {
+            var inst = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            var prof = GetAllLaunchProfiles().FirstOrDefault(p => string.Equals(p.Instance.Id, cfg.InstanceId, StringComparison.OrdinalIgnoreCase));
+            return CS2Servers.Core.Retake.RetakeProfileService.ValidateConfig(inst, prof, cfg, null, dotrakId > 0 ? dotrakId : null);
+        },
+        getAvailableMaps: () =>
+        {
+            var inst = Installation.TryCreate(InstallationPathStore.SelectedRoot, out _);
+            if (inst is null) return [];
+            try
+            {
+                return new CS2Servers.Core.Maps.MapCatalogService().ScanMaps(inst).Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
+            }
+            catch { return []; }
+        });
 
     private void ToggleNotificationCenterClick(object sender, RoutedEventArgs e)
     {

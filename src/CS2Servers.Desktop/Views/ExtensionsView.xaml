@@ -367,11 +367,12 @@
                                            ToolTip="{Binding InstalledVersionTooltip}"/>
                             </Grid>
 
-                            <!-- Meio: estado de verificação, âmbito, atualização (quando existir) e última verificação (quando conhecida) -->
+                            <!-- Meio: estado de verificação no disco, âmbito, estado real no servidor, atualização e última verificação -->
                             <StackPanel Grid.Row="1" VerticalAlignment="Top">
-                                <WrapPanel Margin="0,0,0,6">
+                                <WrapPanel Margin="0,0,0,4">
                                     <Border CornerRadius="5" Padding="8,2.5" Margin="0,0,6,5"
-                                            Background="{Binding InstallStateBg}">
+                                            Background="{Binding InstallStateBg}"
+                                            ToolTip="{Binding InstallStateTooltip}">
                                         <TextBlock Text="{Binding InstallStateLabel}" FontSize="11" FontWeight="SemiBold"
                                                    Foreground="{Binding InstallStateBrush}"/>
                                     </Border>
@@ -382,6 +383,40 @@
                                                    ToolTip="{Binding ScopeDetail}"/>
                                     </Border>
                                 </WrapPanel>
+
+                                <!-- Estado de carregamento real no servidor CS2 (separado do estado no disco) -->
+                                <StackPanel Margin="0,0,0,6">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ShowCardServerStatus}" Value="False">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <Border CornerRadius="5" Padding="8,2.5" HorizontalAlignment="Left"
+                                            Background="{Binding CardServerStatusBackground}"
+                                            ToolTip="{Binding ServerLoadDetail}">
+                                        <TextBlock Text="{Binding CardServerStatusText}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{Binding CardServerStatusBrush}"/>
+                                    </Border>
+                                    <TextBlock Text="{Binding CardServerErrorText}" FontSize="10.5"
+                                               Foreground="{StaticResource StatusError}"
+                                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                               MaxHeight="32" Margin="0,3,0,0"
+                                               ToolTip="{Binding ServerLoadDetail}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding ShowCardServerError}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
 
                                 <!-- Atualização disponível (apenas quando existir) -->
                                 <Border CornerRadius="5" Padding="8,3" Margin="0,0,0,6" HorizontalAlignment="Left"

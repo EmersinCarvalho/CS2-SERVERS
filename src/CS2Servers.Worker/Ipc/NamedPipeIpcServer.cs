@@ -796,6 +796,18 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
             case IpcCommands.RecoverSiteIntegrationSync:
                 return Serialize(await engine.RecoverSiteIntegrationSyncAsync(Deserialize<SiteIntegrationActionRequest>(payloadJson).SiteId, token).ConfigureAwait(false));
 
+            case IpcCommands.GetAutomaticRetakeSnapshot:
+                return Serialize(await engine.GetAutomaticRetakeSnapshotAsync(token).ConfigureAwait(false));
+
+            case IpcCommands.SaveAutomaticRetakeConfig:
+                return Serialize(await engine.SaveAutomaticRetakeConfigAsync(Deserialize<SaveAutomaticRetakeConfigRequest>(payloadJson), token).ConfigureAwait(false));
+
+            case IpcCommands.ValidateAutomaticRetakeConfig:
+                return Serialize(await engine.ValidateAutomaticRetakeConfigAsync(Deserialize<SaveAutomaticRetakeConfigRequest>(payloadJson), token).ConfigureAwait(false));
+
+            case IpcCommands.ExecuteAutomaticRetakeAction:
+                return Serialize(await engine.ExecuteAutomaticRetakeActionAsync(Deserialize<AutomaticRetakeActionRequest>(payloadJson), token).ConfigureAwait(false));
+
             case IpcCommands.SetAutomationPause:
             {
                 var req = Deserialize<AutomationPauseRequest>(payloadJson);
@@ -920,7 +932,8 @@ public sealed class NamedPipeIpcServer : IAsyncDisposable
         IpcCommands.ComponentUpdateAction or
         IpcCommands.StartInstance or
         IpcCommands.StopInstance or
-        IpcCommands.RestartInstance;
+        IpcCommands.RestartInstance or
+        IpcCommands.ExecuteAutomaticRetakeAction;
 
     private static InstanceRuntimeDto MapRuntimeDto(CS2Servers.Core.Operations.InstanceRuntimeSnapshot s, InstanceIntentRecord? intent) => new(
         s.InstanceId,

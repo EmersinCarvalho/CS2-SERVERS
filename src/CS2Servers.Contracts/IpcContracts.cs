@@ -32,7 +32,8 @@ public enum IpcEventKind
     NotificationsChanged,
     SystemHealthChanged,
     GovernanceSettingsChanged,
-    SiteIntegrationsChanged
+    SiteIntegrationsChanged,
+    AutomaticRetakeChanged
 }
 
 public sealed record IpcEventEnvelope(
@@ -111,6 +112,11 @@ public static class IpcCommands
     public const string SyncSiteIntegrationNow = "SyncSiteIntegrationNow";
     public const string RecoverSiteIntegrationSync = "RecoverSiteIntegrationSync";
 
+    public const string GetAutomaticRetakeSnapshot = "GetAutomaticRetakeSnapshot";
+    public const string SaveAutomaticRetakeConfig = "SaveAutomaticRetakeConfig";
+    public const string ExecuteAutomaticRetakeAction = "ExecuteAutomaticRetakeAction";
+    public const string ValidateAutomaticRetakeConfig = "ValidateAutomaticRetakeConfig";
+
     public static bool IsAllowed(string? command) => command is Ping
         or GetOperationalSnapshot
         or GetWorkerStatus
@@ -164,7 +170,11 @@ public static class IpcCommands
         or SetSiteIntegrationPaused
         or TestSiteIntegration
         or SyncSiteIntegrationNow
-        or RecoverSiteIntegrationSync;
+        or RecoverSiteIntegrationSync
+        or GetAutomaticRetakeSnapshot
+        or SaveAutomaticRetakeConfig
+        or ExecuteAutomaticRetakeAction
+        or ValidateAutomaticRetakeConfig;
 }
 
 public sealed record WorkerLockMetadata(

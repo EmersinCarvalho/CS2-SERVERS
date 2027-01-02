@@ -203,18 +203,46 @@
                                                 BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,6">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="1.5*"/>
-                                                    <ColumnDefinition Width="0.95*"/>
-                                                    <ColumnDefinition Width="1.05*"/>
-                                                    <ColumnDefinition Width="0.85*"/>
-                                                    <ColumnDefinition Width="1.25*"/>
+                                                    <ColumnDefinition Width="1.4*"/>
+                                                    <ColumnDefinition Width="0.9*"/>
                                                     <ColumnDefinition Width="1.0*"/>
+                                                    <ColumnDefinition Width="0.8*"/>
+                                                    <ColumnDefinition Width="1.2*"/>
+                                                    <ColumnDefinition Width="0.95*"/>
+                                                    <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" Margin="0,0,8,0">
                                                     <TextBlock Text="{Binding InstanceTitle}" FontSize="12.5" FontWeight="SemiBold"
                                                                Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                     <TextBlock Text="{Binding MappingSubtitle}" FontSize="11" FontFamily="Consolas"
                                                                Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"/>
+                                                    <Border CornerRadius="4" Padding="6,2" Margin="0,5,0,0" HorizontalAlignment="Left"
+                                                            Background="{Binding RetakeBadgeBg}">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding RetakeHeadline}" FontSize="10.5" FontWeight="SemiBold"
+                                                                   Foreground="{Binding RetakeBadgeFg}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding RetakeSubline}" FontSize="10.5"
+                                                               Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"
+                                                               Margin="0,2,0,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                 </StackPanel>
                                                 <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                                                         CornerRadius="5" Padding="8,3" Margin="0,0,8,0"
@@ -234,12 +262,29 @@
                                                 </Border>
                                                 <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="6,0,8,0">
                                                     <TextBlock Text="{Binding SignalsText}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding RetakeMetaLine}" FontSize="10.5" Foreground="{StaticResource TextTertiary}" TextWrapping="Wrap">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ShowRetakeStatus}" Value="False">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                     <TextBlock Text="{Binding ErrorText}" FontSize="10.5" Foreground="{StaticResource StatusError}" TextWrapping="Wrap"/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="5" VerticalAlignment="Center" HorizontalAlignment="Right">
                                                     <TextBlock Text="Última confirmação" FontSize="10" Foreground="{StaticResource TextTertiary}" HorizontalAlignment="Right"/>
                                                     <TextBlock Text="{Binding ConfirmedText}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Right"/>
                                                 </StackPanel>
+                                                <Button Grid.Column="6" Content="⋮" Style="{StaticResource GhostButton}"
+                                                        Width="28" Height="28" Padding="0" FontSize="14"
+                                                        VerticalAlignment="Center" Margin="6,0,0,0"
+                                                        ToolTip="Ações de Retake automático"
+                                                        Tag="{Binding}" Click="OnMappingActionsMenuClick"
+                                                        AutomationProperties.Name="Menu de ações do Retake automático"/>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>

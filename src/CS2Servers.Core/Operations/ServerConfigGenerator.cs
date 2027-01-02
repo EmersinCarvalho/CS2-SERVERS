@@ -12,8 +12,49 @@ public sealed record InstanceLaunchProfile(
     string Password,
     string CustomOptions);
 
+/// <summary>
+/// Ephemeral runtime launch overlay (e.g. Retake vs Casual/MIX profile).
+/// Applied exclusively in memory when generating servermaster-&lt;id&gt;.cfg and CLI args,
+/// preserving the user's original instances.json untouched.
+/// </summary>
+public sealed record InstanceRuntimeLaunchOverlay(
+    string ProfileLabel,
+    string? GameMode = null,
+    string? GameAlias = null,
+    string? Map = null,
+    string? Hostname = null,
+    int? MaxPlayers = null,
+    string? Password = null,
+    string? ExtraCustomOptions = null,
+    bool ReplaceCustomOptions = false,
+    IReadOnlySet<string>? ExcludePluginNames = null);
+
 public static partial class ServerConfigGenerator
 {
+    public static InstanceLaunchProfile ApplyOverlay(InstanceLaunchProfile baseProfile, InstanceRuntimeLaunchOverlay? overlay)
+    {
+        if (overlay is null)
+            return baseProfile;
+
+        var inst = baseProfile.Instance with
+        {
+            GameMode = !string.IsNullOrWhiteSpace(overlay.GameMode) ? overlay.GameMode.Trim() : baseProfile.Instance.GameMode,
+            Map = !string.IsNullOrWhiteSpace(overlay.Map) ? overlay.Map.Trim() : baseProfile.Instance.Map,
+            Hostname = !string.IsNullOrWhiteSpace(overlay.Hostname) ? overlay.Hostname.Trim() : baseProfile.Instance.Hostname,
+            MaxPlayers = overlay.MaxPlayers is >= 2 and <= 64 ? overlay.MaxPlayers.Value : baseProfile.Instance.MaxPlayers
+        };
+
+        string password = overlay.Password is not null ? overlay.Password : baseProfile.Password;
+        string customOptions = overlay.ReplaceCustomOptions
+            ? (overlay.ExtraCustomOptions ?? string.Empty)
+            : (string.IsNullOrWhiteSpace(overlay.ExtraCustomOptions)
+                ? baseProfile.CustomOptions
+                : (string.IsNullOrWhiteSpace(baseProfile.CustomOptions)
+                    ? overlay.ExtraCustomOptions!
+                    : baseProfile.CustomOptions + "\n" + overlay.ExtraCustomOptions));
+
+        return new InstanceLaunchProfile(inst, password, customOptions);
+    }
     [GeneratedRegex(@"^\s*(?:maxplayers|mp_maxplayers|rcon_password|mm_extra_addons|mm_addon_mount_download|css_basepath)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ReservedOptionRegex();
 
@@ -128,8 +169,14 @@ public static partial class ServerConfigGenerator
         CatalogInstance instance,
         string? rconPassword = null,
         InstanceMapRotation? rotation = null,
-        string? cssBasePathRelative = null)
+        string? cssBasePathRelative = null,
+        string? gameAliasOverride = null,
+        bool preferInstanceMapOverRotation = false)
     {
+        string effectiveAlias = !string.IsNullOrWhiteSpace(gameAliasOverride)
+            ? gameAliasOverride.Trim().ToLowerInvariant()
+            : string.Empty;
+
         var (gameType, gameMode, skirmishId) = instance.GameMode switch
         {
             "casual" => ("0", "0", "0"),
@@ -148,22 +195,32 @@ public static partial class ServerConfigGenerator
             "-console",
             "-usercon",
             "-port",
-            instance.Port.ToString(),
-            "+game_type",
-            gameType,
-            "+game_mode",
-            gameMode,
-            "+sv_skirmish_id",
-            skirmishId,
-            "+sv_hibernate_when_empty",
-            "0",
-            "-maxplayers",
-            instance.MaxPlayers.ToString(),
-            "+servercfgfile",
-            GetConfigFileName(instance.Id)
+            instance.Port.ToString()
         };
 
-        string effectiveInitialMap = rotation is not null && MapCatalogService.IsValidMapOrWorkshopReference(rotation.InitialMap)
+        if (!string.IsNullOrEmpty(effectiveAlias))
+        {
+            args.Add("+game_alias");
+            args.Add(effectiveAlias);
+        }
+        else
+        {
+            args.Add("+game_type");
+            args.Add(gameType);
+            args.Add("+game_mode");
+            args.Add(gameMode);
+            args.Add("+sv_skirmish_id");
+            args.Add(skirmishId);
+        }
+
+        args.Add("+sv_hibernate_when_empty");
+        args.Add("0");
+        args.Add("-maxplayers");
+        args.Add(instance.MaxPlayers.ToString());
+        args.Add("+servercfgfile");
+        args.Add(GetConfigFileName(instance.Id));
+
+        string effectiveInitialMap = !preferInstanceMapOverRotation && rotation is not null && MapCatalogService.IsValidMapOrWorkshopReference(rotation.InitialMap)
             ? rotation.InitialMap.Trim()
             : instance.Map;
 

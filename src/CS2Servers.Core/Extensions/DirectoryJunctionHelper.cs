@@ -19,6 +19,26 @@ public static class DirectoryJunctionHelper
     private const uint IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003;
     private const int NonInterpretedPathPrefixLength = 4; // "\??\"
 
+    private const int ProcessRedirectionTrustPolicy = 16;
+    private const uint EnforceRedirectionTrustFlag = 0x1u;
+
+    private static readonly AsyncLocal<bool?> redirectionGuardOverride = new();
+    internal static bool? RedirectionGuardOverrideForTesting
+    {
+        get => redirectionGuardOverride.Value;
+        set => redirectionGuardOverride.Value = value;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessMitigationPolicy(
+        IntPtr hProcess,
+        int mitigationPolicy,
+        out uint lpBuffer,
+        UIntPtr dwLength);
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFileW(
         string lpFileName,
@@ -44,8 +64,14 @@ public static class DirectoryJunctionHelper
     {
         try
         {
-            if (!Directory.Exists(path) && !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path))
                 return false;
+            var dirInfo = new DirectoryInfo(path);
+            if (dirInfo.Exists)
+                return dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint);
+            var fileInfo = new FileInfo(path);
+            if (fileInfo.Exists)
+                return fileInfo.Attributes.HasFlag(FileAttributes.ReparsePoint);
             return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
         }
         catch
@@ -54,21 +80,113 @@ public static class DirectoryJunctionHelper
         }
     }
 
+    public static bool IsRedirectionGuardActive()
+    {
+        if (RedirectionGuardOverrideForTesting is { } forced)
+            return forced;
+
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        try
+        {
+            if (GetProcessMitigationPolicy(GetCurrentProcess(), ProcessRedirectionTrustPolicy, out uint flags, (UIntPtr)sizeof(uint)))
+                return (flags & EnforceRedirectionTrustFlag) != 0;
+        }
+        catch
+        {
+            // Ignore unsupported OS / API failures safely.
+        }
+
+        return false;
+    }
+
+    public static bool IsBrokenJunction(string path)
+    {
+        if (!IsReparsePoint(path))
+            return false;
+
+        bool targetConfirmedExisting = false;
+        try
+        {
+            var info = new DirectoryInfo(path);
+            string? target = info.LinkTarget;
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                string cleanTarget = target.StartsWith(@"\??\", StringComparison.Ordinal)
+                    ? target[4..]
+                    : target;
+                if (!Path.IsPathRooted(cleanTarget))
+                {
+                    string? parent = Path.GetDirectoryName(Path.GetFullPath(path));
+                    if (!string.IsNullOrEmpty(parent))
+                        cleanTarget = Path.GetFullPath(Path.Combine(parent, cleanTarget));
+                }
+                if (!Directory.Exists(cleanTarget) && !File.Exists(cleanTarget))
+                    return true;
+                targetConfirmedExisting = true;
+            }
+
+            using var enumerator = Directory.EnumerateFileSystemEntries(path).GetEnumerator();
+            _ = enumerator.MoveNext();
+            return false;
+        }
+        catch (UnauthorizedAccessException) when (IsRedirectionGuardActive() && targetConfirmedExisting)
+        {
+            // Target exists on disk; traversal is blocked by Windows RedirectionGuard on this process,
+            // so the junction itself is NOT broken.
+            return false;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    public static bool TryDeleteJunctionOnly(string path)
+    {
+        try
+        {
+            if (!IsReparsePoint(path))
+                return false;
+            Directory.Delete(path, recursive: false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ToExtendedWin32Path(string fullPath)
+    {
+        if (OperatingSystem.IsWindows()
+            && !fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            && fullPath.Length >= 3
+            && char.IsAsciiLetter(fullPath[0])
+            && fullPath[1] == ':'
+            && fullPath[2] == '\\')
+        {
+            return @"\\?\" + fullPath;
+        }
+        return fullPath;
+    }
+
     public static void CreateJunction(string junctionPath, string targetDirectory)
     {
         string fullJunction = Path.GetFullPath(junctionPath);
         string fullTarget = Path.GetFullPath(targetDirectory);
+        string cleanTarget = fullTarget.StartsWith(@"\\?\", StringComparison.Ordinal)
+            ? fullTarget[4..]
+            : fullTarget;
 
         if (!Directory.Exists(fullTarget))
             throw new DirectoryNotFoundException($"Diretório alvo da junção não encontrado: '{fullTarget}'.");
 
-        if (Directory.Exists(fullJunction))
-        {
-            if (IsReparsePoint(fullJunction))
-                Directory.Delete(fullJunction, recursive: false);
-            else
-                SafeDeleteDirectoryPreservingJunctionTargets(fullJunction);
-        }
+        if (IsReparsePoint(fullJunction))
+            Directory.Delete(fullJunction, recursive: false);
+        else if (Directory.Exists(fullJunction))
+            SafeDeleteDirectoryPreservingJunctionTargets(fullJunction);
 
         string? parent = Path.GetDirectoryName(fullJunction);
         if (!string.IsNullOrEmpty(parent))
@@ -76,7 +194,7 @@ public static class DirectoryJunctionHelper
 
         if (!OperatingSystem.IsWindows())
         {
-            Directory.CreateSymbolicLink(fullJunction, fullTarget);
+            Directory.CreateSymbolicLink(fullJunction, cleanTarget);
             return;
         }
 
@@ -84,7 +202,7 @@ public static class DirectoryJunctionHelper
         try
         {
             using var handle = CreateFileW(
-                fullJunction,
+                ToExtendedWin32Path(fullJunction),
                 GENERIC_WRITE,
                 FileShare.ReadWrite | FileShare.Delete,
                 IntPtr.Zero,
@@ -95,8 +213,8 @@ public static class DirectoryJunctionHelper
             if (handle.IsInvalid)
                 throw new Win32Exception(Marshal.GetLastWin32Error(), $"Falha ao abrir '{fullJunction}' para criar junção.");
 
-            string substituteName = @"\??\" + fullTarget;
-            string printName = fullTarget;
+            string substituteName = @"\??\" + cleanTarget;
+            string printName = cleanTarget;
             byte[] subBytes = Encoding.Unicode.GetBytes(substituteName);
             byte[] printBytes = Encoding.Unicode.GetBytes(printName);
 

@@ -60,7 +60,7 @@ public partial class MainWindow : Window
             applyingStartupUiState = false;
         }
         if (CS2Servers.Core.AppMetadata.IsUiPreview)
-            Title += " · Preview 2.2.10";
+            Title += " · Preview 2.2.12";
         InitializeSettingsNavigation();
         InitializeLifecycle();
         DataContext = panel;
@@ -287,7 +287,26 @@ public partial class MainWindow : Window
                         sharedPluginService,
                         sharedFrameworkService,
                         pluginAutoUpdate,
-                        maintenanceOrchestrator));
+                        maintenanceOrchestrator,
+                        sendRconCommand: async (id, port, cmd, ct) =>
+                        {
+                            if (workerModeActive && workerBridge is not null)
+                            {
+                                var resp = await workerBridge.SendRconAsync(id, cmd, ct);
+                                if (!resp.Succeeded)
+                                    throw new InvalidOperationException(resp.ErrorMessage ?? $"Falha ao executar '{cmd}' via Worker RCON.");
+                                return resp.Lines ?? [];
+                            }
+                            if (rconService is null)
+                                throw new InvalidOperationException("Serviço RCON indisponível.");
+                            return await rconService.SendCommandAsync(id, port, cmd, ct);
+                        },
+                        resolveInstallationError: () =>
+                        {
+                            _ = CS2Servers.Core.Operations.Installation.TryCreate(Services.InstallationPathStore.SelectedRoot, out string? err);
+                            return err;
+                        },
+                        onOpenCs2Base: () => NavigateToSection(NavSection.Cs2Base)));
                     extView.BusyStateChanged += busy => Dispatcher.BeginInvoke(() =>
                     {
                         ExtHeaderAddPluginBtn.IsEnabled = !busy;

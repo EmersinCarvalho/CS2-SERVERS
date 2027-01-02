@@ -75,6 +75,30 @@ public sealed class PluginAutoUpdateService : IAsyncDisposable
 
     public PluginUpdateStoreDocument GetSnapshot() => currentDoc;
 
+    /// <summary>
+    /// Reads plugin-updates.json from disk without writing or changing initialized state,
+    /// allowing the Desktop UI in Worker mode to display live queue/quarantine/history state.
+    /// </summary>
+    public async Task ReloadSnapshotFromDiskAsync(CancellationToken token = default)
+    {
+        if (disposed) return;
+        var installation = resolveInstallation();
+        if (installation is null) return;
+        try
+        {
+            var loaded = await store.LoadAsync(installation.Root, token).ConfigureAwait(false);
+            currentDoc = loaded;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Keep last valid in-memory snapshot if file is momentarily locked or unreadable.
+        }
+    }
+
     public async Task InitializeAndRecoverAsync(CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
